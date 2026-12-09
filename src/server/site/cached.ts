@@ -1,0 +1,35 @@
+import { cacheLife, cacheTag, revalidateTag } from "next/cache";
+import { db } from "@/db/client";
+import { listSiteBranches, listSiteTeachers, listSiteTimetable } from "./queries";
+import type { SiteBranch, SiteGroup, SiteTeacher } from "./types";
+
+/** Every cached public read carries this tag; an admin save refreshes them all. */
+export const SITE_CACHE_TAG = "site";
+
+// "minutes" bounds staleness to about a minute even if a save's refresh were missed.
+
+export async function getSiteBranches(): Promise<SiteBranch[]> {
+  "use cache";
+  cacheLife("minutes");
+  cacheTag(SITE_CACHE_TAG);
+  return listSiteBranches(db);
+}
+
+export async function getSiteTeachers(): Promise<SiteTeacher[]> {
+  "use cache";
+  cacheLife("minutes");
+  cacheTag(SITE_CACHE_TAG);
+  return listSiteTeachers(db);
+}
+
+export async function getSiteTimetable(branchId: string): Promise<SiteGroup[]> {
+  "use cache";
+  cacheLife("minutes");
+  cacheTag(SITE_CACHE_TAG);
+  return listSiteTimetable(db, branchId, new Date());
+}
+
+/** Marks the public reads stale after an admin save; the next visit serves the old copy while it refetches. */
+export function refreshSite(): void {
+  revalidateTag(SITE_CACHE_TAG, "max");
+}

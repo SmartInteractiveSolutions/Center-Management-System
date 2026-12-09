@@ -1,0 +1,104 @@
+import { eq } from "drizzle-orm";
+import { centers, user, userPermissions } from "@/db/schema";
+import type { Db } from "@/db/types";
+import {
+  PERMISSIONS,
+  hasAllPermissions,
+  type Permission,
+  type PermissionHolder,
+} from "@/lib/permissions";
+import { DEFAULT_LOCALE, isLocale, type Locale } from "@/i18n/config";
+import { ROLES, isAllCentersRole, type Role } from "@/lib/roles";
+
+/**
+ * The signed-in user as the server sees them for authorization.
+ *
+ * This module is pure (takes `db`, no Next.js or server-only imports) so tests can
+ * use it. The request-bound `getActor()` / `requireArea()` live in `@/server/session`.
+ */
+export interface Actor extends PermissionHolder {
+  userId: string;
+  name: string;
+  username: string;
+  /** Null only for the all-centers roles (developer, owner). */
+  centerId: string | null;
+  /** Saved interface language; a bad stored value reads as the default. */
+  locale: Locale;
+}
+
+const KNOWN_PERMISSIONS: ReadonlySet<string> = new Set(PERMISSIONS);
+
+function isRole(value: string): value is Role {
+  return (ROLES as readonly string[]).includes(value);
+}
+
+function isPermission(value: string): value is Permission {
+  return KNOWN_PERMISSIONS.has(value);
+}
+
+/** A ban blocks unless it has an expiry that is already in the past. */
+function isBanned(banned: boolean | null, banExpires: Date | null, now: Date): boolean {
+  if (!banned) return false;
+  return banExpires == null || banExpires > now;
+}
+
+/**
+ * Loads the actor for `userId`, or `null` when they must not get in: missing user,
+ * active ban, unknown role, or (for every role but the developer and the owner) a
+ * missing, inactive or deleted center. Deactivating a center therefore locks out its manager,
+ * staff, students and parents, never the developer or the owner.
+ */
+export async function loadActor(db: Db, userId: string): Promise<Actor | null> {
+  const [row] = await db
+    .select({
+      id: user.id,
+      name: user.name,
+      username: user.username,
+      role: user.role,
+      banned: user.banned,
+      banExpires: user.banExpires,
+      centerId: user.centerId,
+      centerActive: centers.active,
+      centerDeletedAt: centers.deletedAt,
+      locale: user.locale,
+    })
+    .from(user)
+    .leftJoin(centers, eq(user.centerId, centers.id))
+    .where(eq(user.id, userId))
+    .limit(1);
+
+  if (!row) return null;
+  if (isBanned(row.banned, row.banExpires, new Date())) return null;
+  if (!isRole(row.role)) return null;
+  const role = row.role;
+
+  if (isAllCentersRole(role)) {
+    // The DB CHECK guarantees this; fail closed if it ever doesn't hold.
+    if (row.centerId !== null) return null;
+  } else if (row.centerId === null || row.centerActive !== true || row.centerDeletedAt !== null) {
+    return null;
+  }
+
+  let permissions: ReadonlySet<Permission>;
+  if (hasAllPermissions(role)) {
+    permissions = new Set(PERMISSIONS);
+  } else if (role === "staff") {
+    const granted = await db
+      .select({ permission: userPermissions.permission })
+      .from(userPermissions)
+      .where(eq(userPermissions.userId, row.id));
+    permissions = new Set(granted.map((g) => g.permission).filter(isPermission));
+  } else {
+    permissions = new Set();
+  }
+
+  return {
+    userId: row.id,
+    name: row.name,
+    username: row.username,
+    role,
+    centerId: row.centerId,
+    locale: isLocale(row.locale) ? row.locale : DEFAULT_LOCALE,
+    permissions,
+  };
+}

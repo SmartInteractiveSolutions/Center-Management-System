@@ -1,0 +1,62 @@
+import { activityLog } from "@/db/schema";
+import type { Executor } from "@/db/types";
+import type { Actor } from "./actor";
+
+/** What happened, as a stable key (never prose). Later tasks add their own actions. */
+export type ActivityAction =
+  | "branch.create"
+  | "branch.update"
+  | "branch.activate"
+  | "branch.deactivate"
+  | "branch.delete"
+  | "branch.restore"
+  | "branch.purge"
+  | "level.create"
+  | "level.update"
+  | "level.delete"
+  | "subject.create"
+  | "subject.update"
+  | "subject.delete"
+  | "room.create"
+  | "room.update"
+  | "room.delete"
+  | "teacher.create"
+  | "teacher.update"
+  | "teacher.activate"
+  | "teacher.deactivate"
+  | "teacher.delete"
+  | "teacher.photo"
+  | "group.create"
+  | "group.update"
+  | "group.activate"
+  | "group.deactivate"
+  | "group.pause.create"
+  | "group.pause.delete"
+  | "account.create"
+  | "account.update"
+  | "account.permissions"
+  | "account.password_reset"
+  | "account.activate"
+  | "account.deactivate";
+
+export type ActivityEntry = {
+  actor: Actor | null;
+  centerId: string | null;
+  action: ActivityAction;
+  entity: string;
+  entityId: string | null;
+  /** Names and counts only: never passwords or secrets. */
+  details?: Record<string, unknown>;
+};
+
+/** Writes one activity-log row on `ex`, so it commits or rolls back with the change it records. */
+export async function recordActivity(ex: Executor, e: ActivityEntry): Promise<void> {
+  await ex.insert(activityLog).values({
+    centerId: e.centerId,
+    userId: e.actor?.userId ?? null,
+    action: e.action,
+    entity: e.entity,
+    entityId: e.entityId,
+    details: e.details ?? {},
+  });
+}
