@@ -62,7 +62,7 @@ export function NewAccountDialog({
           </DialogHeader>
           {roles.length === 0 ? (
             <>
-              <p className="rounded-xl bg-muted p-4 text-sm text-muted-foreground">{s.chooseBranch}</p>
+              <DialogDescription className="rounded-xl bg-muted p-4">{s.chooseBranch}</DialogDescription>
               <DialogFooter>
                 <DialogClose asChild>
                   <Button type="button" variant="outline">

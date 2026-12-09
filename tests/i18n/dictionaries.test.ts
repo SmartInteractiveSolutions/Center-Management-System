@@ -28,4 +28,9 @@ describe("dictionaries", () => {
     for (const [path, v] of arLeaves)
       expect(placeholders(v as string), path).toEqual(placeholders(enLeaves.get(path) as string));
   });
+  it("no value looks like a permission key", () => {
+    const keyLike = /[a-z]+[A-Za-z]*\.(view|add|edit|delete)/;
+    for (const map of [arLeaves, enLeaves])
+      for (const [path, v] of map) expect(v as string, path).not.toMatch(keyLike);
+  });
 });

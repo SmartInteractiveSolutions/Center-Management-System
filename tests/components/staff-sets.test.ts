@@ -157,5 +157,6 @@ describe("one way in", () => {
   it("the separate new-account page is gone", () => {
     // Built from parts so a search for the old route finds nothing left behind.
     expect(existsSync(["src/app/[lang]/(admin)/admin/staff", "new", "page.tsx"].join("/"))).toBe(false);
+    expect(existsSync("src/app/[lang]/(admin)/admin/staff/[id]/page.tsx")).toBe(true);
   });
 });
