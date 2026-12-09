@@ -1,0 +1,13 @@
+:root {
+  --saqr-orange-500: #F7941D;
+  --saqr-orange-300: #FFC04D;
+  --saqr-orange-700: #E9780E;
+  --saqr-brown-500: #8E4A22;
+  --saqr-brown-800: #4A2312;
+  --saqr-espresso-900: #1B0F08;
+  --saqr-ink: #130A06;
+  --saqr-cream-50: #FFF6EA;
+  --saqr-white: #FFFFFF;
+  --saqr-gray-400: #8F9196;
+  --saqr-font: 'Cairo', system-ui, sans-serif;
+}

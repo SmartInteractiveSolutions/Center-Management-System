@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Saqr Educational Center — Brand Kit</title>
+<link rel="icon" href="png/app-icon/favicon.ico">
+<link rel="stylesheet" href="brand-tokens.css">
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: var(--saqr-font); background: #FBF7F1; color: #1B0F08; }
+  header { background: #1B0F08; color: #fff; padding: 48px 6vw 40px; display: flex; gap: 32px; align-items: center; flex-wrap: wrap; }
+  header img { height: 120px; }
+  header h1 { font-size: 40px; font-weight: 900; margin: 0; }
+  header h1 span { color: var(--saqr-orange-500); }
+  header p { margin: 6px 0 0; color: #F5C98A; font-size: 18px; }
+  main { padding: 32px 6vw 80px; }
+  h2 { font-size: 26px; font-weight: 900; margin: 48px 0 6px; }
+  .note { color: #6b5a4c; margin: 0 0 18px; font-size: 15px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 18px; }
+  .card { background: #fff; border-radius: 16px; overflow: hidden; box-shadow: 0 1px 0 #eadfce, 0 6px 22px rgba(60, 30, 10, .06); }
+  .card .art { height: 230px; display: grid; place-items: center; padding: 22px; }
+  .card .art img { max-width: 100%; max-height: 100%; }
+  .card.wide { grid-column: 1 / -1; }
+  .card.wide .art { height: auto; padding: 0; }
+  .card.wide .art img { width: 100%; display: block; }
+  .card .meta { padding: 12px 16px 14px; border-top: 1px solid #f1e8dc; font-size: 14px; direction: ltr; text-align: left; }
+  .card .meta b { display: block; font-size: 15px; }
+  .card .meta a { color: #B65F0C; margin-right: 10px; text-decoration: none; font-weight: 600; }
+  .light { background: #fff; } .cream { background: var(--saqr-cream-50); }
+  .dark { background: var(--saqr-espresso-900); } .orange { background: var(--saqr-orange-500); }
+  .checker { background: repeating-conic-gradient(#eee 0 25%, #fff 0 50%) 0 0 / 20px 20px; }
+  .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; direction: ltr; }
+  .sw { border-radius: 14px; overflow: hidden; background: #fff; box-shadow: 0 1px 0 #eadfce; }
+  .sw i { display: block; height: 84px; }
+  .sw div { padding: 10px 12px; font-size: 13px; }
+  .sw b { display: block; font-size: 14px; }
+  .type { background: #fff; border-radius: 16px; padding: 26px; display: grid; gap: 10px; }
+  .type .t900 { font-weight: 900; font-size: 44px; } .type .t700 { font-weight: 700; font-size: 28px; }
+  .type .t400 { font-weight: 400; font-size: 18px; }
+  ul { line-height: 1.9; }
+</style>
+</head>
+<body>
+<header>
+  <img src="svg/saqr-emblem-mono-white.svg" alt="">
+  <div>
+    <h1>سنتر <span>صقر</span> التعليمي</h1>
+    <p>فرع ميامي · الهوية البصرية — Brand Kit v1.0</p>
+  </div>
+</header>
+<main>
+  <h2>الشعار الأساسي — Primary emblem</h2>
+  <p class="note">The vector eagle, rebuilt from the original artwork: clean outlines, a flat gradient sun and a redrawn graduation cap.</p>
+  <div class="grid">
+    <div class="card"><div class="art checker"><img src="svg/saqr-emblem.svg" alt=""></div><div class="meta"><b>Emblem — full color</b><a href="svg/saqr-emblem.svg">SVG</a><a href="png/logo/saqr-emblem-4000w.png">PNG 4000</a><a href="png/logo/saqr-emblem-1024w.png">PNG 1024</a></div></div>
+    <div class="card"><div class="art light"><img src="svg/saqr-emblem-mono-dark.svg" alt=""></div><div class="meta"><b>Emblem — one color (dark)</b><a href="svg/saqr-emblem-mono-dark.svg">SVG</a><a href="png/logo/saqr-emblem-mono-dark-2048w.png">PNG</a></div></div>
+    <div class="card"><div class="art dark"><img src="svg/saqr-emblem-mono-white.svg" alt=""></div><div class="meta"><b>Emblem — one color (white)</b><a href="svg/saqr-emblem-mono-white.svg">SVG</a><a href="png/logo/saqr-emblem-mono-white-2048w.png">PNG</a></div></div>
+  </div>
+
+  <h2>الشعار مع الاسم — Lockups</h2>
+  <p class="note">Use "light" versions on white or cream backgrounds, and "dark" versions on espresso or photo backgrounds.</p>
+  <div class="grid">
+    <div class="card"><div class="art light"><img src="svg/saqr-logo-stacked-light.svg" alt=""></div><div class="meta"><b>Stacked — light bg</b><a href="svg/saqr-logo-stacked-light.svg">SVG</a><a href="png/logo/saqr-logo-stacked-light-1500w.png">PNG</a></div></div>
+    <div class="card"><div class="art dark"><img src="svg/saqr-logo-stacked-dark.svg" alt=""></div><div class="meta"><b>Stacked — dark bg</b><a href="svg/saqr-logo-stacked-dark.svg">SVG</a><a href="png/logo/saqr-logo-stacked-dark-1500w.png">PNG</a></div></div>
+    <div class="card"><div class="art cream"><img src="svg/saqr-logo-horizontal-light.svg" alt=""></div><div class="meta"><b>Horizontal — light bg (app headers, letterheads)</b><a href="svg/saqr-logo-horizontal-light.svg">SVG</a><a href="png/logo/saqr-logo-horizontal-light-1500w.png">PNG</a></div></div>
+    <div class="card"><div class="art dark"><img src="svg/saqr-logo-horizontal-dark.svg" alt=""></div><div class="meta"><b>Horizontal — dark bg</b><a href="svg/saqr-logo-horizontal-dark.svg">SVG</a><a href="png/logo/saqr-logo-horizontal-dark-1500w.png">PNG</a></div></div>
+    <div class="card"><div class="art light"><img src="svg/saqr-wordmark-light.svg" alt=""></div><div class="meta"><b>Wordmark — light bg</b><a href="svg/saqr-wordmark-light.svg">SVG</a><a href="png/logo/saqr-wordmark-light-1500w.png">PNG</a></div></div>
+    <div class="card"><div class="art orange"><img src="svg/saqr-wordmark-dark.svg" alt=""></div><div class="meta"><b>Wordmark — dark / orange bg</b><a href="svg/saqr-wordmark-dark.svg">SVG</a><a href="png/logo/saqr-wordmark-dark-1500w.png">PNG</a></div></div>
+  </div>
+
+  <h2>أيقونة التطبيق — App icon</h2>
+  <p class="note">Full-bleed square master (iOS/Android apply their own corner mask), plus a rounded version, Android adaptive layers, a favicon and every standard size under png/app-icon.</p>
+  <div class="grid">
+    <div class="card"><div class="art cream"><img src="svg/saqr-app-icon-rounded.svg" alt="" style="height:180px"></div><div class="meta"><b>App icon (rounded preview)</b><a href="svg/saqr-app-icon.svg">SVG square</a><a href="svg/saqr-app-icon-rounded.svg">SVG rounded</a><a href="png/app-icon/icon-1024.png">PNG 1024</a></div></div>
+    <div class="card"><div class="art checker"><img src="svg/saqr-app-icon-foreground.svg" alt="" style="height:180px"></div><div class="meta"><b>Android adaptive foreground</b><a href="svg/saqr-app-icon-foreground.svg">SVG</a><a href="png/app-icon/android-adaptive-foreground-432.png">PNG 432</a><a href="svg/saqr-app-icon-background.svg">Background SVG</a></div></div>
+    <div class="card"><div class="art light" style="gap:14px;display:flex;align-items:center;justify-content:center"><img src="png/app-icon/icon-16.png" alt=""><img src="png/app-icon/icon-32.png" alt=""><img src="png/app-icon/icon-48.png" alt=""><img src="png/app-icon/icon-96.png" alt=""></div><div class="meta"><b>Small sizes / favicon</b><a href="png/app-icon/favicon.ico">favicon.ico</a><a href="png/app-icon/apple-touch-icon.png">apple-touch-icon</a></div></div>
+  </div>
+
+  <h2>السوشيال ميديا — Social</h2>
+  <div class="grid">
+    <div class="card"><div class="art dark" style="height:300px;padding:0"><img src="svg/saqr-social-profile.svg" alt="" style="height:100%"></div><div class="meta"><b>Profile picture 1080×1080</b><a href="png/social/profile-1080.png">PNG 1080</a><a href="png/social/profile-2160.png">PNG 2160</a><a href="svg/saqr-social-profile.svg">SVG</a></div></div>
+    <div class="card wide"><div class="art"><img src="svg/saqr-facebook-cover.svg" alt=""></div><div class="meta"><b>Facebook cover 1640×624</b><a href="png/social/facebook-cover-1640x624.png">PNG 1640</a><a href="png/social/facebook-cover-3280x1248.png">PNG 2×</a><a href="svg/saqr-facebook-cover.svg">SVG</a></div></div>
+  </div>
+
+  <h2>الألوان — Colors</h2>
+  <p class="note">Also in brand-tokens.css (CSS variables) and brand-tokens.json.</p>
+  <div class="swatches">
+    <div class="sw"><i style="background:#F7941D"></i><div><b>Orange 500 · primary</b>#F7941D</div></div>
+    <div class="sw"><i style="background:#FFC04D"></i><div><b>Orange 300</b>#FFC04D</div></div>
+    <div class="sw"><i style="background:#E9780E"></i><div><b>Orange 700</b>#E9780E</div></div>
+    <div class="sw"><i style="background:#8E4A22"></i><div><b>Brown 500</b>#8E4A22</div></div>
+    <div class="sw"><i style="background:#4A2312"></i><div><b>Brown 800</b>#4A2312</div></div>
+    <div class="sw"><i style="background:#1B0F08"></i><div><b>Espresso 900 · dark surface</b>#1B0F08</div></div>
+    <div class="sw"><i style="background:#FFF6EA"></i><div><b>Cream 50 · light surface</b>#FFF6EA</div></div>
+    <div class="sw"><i style="background:#8F9196"></i><div><b>Gray 400</b>#8F9196</div></div>
+  </div>
+
+  <h2>الخط — Typography</h2>
+  <div class="type">
+    <div class="t900">سنتر صقر التعليمي — Cairo Black</div>
+    <div class="t700">عناوين التطبيق والأقسام — Cairo Bold</div>
+    <div class="t400">نص المحتوى والفقرات داخل التطبيق والمواقع — Cairo Regular · Free on Google Fonts (OFL).</div>
+  </div>
+
+  <h2>قواعد الاستخدام — Usage</h2>
+  <ul>
+    <li>Leave clear space around the emblem at least the height of the graduation cap.</li>
+    <li>Don't stretch it, recolor it or add shadows. On photos or busy backgrounds, use the dark-bg version or the white one-color version.</li>
+    <li>Minimum size: 48px for the emblem, 160px wide for the horizontal logo. Below that, use the app icon.</li>
+    <li>In apps, load the logo from the SVG files. The text in every SVG is already converted to outlines, so it doesn't need the font installed.</li>
+  </ul>
+</main>
+</body>
+</html>

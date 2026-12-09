@@ -1,0 +1,21 @@
+{
+  "brand": "Saqr Educational Center — Miami Branch / سنتر صقر التعليمي – فرع ميامي",
+  "colors": {
+    "orange-500 (primary)": "#F7941D",
+    "orange-300": "#FFC04D",
+    "orange-700": "#E9780E",
+    "brown-500": "#8E4A22",
+    "brown-800": "#4A2312",
+    "espresso-900 (dark surface)": "#1B0F08",
+    "ink": "#130A06",
+    "cream-50 (light surface)": "#FFF6EA",
+    "white": "#FFFFFF",
+    "gray-400": "#8F9196"
+  },
+  "typography": {
+    "family": "Cairo (Google Fonts, OFL)",
+    "display": "Cairo Black 900",
+    "headings": "Cairo Bold 700",
+    "body": "Cairo Regular 400 / SemiBold 600"
+  }
+}
