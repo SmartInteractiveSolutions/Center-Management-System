@@ -57,7 +57,7 @@ export function AccessTable({
               {p.areas[row.area]}
               {!row.built && <Badge variant="secondary">{s.soon}</Badge>}
             </legend>
-            <div className="grid grid-cols-2 gap-2 md:contents">
+            <div className="clear-both grid grid-cols-2 gap-2 md:contents">
               {PERMISSION_VERBS.map((verb) => {
                 if (!verbs.includes(verb)) {
                   return (
