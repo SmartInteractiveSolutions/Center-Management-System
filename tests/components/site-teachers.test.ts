@@ -1,12 +1,15 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
-import { FilterBar, type FilterField } from "@/components/site/FilterBar";
+import { describe, expect, it, vi } from "vitest";
+import { FilterBar, FilterResults, filterHref, type FilterField } from "@/components/site/FilterBar";
 import { TeacherGrid, branchSubjects } from "@/components/site/TeacherGrid";
 import type { Locale } from "@/i18n/config";
 import ar from "@/i18n/dictionaries/ar.json";
 import en from "@/i18n/dictionaries/en.json";
 import type { SiteBranch, SiteTeacher } from "@/server/site/types";
+
+// FilterBar navigates with the app router, which a static render doesn't mount.
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 
 const DICTS = { ar, en } as const;
 
@@ -244,5 +247,86 @@ describe("FilterBar", () => {
   it("carries hidden fields along", () => {
     const html = renderBar([{ name: "branch", value: "miami" }]);
     expect(html).toMatch(/<input type="hidden" name="branch" value="miami"\/>/);
+  });
+
+  it("puts the results it drives after the form, in a region that isn't busy at rest", () => {
+    const html = renderToStaticMarkup(
+      createElement(
+        FilterBar,
+        { action: "/en/teachers", fields, t: { filter: en.site.teachers.filter } },
+        createElement("p", null, "the results"),
+      ),
+    );
+    expect(html.indexOf("</form>")).toBeLessThan(html.indexOf("the results"));
+    expect(html).toMatch(/<div[^>]*><p>the results<\/p><\/div>/);
+    expect(html).not.toContain('aria-busy="');
+  });
+});
+
+describe("FilterResults", () => {
+  function renderResults(pending: boolean): string {
+    return renderToStaticMarkup(createElement(FilterResults, { pending }, "the results"));
+  }
+
+  it("marks the results busy and dims them while a filter navigation is in flight", () => {
+    const busy = /<div[^>]*>/.exec(renderResults(true))?.[0] ?? "";
+    expect(busy).toContain('aria-busy="true"');
+    expect(busy).toContain("aria-busy:opacity-");
+    // The fade is an animation, so it only runs for visitors who allow motion.
+    expect(busy).toMatch(/motion-safe:transition-opacity/);
+    expect(busy).not.toMatch(/(?<!motion-safe:)transition/);
+  });
+
+  it("is not busy at rest", () => {
+    expect(renderResults(false)).not.toContain('aria-busy="');
+    expect(renderResults(false)).toContain("the results");
+  });
+});
+
+describe("filterHref", () => {
+  const branchThenSubject: FilterField[] = [
+    { name: "branch", label: "", value: "miami", allLabel: "", options: [], clears: ["subject"] },
+    { name: "subject", label: "", value: "s-math", allLabel: "", options: [] },
+  ];
+
+  it("leaves out empty params", () => {
+    expect(filterHref("/en/teachers", [["branch", "miami"], ["subject", ""]], branchThenSubject)).toBe(
+      "/en/teachers?branch=miami",
+    );
+    expect(filterHref("/en/teachers", [["branch", ""], ["subject", ""]], branchThenSubject)).toBe(
+      "/en/teachers",
+    );
+  });
+
+  it("keeps the dependent params while the field they depend on is unchanged", () => {
+    expect(
+      filterHref("/en/teachers", [["branch", "miami"], ["subject", "s-phys"]], branchThenSubject),
+    ).toBe("/en/teachers?branch=miami&subject=s-phys");
+  });
+
+  it("drops the dependent params when the field they depend on changes", () => {
+    expect(
+      filterHref("/en/teachers", [["branch", "nasr"], ["subject", "s-math"]], branchThenSubject),
+    ).toBe("/en/teachers?branch=nasr");
+    expect(filterHref("/en/teachers", [["branch", ""], ["subject", "s-math"]], branchThenSubject)).toBe(
+      "/en/teachers",
+    );
+  });
+
+  it("carries hidden params along and encodes every value", () => {
+    const fields: FilterField[] = [
+      { name: "level", label: "", value: "", allLabel: "", options: [] },
+      { name: "subject", label: "", value: "", allLabel: "", options: [] },
+    ];
+    expect(
+      filterHref("/ar/timetable", [["branch", "nasr & co"], ["level", "l 1"], ["subject", ""]], fields),
+    ).toBe("/ar/timetable?branch=nasr+%26+co&level=l+1");
+  });
+
+  it("ignores anything that isn't a string, such as a file", () => {
+    const file = new File(["x"], "x.txt");
+    expect(filterHref("/en/teachers", [["branch", "miami"], ["photo", file]], branchThenSubject)).toBe(
+      "/en/teachers?branch=miami",
+    );
   });
 });

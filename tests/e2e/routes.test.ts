@@ -62,6 +62,21 @@ describe.skipIf(!BASE)(
             title: `${DICTS[L].meta.titles.siteTeachers} | ${DICTS[L].meta.siteName}`,
             alternate: "/teachers",
           },
+          {
+            path: `/${L}/timetable`,
+            title: `${DICTS[L].meta.titles.siteTimetable} | ${DICTS[L].meta.siteName}`,
+          },
+          {
+            path: `/${L}/timetable?branch=miami`,
+            title: `${DICTS[L].meta.titles.siteTimetable} | ${DICTS[L].meta.siteName}`,
+            alternate: "/timetable",
+          },
+          {
+            // A level that isn't one of the branch's is ignored, never an error.
+            path: `/${L}/timetable?branch=miami&level=garbage`,
+            title: `${DICTS[L].meta.titles.siteTimetable} | ${DICTS[L].meta.siteName}`,
+            alternate: "/timetable",
+          },
         ];
         for (const page of sitePages) {
           it(`website page ${page.path} is public, in this language, with hreflang alternates`, async () => {

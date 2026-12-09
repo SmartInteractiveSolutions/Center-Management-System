@@ -550,6 +550,7 @@
       "title": "Timetable",
       "lead": "Choose a branch first, then narrow it down by level or subject.",
       "pickBranch": "Choose a branch to see its timetable.",
+      "branches": "Branches",
       "allLevels": "All levels",
       "allSubjects": "All subjects",
       "filter": "Show",

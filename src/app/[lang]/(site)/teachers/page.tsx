@@ -80,6 +80,7 @@ async function TeachersResults({
       value: filters.branch?.code ?? "",
       allLabel: t.allBranches,
       options: branches.map((b) => ({ value: b.code, label: localName(b, locale) })),
+      clears: ["subject"],
     },
   ];
   if (filters.branch) {
@@ -95,22 +96,19 @@ async function TeachersResults({
     });
   }
 
+  const grid = (
+    <TeacherGrid teachers={teachers} branches={branches} filters={filters} locale={locale} t={t} />
+  );
+
   return (
     <div className="flex flex-col gap-12">
       {branches.length > 0 ? (
-        <FilterBar
-          action={localizePath(locale, "/teachers")}
-          fields={fields}
-          t={{ filter: t.filter }}
-        />
-      ) : null}
-      <TeacherGrid
-        teachers={teachers}
-        branches={branches}
-        filters={filters}
-        locale={locale}
-        t={t}
-      />
+        <FilterBar action={localizePath(locale, "/teachers")} fields={fields} t={{ filter: t.filter }}>
+          {grid}
+        </FilterBar>
+      ) : (
+        grid
+      )}
     </div>
   );
 }
