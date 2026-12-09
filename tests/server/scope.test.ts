@@ -14,6 +14,7 @@ import {
   listSwitchableCenters,
   requireWriteCenter,
   resolveCenterScope,
+  scopeCenter,
   scopeLabel,
 } from "@/server/scope";
 
@@ -288,6 +289,19 @@ describe("center scope", () => {
     it("gives the all label when the center is missing", async () => {
       await db.delete(centers).where(eq(centers.id, seoufId));
       expect(await scopeLabel(db, seoufScope, "All", "en")).toBe("All");
+    });
+  });
+
+  describe("scopeCenter", () => {
+    it("is null for all, and the branch's names for one", async () => {
+      expect(await scopeCenter(db, allScope)).toBeNull();
+      await db.update(centers).set({ nameEn: "Miami" }).where(eq(centers.id, miamiId));
+      expect(await scopeCenter(db, await testScope(fx, miamiId))).toEqual({ name: "ميامي", nameEn: "Miami" });
+    });
+
+    it("is null when the center is missing", async () => {
+      await db.delete(centers).where(eq(centers.id, seoufId));
+      expect(await scopeCenter(db, seoufScope)).toBeNull();
     });
   });
 

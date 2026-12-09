@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { NAV_GROUPS, isSoonHref, showsSoon, visibleNav, type NavGroup } from "@/components/shell/nav";
-import type { Permission, PermissionHolder } from "@/lib/permissions";
+import { PERMISSIONS, type Permission, type PermissionHolder } from "@/lib/permissions";
 import type { Role } from "@/lib/roles";
 
 const holder = (role: Role, perms: Permission[] = []): PermissionHolder => ({
@@ -19,14 +19,24 @@ const keys = (groups: ReturnType<typeof visibleNav>) =>
   groups.flatMap((g) => g.items.map((i) => i.key));
 
 describe("visibleNav with the real NAV_GROUPS", () => {
-  it("developer and owner see all 16 items; exactly the six built ones plus the dashboard have soon: false", () => {
-    const built = ["dashboard", "teachers", "staff", "groups", "rooms", "branches", "settings"];
+  it("developer and owner see all 17 items; exactly the seven built ones plus the dashboard have soon: false", () => {
+    const built = ["dashboard", "teachers", "staff", "groups", "rooms", "branches", "permissionSets", "settings"];
     for (const role of ["developer", "owner"] as const) {
       const items = visibleNav(holder(role)).flatMap((g) => g.items);
-      expect(items).toHaveLength(16);
+      expect(items).toHaveLength(17);
       for (const i of items) expect(i.soon, i.key).toBe(!built.includes(i.key));
-      expect(items.filter((i) => !i.soon)).toHaveLength(7);
+      expect(items.filter((i) => !i.soon)).toHaveLength(8);
     }
+  });
+
+  it("the admin group is branches, permission sets, settings, then the activity log", () => {
+    const admin = NAV_GROUPS.find((g) => g.key === "admin")!;
+    expect(admin.items.map((i) => i.key)).toEqual(["branches", "permissionSets", "settings", "activityLog"]);
+  });
+
+  it("staff holding all 42 keys don't see permission sets", () => {
+    expect(keys(visibleNav(holder("staff", [...PERMISSIONS])))).not.toContain("permissionSets");
+    expect(keys(visibleNav(holder("staff", [...PERMISSIONS]), allBuilt))).not.toContain("permissionSets");
   });
 
   it("pins the href and icon of each built item", () => {
@@ -40,16 +50,18 @@ describe("visibleNav with the real NAV_GROUPS", () => {
     expect(pick("groups")).toEqual(["/admin/groups", "UsersRound", true]);
     expect(pick("rooms")).toEqual(["/admin/rooms", "DoorOpen", true]);
     expect(pick("branches")).toEqual(["/admin/branches", "Building2", true]);
+    expect(pick("permissionSets")).toEqual(["/admin/permission-sets", "ShieldCheck", true]);
     expect(pick("settings")).toEqual(["/admin/settings", "Settings", true]);
   });
 
-  it("a manager sees dashboard, teachers, staff, groups, rooms and settings, and not branches", () => {
+  it("a manager sees dashboard, teachers, staff, groups, rooms, permission sets and settings, and not branches", () => {
     expect(keys(visibleNav(holder("manager")))).toEqual([
       "dashboard",
       "teachers",
       "staff",
       "groups",
       "rooms",
+      "permissionSets",
       "settings",
     ]);
   });
@@ -78,9 +90,9 @@ describe("visibleNav with the real NAV_GROUPS", () => {
 });
 
 describe("visibleNav with every item built", () => {
-  it("a manager sees 15 items (everything but branches)", () => {
+  it("a manager sees 16 items (everything but branches)", () => {
     const k = keys(visibleNav(holder("manager"), allBuilt));
-    expect(k).toHaveLength(15);
+    expect(k).toHaveLength(16);
     expect(k).not.toContain("branches");
   });
 

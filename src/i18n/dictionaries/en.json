@@ -6,6 +6,7 @@
       "login": "Sign in",
       "placeholder": "Dashboard",
       "branches": "Branches",
+      "permissionSets": "Permission sets",
       "settings": "Settings",
       "rooms": "Rooms",
       "teachers": "Teachers",
@@ -487,6 +488,34 @@
         "staff.delete": "Delete staff accounts",
         "activityLog.view": "View the activity log"
       }
+    },
+    "permissionSets": {
+      "title": "Permission sets",
+      "add": "New permission set",
+      "addTitle": "New permission set",
+      "editTitle": "Edit permission set",
+      "viewTitle": "Permission set details",
+      "description": "Pick what the people holding this set can see and do.",
+      "name": "Name",
+      "nameEn": "Name in English",
+      "optional": "optional",
+      "scope": "Applies to",
+      "allBranches": "All branches",
+      "oneBranch": "One branch",
+      "chooseBranchHint": "To make a set for one branch, pick the branch at the top first.",
+      "fixedBranch": "Applies to: {branch}",
+      "holdersCount": "{count} accounts",
+      "area": "Area",
+      "soon": "Soon",
+      "access": "What it allows",
+      "empty": "No permission sets yet.",
+      "edit": "Edit",
+      "view": "View",
+      "delete": "Delete",
+      "deleteTitle": "Delete this permission set?",
+      "deleteBody": "The set {name} will be deleted. A set that accounts still use can't be deleted.",
+      "readOnlyNote": "Only the owner changes sets for all branches.",
+      "save": "Save"
     }
   },
   "nav": {
@@ -513,6 +542,7 @@
       "payments": "Payments",
       "reports": "Reports",
       "branches": "Branches",
+      "permissionSets": "Permission sets",
       "settings": "Settings",
       "activityLog": "Activity log"
     },

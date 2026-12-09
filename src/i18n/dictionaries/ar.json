@@ -6,6 +6,7 @@
       "login": "تسجيل الدخول",
       "placeholder": "لوحة التحكم",
       "branches": "الفروع",
+      "permissionSets": "الصلاحيات",
       "settings": "الإعدادات",
       "rooms": "القاعات",
       "teachers": "المدرسين",
@@ -487,6 +488,34 @@
         "staff.delete": "حذف الموظفين",
         "activityLog.view": "عرض سجل النشاط"
       }
+    },
+    "permissionSets": {
+      "title": "الصلاحيات",
+      "add": "صلاحية جديدة",
+      "addTitle": "صلاحية جديدة",
+      "editTitle": "تعديل الصلاحية",
+      "viewTitle": "تفاصيل الصلاحية",
+      "description": "اختار اللي أصحاب الصلاحية دي يقدروا يشوفوه أو يعملوه.",
+      "name": "الاسم",
+      "nameEn": "الاسم بالإنجليزي",
+      "optional": "اختياري",
+      "scope": "النطاق",
+      "allBranches": "كل الفروع",
+      "oneBranch": "فرع واحد",
+      "chooseBranchHint": "عشان تعمل صلاحية لفرع واحد، اختار الفرع من فوق الأول.",
+      "fixedBranch": "النطاق: {branch}",
+      "holdersCount": "{count} حساب",
+      "area": "القسم",
+      "soon": "قريباً",
+      "access": "المسموح بيه",
+      "empty": "مفيش صلاحيات لسه.",
+      "edit": "تعديل",
+      "view": "عرض",
+      "delete": "حذف",
+      "deleteTitle": "تحذف الصلاحية دي؟",
+      "deleteBody": "هتتحذف الصلاحية {name}. الصلاحية اللي فيه حسابات بتستخدمها مينفعش تتحذف.",
+      "readOnlyNote": "الصلاحيات العامة بيعدّلها المالك بس.",
+      "save": "حفظ"
     }
   },
   "nav": {
@@ -513,6 +542,7 @@
       "payments": "المدفوعات",
       "reports": "التقارير",
       "branches": "الفروع",
+      "permissionSets": "الصلاحيات",
       "settings": "الإعدادات",
       "activityLog": "سجل النشاط"
     },

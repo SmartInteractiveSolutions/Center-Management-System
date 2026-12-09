@@ -92,6 +92,20 @@ export function centerFilter(column: PgColumn, scope: CenterScope): SQL {
   return scope.centerIds.length === 0 ? sql`false` : inArray(column, [...scope.centerIds]);
 }
 
+/** The scope's branch names: null for all (or a missing center). */
+export async function scopeCenter(
+  db: Db,
+  scope: CenterScope,
+): Promise<{ name: string; nameEn: string | null } | null> {
+  if (scope.kind === "all") return null;
+  const [center] = await db
+    .select({ name: centers.name, nameEn: centers.nameEn })
+    .from(centers)
+    .where(eq(centers.id, scope.centerId))
+    .limit(1);
+  return center ?? null;
+}
+
 /** The name to show for a scope: `allLabel` for all (or a missing center), else the localized center name. */
 export async function scopeLabel(
   db: Db,
@@ -99,12 +113,7 @@ export async function scopeLabel(
   allLabel: string,
   locale: Locale,
 ): Promise<string> {
-  if (scope.kind === "all") return allLabel;
-  const [center] = await db
-    .select({ name: centers.name, nameEn: centers.nameEn })
-    .from(centers)
-    .where(eq(centers.id, scope.centerId))
-    .limit(1);
+  const center = await scopeCenter(db, scope);
   return center ? localName(center, locale) : allLabel;
 }
 
