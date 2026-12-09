@@ -10,6 +10,7 @@ import {
   check,
 } from "drizzle-orm/pg-core";
 import { centers } from "./centers";
+import { permissionSets } from "./permissions";
 
 export const user = pgTable(
   "user",
@@ -36,6 +37,10 @@ export const user = pgTable(
     phone: text("phone"),
     // Added in 0004: the user's saved interface language (mirrors LOCALES in @/i18n/config).
     locale: text("locale").notNull().default("ar"),
+    // Added in 0006: a staff account's permission set (spec §6). Null means no access (R2).
+    permissionSetId: uuid("permission_set_id").references(() => permissionSets.id, {
+      onDelete: "set null",
+    }),
   },
   (table) => [
     // Hand-added: the all-centers roles (developer, owner; see isAllCentersRole in
@@ -57,6 +62,12 @@ export const user = pgTable(
     uniqueIndex("user_single_owner").on(table.role).where(sql`role = 'owner'`),
     // Added in 0003: at most one developer.
     uniqueIndex("user_single_developer").on(table.role).where(sql`role = 'developer'`),
+    // Added in 0006: only staff hold a set; a manager never keeps one (spec §12.5).
+    check(
+      "user_permission_set_staff_check",
+      sql`${table.role} = 'staff' OR ${table.permissionSetId} IS NULL`,
+    ),
+    index("user_permission_set_idx").on(table.permissionSetId),
   ],
 );
 

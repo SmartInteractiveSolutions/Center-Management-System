@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { createTestDb } from "../helpers/test-db";
-import { centers, user, userPermissions } from "@/db/schema";
+import { centers, permissionSets, user } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { seed } from "@/db/seed";
 import { createAuth, type Auth } from "@/server/auth-config";
@@ -53,26 +53,30 @@ describe("seed", () => {
     expect([seouf.code, seouf.name, seouf.codePrefix]).toEqual(["seouf", "السيوف", "S"]);
   });
 
-  it("with demo creates 6 users (no owner) and staff.miami has exactly 2 permissions", async () => {
-    await seed(db, auth, { developer, demo: true });
+  it("with demo creates 6 users (no owner) and staff.miami holds the 4-cell Miami demo set", async () => {
+    const { miamiId } = await seed(db, auth, { developer, demo: true });
     expect(await db.select().from(user)).toHaveLength(6);
     expect(await db.select().from(user).where(eq(user.role, "owner"))).toHaveLength(0);
     expect(await db.select().from(user).where(eq(user.role, "developer"))).toHaveLength(1);
     const [staff] = await db.select().from(user).where(eq(user.username, "staff.miami"));
-    const perms = await db
-      .select({ permission: userPermissions.permission })
-      .from(userPermissions)
-      .where(eq(userPermissions.userId, staff.id));
-    expect(perms.map((p) => p.permission).sort()).toEqual(["attendance.add", "payments.add"]);
+    const [set] = await db.select().from(permissionSets).where(eq(permissionSets.id, staff.permissionSetId!));
+    expect(set.name).toBe("صلاحيات موظف ميامي");
+    expect(set.centerId).toBe(miamiId);
+    expect([...set.permissions].sort()).toEqual(["attendance.add", "attendance.view", "payments.add", "payments.view"]);
+    const others = await db.select().from(user).where(eq(user.username, "manager.miami"));
+    expect(others[0].permissionSetId).toBeNull();
   });
 
-  it("demo twice keeps 6 users, 2 permissions and stable ids", async () => {
+  it("demo twice keeps 6 users, one demo set and stable ids", async () => {
     const first = await seed(db, auth, { developer, demo: true });
     const second = await seed(db, auth, { developer, demo: true });
     expect(second).toEqual(first);
     expect(await db.select().from(user)).toHaveLength(6);
     expect(await db.select().from(centers)).toHaveLength(2);
-    expect(await db.select().from(userPermissions)).toHaveLength(2);
+    const sets = await db.select().from(permissionSets);
+    expect(sets).toHaveLength(1);
+    const [staff] = await db.select().from(user).where(eq(user.username, "staff.miami"));
+    expect(staff.permissionSetId).toBe(sets[0].id);
   });
 
   it("refuses to create a second developer under a different username and email", async () => {

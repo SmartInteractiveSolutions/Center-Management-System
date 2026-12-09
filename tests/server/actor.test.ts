@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { createTestDb } from "../helpers/test-db";
-import { centers, user, userPermissions } from "@/db/schema";
+import { centers, permissionSets, user } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { PERMISSIONS } from "@/lib/permissions";
 import type { Role } from "@/lib/roles";
@@ -20,6 +20,7 @@ describe("loadActor", () => {
   let managerMiamiId: string;
   let staffMiamiId: string;
   let studentSeoufId: string;
+  let miamiSetId: string;
 
   async function addUser(username: string, role: Role, centerId: string | null, email?: string) {
     const { id } = await createAuthUser(auth, {
@@ -51,10 +52,15 @@ describe("loadActor", () => {
     managerMiamiId = await addUser("manager.miami", "manager", miamiId);
     staffMiamiId = await addUser("staff.miami", "staff", miamiId);
     studentSeoufId = await addUser("student.seouf", "student", seoufId);
-    await db.insert(userPermissions).values({ userId: staffMiamiId, permission: "attendance.add" });
+    const [set] = await db
+      .insert(permissionSets)
+      .values({ centerId: miamiId, name: "حضور", permissions: ["attendance.add"] })
+      .returning({ id: permissionSets.id });
+    miamiSetId = set.id;
+    await db.update(user).set({ permissionSetId: miamiSetId }).where(eq(user.id, staffMiamiId));
   });
 
-  it("loads a staff user with their center and granted permissions only", async () => {
+  it("loads a staff user with their center and their set's cells only", async () => {
     const actor = await loadActor(db, staffMiamiId);
     expect(actor).not.toBeNull();
     expect(actor!.userId).toBe(staffMiamiId);
@@ -71,8 +77,41 @@ describe("loadActor", () => {
     expect((await loadActor(db, staffMiamiId))!.locale).toBe("en");
   });
 
-  it("ignores unknown permission strings stored for staff", async () => {
-    await db.insert(userPermissions).values({ userId: staffMiamiId, permission: "nuke.everything" });
+  it("reads the set on every load, so an edited set applies on the next request", async () => {
+    expect([...(await loadActor(db, staffMiamiId))!.permissions]).toEqual(["attendance.add"]);
+    await db.execute(sql`update permission_sets set permissions = '{rooms.view}' where id = ${miamiSetId}`);
+    expect([...(await loadActor(db, staffMiamiId))!.permissions]).toEqual(["rooms.view"]);
+  });
+
+  it("gives staff linked to another branch's set no permissions (R13)", async () => {
+    const [seoufSet] = await db
+      .insert(permissionSets)
+      .values({ centerId: seoufId, name: "حضور", permissions: ["attendance.add", "rooms.view"] })
+      .returning({ id: permissionSets.id });
+    await db.execute(sql`update "user" set permission_set_id = ${seoufSet.id} where id = ${staffMiamiId}`);
+    const actor = await loadActor(db, staffMiamiId);
+    expect(actor!.role).toBe("staff");
+    expect(actor!.permissions.size).toBe(0);
+  });
+
+  it("loads an all-branches set for staff in any branch", async () => {
+    const [global] = await db
+      .insert(permissionSets)
+      .values({ centerId: null, name: "استقبال", permissions: ["groups.view"] })
+      .returning({ id: permissionSets.id });
+    await db.update(user).set({ permissionSetId: global.id }).where(eq(user.id, staffMiamiId));
+    expect([...(await loadActor(db, staffMiamiId))!.permissions]).toEqual(["groups.view"]);
+  });
+
+  it("gives staff without a set no permissions", async () => {
+    await db.update(user).set({ permissionSetId: null }).where(eq(user.id, staffMiamiId));
+    expect((await loadActor(db, staffMiamiId))!.permissions.size).toBe(0);
+  });
+
+  it("ignores unknown permission strings stored in the set", async () => {
+    await db.execute(
+      sql`update permission_sets set permissions = '{attendance.add,nuke.everything}' where id = ${miamiSetId}`,
+    );
     const actor = await loadActor(db, staffMiamiId);
     expect([...actor!.permissions]).toEqual(["attendance.add"]);
   });
@@ -111,8 +150,7 @@ describe("loadActor", () => {
     expect(await loadActor(db, developerId)).toBeNull();
   });
 
-  it("gives a student an empty permission set even if rows exist", async () => {
-    await db.insert(userPermissions).values({ userId: studentSeoufId, permission: "students.view" });
+  it("gives a student an empty permission set", async () => {
     const actor = await loadActor(db, studentSeoufId);
     expect(actor!.role).toBe("student");
     expect(actor!.centerId).toBe(seoufId);

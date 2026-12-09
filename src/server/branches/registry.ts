@@ -4,6 +4,7 @@ import {
   groupPauses,
   groups,
   levels,
+  permissionSets,
   rooms,
   subjects,
   teacherPhotos,
@@ -44,6 +45,9 @@ export const BRANCH_TABLES: readonly BranchTable[] = [
   { name: "rooms", table: rooms, centerColumn: rooms.centerId, countAs: "rooms" },
   { name: "levels", table: levels, centerColumn: levels.centerId },
   { name: "subjects", table: subjects, centerColumn: subjects.centerId },
+  // One-branch sets (all-branches sets have a null center_id and are untouched). Erased
+  // before the branch's users; their user.permission_set_id FK sets null (R2).
+  { name: "permission_sets", table: permissionSets, centerColumn: permissionSets.centerId },
 ];
 
 /** Tables with a `center_id` that are deliberately not in `BRANCH_TABLES`, with the reason. */

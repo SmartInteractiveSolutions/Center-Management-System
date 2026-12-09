@@ -1,6 +1,7 @@
-import { eq, or } from "drizzle-orm";
-import { centers, user, userPermissions } from "@/db/schema";
+import { and, eq, isNull, or } from "drizzle-orm";
+import { centers, permissionSets, user } from "@/db/schema";
 import type { Db } from "@/db/types";
+import type { Permission } from "@/lib/permissions";
 import { normalizeUsername, type Role } from "@/lib/roles";
 import type { Auth } from "@/server/auth-config";
 import { createAuthUser } from "@/server/auth-users";
@@ -34,8 +35,16 @@ type DemoAccount = {
   name: string;
   role: Role;
   center: "miami" | "seouf";
-  permissions?: string[];
+  /** Staff only: linked to `DEMO_PERMISSION_SET` when it has no set yet. */
+  demoSet?: true;
 };
+
+/** The demo staff's set; `removeDemoAccounts` deletes it once nobody holds it. */
+export const DEMO_PERMISSION_SET = {
+  center: "miami",
+  name: "صلاحيات موظف ميامي",
+  permissions: ["attendance.view", "attendance.add", "payments.view", "payments.add"],
+} as const satisfies { center: "miami" | "seouf"; name: string; permissions: readonly Permission[] };
 
 const DEMO_ACCOUNTS: readonly DemoAccount[] = [
   { username: "manager.miami", name: "مدير ميامي", role: "manager", center: "miami" },
@@ -45,7 +54,7 @@ const DEMO_ACCOUNTS: readonly DemoAccount[] = [
     name: "موظف ميامي",
     role: "staff",
     center: "miami",
-    permissions: ["attendance.add", "payments.add"],
+    demoSet: true,
   },
   { username: "student.demo", name: "طالب تجريبي", role: "student", center: "miami" },
   { username: "parent.demo", name: "ولي أمر تجريبي", role: "parent", center: "miami" },
@@ -59,6 +68,18 @@ async function ensureCenter(db: Db, c: (typeof CENTERS)[number]): Promise<string
   await db.insert(centers).values(c).onConflictDoNothing({ target: centers.code });
   const [row] = await db.select({ id: centers.id }).from(centers).where(eq(centers.code, c.code));
   return row.id;
+}
+
+/** Insert-if-missing by (center, name), never overwriting an edited set, then read the id. */
+async function ensureDemoSet(db: Db, centerId: string): Promise<string> {
+  const where = and(eq(permissionSets.centerId, centerId), eq(permissionSets.name, DEMO_PERMISSION_SET.name));
+  const [existing] = await db.select({ id: permissionSets.id }).from(permissionSets).where(where);
+  if (existing) return existing.id;
+  const [created] = await db
+    .insert(permissionSets)
+    .values({ centerId, name: DEMO_PERMISSION_SET.name, permissions: [...DEMO_PERMISSION_SET.permissions] })
+    .returning({ id: permissionSets.id });
+  return created.id;
 }
 
 /**
@@ -169,11 +190,12 @@ export async function seed(db: Db, auth: Auth, opts: SeedOptions): Promise<SeedR
         role: a.role,
         centerId: ids[a.center],
       });
-      if (a.permissions) {
+      if (a.demoSet) {
+        const setId = await ensureDemoSet(db, ids[DEMO_PERMISSION_SET.center]);
         await db
-          .insert(userPermissions)
-          .values(a.permissions.map((permission) => ({ userId, permission })))
-          .onConflictDoNothing();
+          .update(user)
+          .set({ permissionSetId: setId })
+          .where(and(eq(user.id, userId), isNull(user.permissionSetId)));
       }
     }
   }

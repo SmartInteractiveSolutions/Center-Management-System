@@ -1,4 +1,5 @@
-import { userPermissions } from "@/db/schema";
+import { eq } from "drizzle-orm";
+import { permissionSets, user } from "@/db/schema";
 import { seed } from "@/db/seed";
 import type { Db } from "@/db/types";
 import type { Permission } from "@/lib/permissions";
@@ -33,16 +34,36 @@ export async function createFixture(): Promise<Fixture> {
   return { db, auth, miamiId, seoufId, developer };
 }
 
+function centerIdOf(fx: Fixture, center: "miami" | "seouf" | null | undefined): string | null {
+  if (!center) return null;
+  return center === "miami" ? fx.miamiId : fx.seoufId;
+}
+
+/** Inserts a permission set with exactly `permissions` (no write-implies-view added); returns its id. */
+export async function makePermissionSet(
+  fx: Fixture,
+  input: { center: "miami" | "seouf" | null; name: string; permissions: Permission[] },
+): Promise<string> {
+  const [row] = await fx.db
+    .insert(permissionSets)
+    .values({ centerId: centerIdOf(fx, input.center), name: input.name, permissions: input.permissions })
+    .returning({ id: permissionSets.id });
+  return row.id;
+}
+
 export type MakeActorInput = {
   role: Role;
   center?: "miami" | "seouf";
   username: string;
+  /** Staff only: put in a new set named `set-<username>` of the actor's branch. */
   permissions?: Permission[];
+  /** Links an existing set (see `makePermissionSet`). */
+  permissionSetId?: string;
 };
 
-/** Creates a login (password "secret123"), grants permissions and returns its actor. */
+/** Creates a login (password "secret123"), links its permission set and returns its actor. */
 export async function makeActor(fx: Fixture, input: MakeActorInput): Promise<Actor> {
-  const centerId = input.center ? (input.center === "miami" ? fx.miamiId : fx.seoufId) : null;
+  const centerId = centerIdOf(fx, input.center);
   const { id } = await createAuthUser(fx.auth, {
     username: input.username,
     password: "secret123",
@@ -50,11 +71,17 @@ export async function makeActor(fx: Fixture, input: MakeActorInput): Promise<Act
     role: input.role,
     centerId,
   });
+  let setId = input.permissionSetId;
   if (input.permissions?.length) {
-    await fx.db
-      .insert(userPermissions)
-      .values(input.permissions.map((permission) => ({ userId: id, permission })));
+    if (input.role !== "staff") throw new Error(`makeActor: only staff hold permissions (${input.username})`);
+    if (setId) throw new Error(`makeActor: give permissions or permissionSetId, not both (${input.username})`);
+    setId = await makePermissionSet(fx, {
+      center: input.center ?? null,
+      name: `set-${input.username}`,
+      permissions: input.permissions,
+    });
   }
+  if (setId) await fx.db.update(user).set({ permissionSetId: setId }).where(eq(user.id, id));
   const actor = await loadActor(fx.db, id);
   if (!actor) throw new Error(`actor ${input.username} failed to load`);
   return actor;

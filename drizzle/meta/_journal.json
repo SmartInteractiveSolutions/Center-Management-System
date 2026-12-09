@@ -43,6 +43,13 @@
       "when": 1796758857690,
       "tag": "0005_step2_setup",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796840243885,
+      "tag": "0006_permission_sets",
+      "breakpoints": true
     }
   ]
 }

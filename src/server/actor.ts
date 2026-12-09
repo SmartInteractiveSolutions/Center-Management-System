@@ -1,10 +1,10 @@
 import { eq } from "drizzle-orm";
-import { centers, user, userPermissions } from "@/db/schema";
+import { centers, permissionSets, user } from "@/db/schema";
 import type { Db } from "@/db/types";
 import {
   PERMISSIONS,
   hasAllPermissions,
-  isPermission,
+  staffGrants,
   type Permission,
   type PermissionHolder,
 } from "@/lib/permissions";
@@ -42,6 +42,9 @@ function isBanned(banned: boolean | null, banExpires: Date | null, now: Date): b
  * active ban, unknown role, or (for every role but the developer and the owner) a
  * missing, inactive or deleted center. Deactivating a center therefore locks out its manager,
  * staff, students and parents, never the developer or the owner.
+ *
+ * A staff member holds exactly their permission set's cells, read on every call, so an
+ * edited set applies on the next request. No set, or another branch's set, grants nothing (R13).
  */
 export async function loadActor(db: Db, userId: string): Promise<Actor | null> {
   const [row] = await db
@@ -56,9 +59,13 @@ export async function loadActor(db: Db, userId: string): Promise<Actor | null> {
       centerActive: centers.active,
       centerDeletedAt: centers.deletedAt,
       locale: user.locale,
+      setId: permissionSets.id,
+      setCenterId: permissionSets.centerId,
+      setPermissions: permissionSets.permissions,
     })
     .from(user)
     .leftJoin(centers, eq(user.centerId, centers.id))
+    .leftJoin(permissionSets, eq(user.permissionSetId, permissionSets.id))
     .where(eq(user.id, userId))
     .limit(1);
 
@@ -78,11 +85,9 @@ export async function loadActor(db: Db, userId: string): Promise<Actor | null> {
   if (hasAllPermissions(role)) {
     permissions = new Set(PERMISSIONS);
   } else if (role === "staff") {
-    const granted = await db
-      .select({ permission: userPermissions.permission })
-      .from(userPermissions)
-      .where(eq(userPermissions.userId, row.id));
-    permissions = new Set(granted.map((g) => g.permission).filter(isPermission));
+    const set =
+      row.setId === null ? null : { centerId: row.setCenterId, permissions: row.setPermissions ?? [] };
+    permissions = staffGrants(row.centerId, set);
   } else {
     permissions = new Set();
   }

@@ -65,6 +65,13 @@ beforeAll(async () => {
     username: "staff.heavy",
     permissions: ["payments.add"],
   });
+  // Until Task 4, accounts.ts still reads a target's ticks from user_permissions, while
+  // makeActor now grants through a permission set: mirror the targets' grants there.
+  for (const a of [miamiStaff, staffManager, heavyStaff]) {
+    await fx.db
+      .insert(userPermissions)
+      .values([...a.permissions].map((permission) => ({ userId: a.userId, permission })));
+  }
 });
 
 describe("owner creation", () => {

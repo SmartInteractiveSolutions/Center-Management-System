@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, isNull, or } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   activityLog,
@@ -6,6 +6,7 @@ import {
   groupPauses,
   groups,
   levels,
+  permissionSets,
   rooms,
   session,
   subjects,
@@ -22,8 +23,8 @@ import {
   restoreBranch,
 } from "@/server/branches/deletion";
 import { BRANCH_TABLES } from "@/server/branches/registry";
-import { resolveCenterScope } from "@/server/scope";
-import { createFixture, makeActor, type Fixture } from "../../helpers/fixtures";
+import { centerFilter, resolveCenterScope } from "@/server/scope";
+import { createFixture, makeActor, makePermissionSet, type Fixture } from "../../helpers/fixtures";
 
 let fx: Fixture;
 let owner: Actor;
@@ -174,5 +175,52 @@ describe("purgeDeletedBranches", () => {
 
     expect(await purgeDeletedBranches(fx.db, due)).toEqual({ purged: [] });
     expect(await fx.db.select().from(activityLog).where(eq(activityLog.action, "branch.purge"))).toHaveLength(1);
+  });
+});
+
+describe("permission sets and branch deletion", () => {
+  let setM: string;
+  let setS: string;
+  let setG: string;
+  let holder: Actor;
+
+  beforeEach(async () => {
+    setM = await makePermissionSet(fx, { center: "miami", name: "M", permissions: ["groups.view"] });
+    setS = await makePermissionSet(fx, { center: "seouf", name: "S", permissions: ["rooms.view"] });
+    setG = await makePermissionSet(fx, { center: null, name: "G", permissions: ["levels.view"] });
+    holder = await makeActor(fx, { role: "staff", center: "miami", username: "holder", permissionSetId: setM });
+  });
+
+  async function visibleSetIds() {
+    const scope = await resolveCenterScope(fx.db, owner, "all");
+    const rows = await fx.db
+      .select({ id: permissionSets.id })
+      .from(permissionSets)
+      .where(or(centerFilter(permissionSets.centerId, scope), isNull(permissionSets.centerId)));
+    return rows.map((r) => r.id).sort();
+  }
+
+  it("hides a deleted branch's sets, keeps others and the all-branches sets", async () => {
+    expect(await visibleSetIds()).toEqual([setM, setS, setG].sort());
+    await deleteBranch(fx.db, owner, fx.miamiId, { confirmName: "ميامي" });
+    expect(await visibleSetIds()).toEqual([setS, setG].sort());
+  });
+
+  it("brings the sets back on undo with their holders still linked", async () => {
+    await deleteBranch(fx.db, owner, fx.miamiId, { confirmName: "ميامي" });
+    await restoreBranch(fx.db, owner, fx.miamiId);
+    expect(await visibleSetIds()).toEqual([setM, setS, setG].sort());
+    const [row] = await fx.db.select({ setId: user.permissionSetId }).from(user).where(eq(user.id, holder.userId));
+    expect(row.setId).toBe(setM);
+    expect([...(await loadActor(fx.db, holder.userId))!.permissions]).toEqual(["groups.view"]);
+  });
+
+  it("erases the branch's sets on purge, leaving other branches' and all-branches sets", async () => {
+    await deleteBranch(fx.db, owner, fx.miamiId, { confirmName: "ميامي" });
+    const [row] = await fx.db.select().from(centers).where(eq(centers.id, fx.miamiId));
+    expect(await purgeDeletedBranches(fx.db, row.purgeAfter!)).toEqual({ purged: [{ id: fx.miamiId, name: "ميامي" }] });
+    const left = (await fx.db.select({ id: permissionSets.id }).from(permissionSets)).map((r) => r.id).sort();
+    expect(left).toEqual([setS, setG].sort());
+    expect(await fx.db.select().from(user).where(eq(user.id, holder.userId))).toHaveLength(0);
   });
 });
