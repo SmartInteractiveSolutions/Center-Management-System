@@ -54,7 +54,51 @@ INSERT INTO _perm_map (old_key, new_key) VALUES
 	('accounts.manage', 'staff.add'),
 	('accounts.manage', 'staff.edit'),
 	('accounts.manage', 'staff.delete'),
-	('logs.view', 'activityLog.view');--> statement-breakpoint
+	('logs.view', 'activityLog.view'),
+	-- Identity rows: this branch's code wrote new-format keys before 0006 ran. Overlaps
+	-- with the rows above are harmless (keys are aggregated DISTINCT).
+	('students.view', 'students.view'),
+	('students.add', 'students.add'),
+	('students.edit', 'students.edit'),
+	('students.delete', 'students.delete'),
+	('parents.view', 'parents.view'),
+	('parents.add', 'parents.add'),
+	('parents.edit', 'parents.edit'),
+	('parents.delete', 'parents.delete'),
+	('teachers.view', 'teachers.view'),
+	('teachers.add', 'teachers.add'),
+	('teachers.edit', 'teachers.edit'),
+	('teachers.delete', 'teachers.delete'),
+	('groups.view', 'groups.view'),
+	('groups.add', 'groups.add'),
+	('groups.edit', 'groups.edit'),
+	('groups.delete', 'groups.delete'),
+	('rooms.view', 'rooms.view'),
+	('rooms.add', 'rooms.add'),
+	('rooms.edit', 'rooms.edit'),
+	('rooms.delete', 'rooms.delete'),
+	('levels.view', 'levels.view'),
+	('levels.add', 'levels.add'),
+	('levels.edit', 'levels.edit'),
+	('levels.delete', 'levels.delete'),
+	('attendance.view', 'attendance.view'),
+	('attendance.add', 'attendance.add'),
+	('attendance.edit', 'attendance.edit'),
+	('payments.view', 'payments.view'),
+	('payments.add', 'payments.add'),
+	('payments.edit', 'payments.edit'),
+	('payments.delete', 'payments.delete'),
+	('exams.view', 'exams.view'),
+	('exams.add', 'exams.add'),
+	('exams.edit', 'exams.edit'),
+	('exams.delete', 'exams.delete'),
+	('financialReports.view', 'financialReports.view'),
+	('attendanceReports.view', 'attendanceReports.view'),
+	('staff.view', 'staff.view'),
+	('staff.add', 'staff.add'),
+	('staff.edit', 'staff.edit'),
+	('staff.delete', 'staff.delete'),
+	('activityLog.view', 'activityLog.view');--> statement-breakpoint
 -- One row per staff account with at least one mapped tick. Every cell also grants its
 -- area's view (write implies view, spec §5). Names are «صلاحيات <name>», numbered
 -- « (2)», « (3)»… within a branch, oldest account first.
@@ -71,8 +115,8 @@ staff AS (
 		u.id AS user_id,
 		u.center_id,
 		g.keys,
-		left(btrim(u.name), 60) AS base,
-		row_number() OVER (PARTITION BY u.center_id, left(btrim(u.name), 60) ORDER BY u.created_at, u.id) AS rn
+		btrim(left(btrim(u.name), 60)) AS base,
+		row_number() OVER (PARTITION BY u.center_id, btrim(left(btrim(u.name), 60)) ORDER BY u.created_at, u.id) AS rn
 	FROM "user" u
 	JOIN granted g ON g.user_id = u.id
 	WHERE u.role = 'staff'

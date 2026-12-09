@@ -42,6 +42,8 @@ describe("migration 0006 permission_sets data move", () => {
   }
 
   const longName = "ن".repeat(80);
+  // 61 characters whose 60th is a space: the cut must not keep a trailing space.
+  const spacedName = `${"ن".repeat(59)} ن`;
 
   beforeAll(async () => {
     client = new PGlite();
@@ -62,6 +64,9 @@ describe("migration 0006 permission_sets data move", () => {
     await addUser("nuke", "مجهول", "staff", miami, ["nuke.everything"]);
     await addUser("mgr", "مدير", "manager", miami, ["students.view", "settings.manage"]);
     await addUser("long", longName, "staff", seouf, ["groups.manage"]);
+    await addUser("spaced", spacedName, "staff", miami, ["groups.view"]);
+    // New-format keys written by this branch's code before 0006 ran.
+    await addUser("newfmt", "جديد", "staff", miami, ["rooms.delete"]);
 
     await migrate(drizzle(client), { migrationsFolder });
   });
@@ -101,7 +106,7 @@ describe("migration 0006 permission_sets data move", () => {
     expect(await userSet("nuke")).toBeNull();
     expect(await userSet("mgr")).toBeNull();
     const { rows } = await client.query<{ n: number }>(`select count(*)::int as n from permission_sets`);
-    expect(rows[0].n).toBe(6);
+    expect(rows[0].n).toBe(8);
   });
 
   it("keeps a long name within 80 characters", async () => {
@@ -109,6 +114,18 @@ describe("migration 0006 permission_sets data move", () => {
     expect(set!.name.startsWith("صلاحيات ن")).toBe(true);
     expect([...set!.name].length).toBeLessThanOrEqual(80);
     expect([...set!.permissions].sort()).toEqual(["groups.add", "groups.delete", "groups.edit", "groups.view"]);
+  });
+
+  it("trims a cut name so it never ends in a space", async () => {
+    expect(spacedName).toHaveLength(61);
+    expect(spacedName[59]).toBe(" ");
+    const set = await userSet("spaced");
+    expect(set!.name).toBe(`صلاحيات ${"ن".repeat(59)}`);
+    expect(set!.name.endsWith(" ")).toBe(false);
+  });
+
+  it("keeps new-format keys a staff member already holds", async () => {
+    expect((await userSet("newfmt"))!.permissions).toEqual(["rooms.delete", "rooms.view"]);
   });
 
   it("drops its temp tables and leaves user_permissions in place", async () => {
