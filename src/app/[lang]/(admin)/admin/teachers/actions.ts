@@ -2,6 +2,7 @@
 
 import { db } from "@/db/client";
 import type { ActionResult } from "@/lib/action-result";
+import { requirePermission } from "@/lib/permissions";
 import { authorize, parseId, runAction } from "@/server/guard";
 import { refreshSite } from "@/server/site/cached";
 import { checkTeacherPhoto, removeTeacherPhoto, setTeacherPhoto } from "@/server/setup/teacher-photos";
@@ -38,9 +39,13 @@ export async function createTeacherAction(
   form: FormData,
 ): Promise<ActionResult<{ id: string }>> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("settings.manage");
+    const { actor, scope } = await authorize("teachers.add");
     const photo = await chosenPhoto(form);
-    if (photo) checkTeacherPhoto(photo); // fail before anything is created
+    if (photo) {
+      // Fail before anything is created: storing the photo needs teachers.edit.
+      requirePermission(actor, "teachers.edit");
+      checkTeacherPhoto(photo);
+    }
     const created = await createTeacher(db, actor, scope, teacherFields(form));
     try {
       if (photo) await setTeacherPhoto(db, actor, scope, created.id, photo);
@@ -57,7 +62,7 @@ export async function updateTeacherAction(
   form: FormData,
 ): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("settings.manage");
+    const { actor, scope } = await authorize("teachers.edit");
     const teacherId = parseId(id);
     const photo = await chosenPhoto(form);
     if (photo) checkTeacherPhoto(photo);
@@ -73,7 +78,7 @@ export async function updateTeacherAction(
 
 export async function setTeacherActiveAction(id: string, active: boolean): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("settings.manage");
+    const { actor, scope } = await authorize("teachers.edit");
     await setTeacherActive(db, actor, scope, parseId(id), active === true);
     refreshSite();
   });
@@ -81,7 +86,7 @@ export async function setTeacherActiveAction(id: string, active: boolean): Promi
 
 export async function deleteTeacherAction(id: string): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("settings.manage");
+    const { actor, scope } = await authorize("teachers.delete");
     await deleteTeacher(db, actor, scope, parseId(id));
     refreshSite();
   });

@@ -29,7 +29,7 @@ export default function TeachersPage() {
 }
 
 async function Teachers() {
-  const guard = await guardPage("settings.manage");
+  const guard = await guardPage("teachers.view");
   if (!guard) return <AdminNotFound />;
   const [teachers, subjects] = await Promise.all([
     listTeachers(db, guard.actor, guard.scope),

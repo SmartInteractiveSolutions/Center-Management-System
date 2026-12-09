@@ -79,7 +79,7 @@ export const TEACHER_ERRORS = {
   groups_teacher_fk: { code: "teacherInUse" },
 } as const;
 
-const DELETE_CONFIG = { table: teachers, entity: "teacher", errors: TEACHER_ERRORS } as const;
+const DELETE_CONFIG = { table: teachers, entity: "teacher", area: "teachers", errors: TEACHER_ERRORS } as const;
 
 /** Every subject must belong to `centerId`; otherwise the field `subjectIds` is `notInBranch`. */
 async function assertSubjectsInCenter(ex: Executor, centerId: string, subjectIds: string[]) {
@@ -113,7 +113,7 @@ const fields = (d: TeacherInput) => ({
 
 /** The teachers in scope, by branch name then teacher name, with their subjects. */
 export async function listTeachers(db: Db, actor: Actor, scope: CenterScope): Promise<TeacherRow[]> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, "teachers.view");
   const rows = await db
     .select({
       id: teachers.id,
@@ -159,7 +159,7 @@ export async function listTeachers(db: Db, actor: Actor, scope: CenterScope): Pr
 }
 
 export async function createTeacher(db: Db, actor: Actor, scope: CenterScope, input: unknown): Promise<{ id: string }> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, "teachers.add");
   const data = parse(input);
   const centerId = requireWriteCenter(scope);
   try {
@@ -190,7 +190,7 @@ export async function updateTeacher(
   id: string,
   input: unknown,
 ): Promise<void> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, "teachers.edit");
   const data = parse(input);
   if (!isUuid(id)) throw new NotFoundError();
   try {
@@ -223,7 +223,7 @@ export async function setTeacherActive(
   id: string,
   active: boolean,
 ): Promise<void> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, "teachers.edit");
   if (!isUuid(id)) throw new NotFoundError();
   await db.transaction(async (tx) => {
     const row = await loadScoped(tx, teachers, scope, id);

@@ -78,7 +78,7 @@ async function Groups({ searchParams }: Pick<PageProps<"/[lang]/admin/groups">, 
         <h1 id="groups-heading" className="text-2xl font-black">
           {s.title}
         </h1>
-        {can(actor, "groups.manage") && (
+        {can(actor, "groups.add") && (
           <Button asChild>
             <Link href={localizePath(locale, "/admin/groups/new")}>{s.add}</Link>
           </Button>

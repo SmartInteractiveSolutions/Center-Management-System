@@ -60,7 +60,7 @@ describe("center scope", () => {
       role: "staff",
       center: "miami",
       username: "staff.miami",
-      permissions: ["attendance.take"],
+      permissions: ["attendance.add"],
     });
   });
 

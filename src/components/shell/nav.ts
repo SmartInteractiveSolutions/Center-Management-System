@@ -57,8 +57,8 @@ export const NAV_GROUPS: readonly NavGroup[] = [
   {
     key: "daily",
     items: [
-      { key: "attendance", href: "/admin/attendance", icon: "ClipboardCheck", anyOf: ["attendance.take"], built: false },
-      { key: "collectPayment", href: "/admin/payments/collect", icon: "Wallet", anyOf: ["payments.collect"], built: false },
+      { key: "attendance", href: "/admin/attendance", icon: "ClipboardCheck", anyOf: ["attendance.add"], built: false },
+      { key: "collectPayment", href: "/admin/payments/collect", icon: "Wallet", anyOf: ["payments.add"], built: false },
       { key: "todaySchedule", href: "/admin/schedule", icon: "CalendarClock", anyOf: ["groups.view"], built: false },
     ],
   },
@@ -66,32 +66,32 @@ export const NAV_GROUPS: readonly NavGroup[] = [
     key: "people",
     items: [
       { key: "students", href: "/admin/students", icon: "GraduationCap", anyOf: ["students.view"], built: false },
-      { key: "parents", href: "/admin/parents", icon: "Users", anyOf: ["students.view"], built: false },
-      { key: "teachers", href: "/admin/teachers", icon: "UserRoundPen", anyOf: ["settings.manage"], built: true },
-      { key: "staff", href: "/admin/staff", icon: "IdCard", anyOf: ["accounts.manage"], built: true },
+      { key: "parents", href: "/admin/parents", icon: "Users", anyOf: ["parents.view"], built: false },
+      { key: "teachers", href: "/admin/teachers", icon: "UserRoundPen", anyOf: ["teachers.view"], built: true },
+      { key: "staff", href: "/admin/staff", icon: "IdCard", anyOf: ["staff.view"], built: true },
     ],
   },
   {
     key: "academic",
     items: [
       { key: "groups", href: "/admin/groups", icon: "UsersRound", anyOf: ["groups.view"], built: true },
-      { key: "rooms", href: "/admin/rooms", icon: "DoorOpen", anyOf: ["settings.manage"], built: true },
-      { key: "exams", href: "/admin/exams", icon: "ClipboardPen", anyOf: ["exams.manage", "grades.enter"], built: false },
+      { key: "rooms", href: "/admin/rooms", icon: "DoorOpen", anyOf: ["rooms.view"], built: true },
+      { key: "exams", href: "/admin/exams", icon: "ClipboardPen", anyOf: ["exams.view"], built: false },
     ],
   },
   {
     key: "finance",
     items: [
-      { key: "payments", href: "/admin/payments", icon: "Receipt", anyOf: ["payments.collect", "payments.void"], built: false },
-      { key: "reports", href: "/admin/reports", icon: "ChartColumn", anyOf: ["reports.financial", "reports.attendance"], built: false },
+      { key: "payments", href: "/admin/payments", icon: "Receipt", anyOf: ["payments.view"], built: false },
+      { key: "reports", href: "/admin/reports", icon: "ChartColumn", anyOf: ["financialReports.view", "attendanceReports.view"], built: false },
     ],
   },
   {
     key: "admin",
     items: [
       { key: "branches", href: "/admin/branches", icon: "Building2", allCentersOnly: true, built: true },
-      { key: "settings", href: "/admin/settings", icon: "Settings", anyOf: ["settings.manage"], built: true },
-      { key: "activityLog", href: "/admin/activity", icon: "History", anyOf: ["logs.view"], built: false },
+      { key: "settings", href: "/admin/settings", icon: "Settings", anyOf: ["levels.view"], built: true },
+      { key: "activityLog", href: "/admin/activity", icon: "History", anyOf: ["activityLog.view"], built: false },
     ],
   },
 ];

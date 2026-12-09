@@ -114,8 +114,9 @@ const updateSchema = z.object({
 
 const resetSchema = z.object({ password });
 
-function requireManage(actor: Actor): void {
-  requirePermission(actor, "accounts.manage");
+/** Staff accounts: `staff.view` to list and open, `staff.add` to create, `staff.edit` to change. */
+function requireManage(actor: Actor, p: "staff.view" | "staff.add" | "staff.edit"): void {
+  requirePermission(actor, p);
 }
 
 /** Rows the scope allows; center-less rows (the owner) count only in "all" scope. */
@@ -203,7 +204,7 @@ export async function listAccounts(
   scope: CenterScope,
   f: AccountFilter,
 ): Promise<AccountRow[]> {
-  requireManage(actor);
+  requireManage(actor, "staff.view");
   const conditions: SQL[] = [
     inArray(user.role, [...LISTED_ROLES]),
     scopeCondition(scope),
@@ -267,7 +268,7 @@ async function loadVisible(
 
 /** Visible and manageable by the actor, judged on the stored account, never on input. */
 async function loadManageable(db: Db, actor: Actor, scope: CenterScope, id: unknown) {
-  requireManage(actor);
+  requireManage(actor, "staff.edit");
   const loaded = await loadVisible(db, actor, scope, id);
   if (!canManage(actor, loaded.target)) throw new ForbiddenError();
   return loaded;
@@ -279,7 +280,7 @@ export async function getAccount(
   scope: CenterScope,
   id: string,
 ): Promise<AccountDetail> {
-  requireManage(actor);
+  requireManage(actor, "staff.view");
   const { row, target, permissions } = await loadVisible(db, actor, scope, id);
   return { ...toRow(actor, row, target), permissions };
 }
@@ -302,7 +303,7 @@ export async function createAccount(
   scope: CenterScope,
   input: unknown,
 ): Promise<{ id: string }> {
-  requireManage(actor);
+  requireManage(actor, "staff.add");
   const data = parseInput(createSchema, input, { maxLengths: MAX_LENGTHS });
 
   const hasOwner = await ownerExists(db);

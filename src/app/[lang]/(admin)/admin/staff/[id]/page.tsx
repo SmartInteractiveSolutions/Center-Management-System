@@ -35,7 +35,7 @@ export default function StaffAccountPage({ params }: Pick<Props, "params">) {
 }
 
 async function StaffAccount({ params }: Pick<Props, "params">) {
-  const guard = await guardPage("accounts.manage");
+  const guard = await guardPage("staff.view");
   if (!guard) return <AdminNotFound />;
   const { actor, scope } = guard;
   const { id } = await params;
@@ -83,7 +83,7 @@ async function StaffAccount({ params }: Pick<Props, "params">) {
           }}
           roleOptions={roleOptions}
           grantable={grantable}
-          permissionLabels={dict.permissions}
+          permissionLabels={dict.client.permissions.cells}
         />
       ) : (
         <section className="flex flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
@@ -119,7 +119,7 @@ async function StaffAccount({ params }: Pick<Props, "params">) {
                 <dd>
                   {account.permissions.length === 0
                     ? s.noPermissions
-                    : account.permissions.map((p) => dict.permissions[p]).join(" · ")}
+                    : account.permissions.map((p) => dict.client.permissions.cells[p]).join(" · ")}
                 </dd>
               </>
             )}

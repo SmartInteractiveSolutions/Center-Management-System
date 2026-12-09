@@ -45,7 +45,7 @@ const DEMO_ACCOUNTS: readonly DemoAccount[] = [
     name: "موظف ميامي",
     role: "staff",
     center: "miami",
-    permissions: ["attendance.take", "payments.collect"],
+    permissions: ["attendance.add", "payments.add"],
   },
   { username: "student.demo", name: "طالب تجريبي", role: "student", center: "miami" },
   { username: "parent.demo", name: "ولي أمر تجريبي", role: "parent", center: "miami" },

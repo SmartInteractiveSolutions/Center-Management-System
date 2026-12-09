@@ -62,7 +62,7 @@ beforeAll(async () => {
     role: "staff",
     center: "miami",
     username: "action.target",
-    permissions: ["attendance.take"],
+    permissions: ["attendance.add"],
   });
 });
 
@@ -87,7 +87,7 @@ describe("staff actions with a real Better Auth user id", () => {
     const r = await setAccountPermissionsAction(
       target.userId,
       null,
-      form({ permissions: ["attendance.take", "students.view"] }),
+      form({ permissions: ["attendance.add", "students.view"] }),
     );
     expect(r.ok).toBe(true);
   });

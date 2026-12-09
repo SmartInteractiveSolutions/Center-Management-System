@@ -28,7 +28,7 @@ export default function RoomsPage() {
 }
 
 async function Rooms() {
-  const guard = await guardPage("settings.manage");
+  const guard = await guardPage("rooms.view");
   if (!guard) return <AdminNotFound />;
   const rooms = await listRooms(db, guard.actor, guard.scope);
   return <RoomsManager rooms={rooms} canAdd={guard.scope.kind === "one"} />;

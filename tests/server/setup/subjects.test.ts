@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { groups, levels, rooms, subjects, teacherSubjects, teachers } from "@/db/schema";
-import { ValidationError } from "@/lib/errors";
+import { ForbiddenError, ValidationError } from "@/lib/errors";
 import { createSubject, deleteSubject, listSubjects, updateSubject } from "@/server/setup/subjects";
+import { makeActor } from "../../helpers/fixtures";
 import { namedItemsSuite } from "../../helpers/named-items-suite";
 
 const ctx = namedItemsSuite({
   kind: "subject",
+  area: "levels",
   table: subjects,
   list: listSubjects,
   create: createSubject,
@@ -14,6 +16,20 @@ const ctx = namedItemsSuite({
 });
 
 describe("subjects service: subject-only cases", () => {
+  it("staff with only teachers.view list subjects (for the teacher form) but cannot create one", async () => {
+    const miami = await ctx.miami();
+    await createSubject(ctx.fx.db, ctx.miamiManager, miami, { name: "for-teacher-form" });
+    const teacherViewer = await makeActor(ctx.fx, {
+      role: "staff",
+      center: "miami",
+      username: "mteacherviewer",
+      permissions: ["teachers.view"],
+    });
+    const names = (await listSubjects(ctx.fx.db, teacherViewer, miami)).map((r) => r.name);
+    expect(names).toContain("for-teacher-form");
+    await expect(createSubject(ctx.fx.db, teacherViewer, miami, { name: "nope" })).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
   it("lists by name within a branch", async () => {
     const miami = await ctx.miami();
     await createSubject(ctx.fx.db, ctx.miamiManager, miami, { name: "list-b" });

@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { levels, rooms, subjects, teachers } from "@/db/schema";
 import type { Db, Executor } from "@/db/types";
 import { NotFoundError } from "@/lib/errors";
-import { requirePermission } from "@/lib/permissions";
+import { requirePermission, type PermissionArea } from "@/lib/permissions";
 import { recordActivity, type ActivityAction } from "../activity";
 import type { Actor } from "../actor";
 import { translateDbError } from "../db-errors";
@@ -47,12 +47,14 @@ type Config = {
   table: NamedTable;
   /** Entity key; activity actions are `<entity>.create|update|delete`. */
   entity: "level" | "subject" | "room" | "teacher";
+  /** The access-table area whose add, edit and delete cells guard the writes. */
+  area: Extract<PermissionArea, "levels" | "rooms" | "teachers">;
   errors: DbErrors;
 };
 
 const action = (c: Config, verb: "create" | "update" | "delete") => `${c.entity}.${verb}` as ActivityAction;
 
-/** Permission, write center, insert and log in one transaction; `data` is already validated. */
+/** `<area>.add`, write center, insert and log in one transaction; `data` is already validated. */
 export async function createNamed(
   db: Db,
   actor: Actor,
@@ -60,7 +62,7 @@ export async function createNamed(
   c: Config,
   data: { name: string } & Record<string, unknown>,
 ): Promise<{ id: string }> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, `${c.area}.add`);
   const centerId = requireWriteCenter(scope);
   try {
     return await db.transaction(async (tx) => {
@@ -83,7 +85,7 @@ export async function createNamed(
   }
 }
 
-/** Load through the scope, write using the row's own center, log. */
+/** `<area>.edit`; load through the scope, write using the row's own center, log. */
 export async function updateNamed(
   db: Db,
   actor: Actor,
@@ -92,7 +94,7 @@ export async function updateNamed(
   id: string,
   data: { name: string } & Record<string, unknown>,
 ): Promise<void> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, `${c.area}.edit`);
   if (!isUuid(id)) throw new NotFoundError();
   try {
     await db.transaction(async (tx) => {
@@ -115,7 +117,7 @@ export async function updateNamed(
   }
 }
 
-/** Load through the scope, delete using the row's own center, log; a foreign-key block reads as "in use". */
+/** `<area>.delete`; load through the scope, delete using the row's own center, log; a foreign-key block reads as "in use". */
 export async function deleteNamed(
   db: Db,
   actor: Actor,
@@ -123,7 +125,7 @@ export async function deleteNamed(
   c: Config,
   id: string,
 ): Promise<void> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, `${c.area}.delete`);
   if (!isUuid(id)) throw new NotFoundError();
   try {
     await db.transaction(async (tx) => {

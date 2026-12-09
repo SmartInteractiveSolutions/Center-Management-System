@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 import { activityLog, groups, levels, rooms, subjects, teacherSubjects, teachers } from "@/db/schema";
-import { NotFoundError, ValidationError } from "@/lib/errors";
+import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import type { Actor } from "@/server/actor";
 import type { CenterScope } from "@/server/scope";
 import {
@@ -18,6 +18,10 @@ let fx: Fixture;
 let owner: Actor;
 let miamiManager: Actor;
 let plainStaff: Actor;
+let viewer: Actor;
+let adder: Actor;
+let editor: Actor;
+let deleter: Actor;
 let miami: CenterScope;
 let seouf: CenterScope;
 let miamiSubjectA: string;
@@ -29,6 +33,10 @@ beforeAll(async () => {
   owner = await makeActor(fx, { role: "owner", username: "owner1" });
   miamiManager = await makeActor(fx, { role: "manager", center: "miami", username: "mmanager" });
   plainStaff = await makeActor(fx, { role: "staff", center: "miami", username: "mstaff" });
+  viewer = await makeActor(fx, { role: "staff", center: "miami", username: "mviewer", permissions: ["teachers.view"] });
+  adder = await makeActor(fx, { role: "staff", center: "miami", username: "madder", permissions: ["teachers.view", "teachers.add"] });
+  editor = await makeActor(fx, { role: "staff", center: "miami", username: "meditor", permissions: ["teachers.view", "teachers.edit"] });
+  deleter = await makeActor(fx, { role: "staff", center: "miami", username: "mdeleter", permissions: ["teachers.view", "teachers.delete"] });
   miami = await testScope(fx, fx.miamiId);
   seouf = await testScope(fx, fx.seoufId);
   const [a, b, c] = await fx.db
@@ -110,11 +118,46 @@ describe("teachers service", () => {
     await expect(createTeacher(fx.db, owner, seouf, base({ name: "dup" }))).resolves.toHaveProperty("id");
   });
 
-  it("requires settings.manage and a single branch to create", async () => {
-    await failure(createTeacher(fx.db, plainStaff, miami, base()));
-    await failure(listTeachers(fx.db, plainStaff, miami));
+  it("refuses staff with nothing, and needs a single branch to create", async () => {
+    await expect(createTeacher(fx.db, plainStaff, miami, base())).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(listTeachers(fx.db, plainStaff, miami)).rejects.toBeInstanceOf(ForbiddenError);
     const all = await testScope(fx, "all");
     await failure(createTeacher(fx.db, owner, all, base()));
+  });
+
+  it("a viewer (teachers.view) lists but cannot create, update, deactivate or remove", async () => {
+    const { id } = await createTeacher(fx.db, miamiManager, miami, base());
+    expect((await listTeachers(fx.db, viewer, miami)).some((t) => t.id === id)).toBe(true);
+    await expect(createTeacher(fx.db, viewer, miami, base())).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(updateTeacher(fx.db, viewer, miami, id, base())).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(setTeacherActive(fx.db, viewer, miami, id, false)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(deleteTeacher(fx.db, viewer, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("an adder creates only", async () => {
+    const { id } = await createTeacher(fx.db, adder, miami, base());
+    await expect(updateTeacher(fx.db, adder, miami, id, base())).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(setTeacherActive(fx.db, adder, miami, id, false)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(deleteTeacher(fx.db, adder, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("an editor updates and deactivates only", async () => {
+    const { id } = await createTeacher(fx.db, miamiManager, miami, base());
+    await updateTeacher(fx.db, editor, miami, id, base({ name: "edited-by-editor" }));
+    await setTeacherActive(fx.db, editor, miami, id, false);
+    const [row] = await fx.db.select().from(teachers).where(eq(teachers.id, id));
+    expect(row).toMatchObject({ name: "edited-by-editor", active: false });
+    await expect(createTeacher(fx.db, editor, miami, base())).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(deleteTeacher(fx.db, editor, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("a deleter removes only", async () => {
+    const { id } = await createTeacher(fx.db, miamiManager, miami, base());
+    await expect(createTeacher(fx.db, deleter, miami, base())).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(updateTeacher(fx.db, deleter, miami, id, base())).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(setTeacherActive(fx.db, deleter, miami, id, false)).rejects.toBeInstanceOf(ForbiddenError);
+    await deleteTeacher(fx.db, deleter, miami, id);
+    expect(await fx.db.select().from(teachers).where(eq(teachers.id, id))).toHaveLength(0);
   });
 
   it("replaces the subjects on update", async () => {

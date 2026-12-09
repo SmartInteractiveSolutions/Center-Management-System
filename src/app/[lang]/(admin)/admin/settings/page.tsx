@@ -30,7 +30,7 @@ export default function SettingsPage() {
 }
 
 async function Settings() {
-  const guard = await guardPage("settings.manage");
+  const guard = await guardPage("levels.view");
   if (!guard) return <AdminNotFound />;
   const { actor, scope } = guard;
   const [levels, subjects] = await Promise.all([

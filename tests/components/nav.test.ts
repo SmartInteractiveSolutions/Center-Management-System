@@ -58,8 +58,8 @@ describe("visibleNav with the real NAV_GROUPS", () => {
     expect(keys(visibleNav(holder("staff", ["groups.view"])))).toEqual(["dashboard", "groups"]);
   });
 
-  it("staff with attendance.take don't see groups, rooms, teachers, settings or staff", () => {
-    const k = keys(visibleNav(holder("staff", ["attendance.take"])));
+  it("staff with attendance.add don't see groups, rooms, teachers, settings or staff", () => {
+    const k = keys(visibleNav(holder("staff", ["attendance.add"])));
     for (const x of ["groups", "rooms", "teachers", "settings", "staff"]) expect(k).not.toContain(x);
     expect(k).toEqual(["dashboard"]);
   });
@@ -84,16 +84,45 @@ describe("visibleNav with every item built", () => {
     expect(k).not.toContain("branches");
   });
 
-  it("staff with students.view see dashboard, students and parents", () => {
-    expect(keys(visibleNav(holder("staff", ["students.view"]), allBuilt))).toEqual([
-      "dashboard",
-      "students",
-      "parents",
-    ]);
+  it("staff with students.view see students but not parents", () => {
+    expect(keys(visibleNav(holder("staff", ["students.view"]), allBuilt))).toEqual(["dashboard", "students"]);
   });
 
-  it("staff with grades.enter see exams", () => {
-    expect(keys(visibleNav(holder("staff", ["grades.enter"]), allBuilt))).toContain("exams");
+  it("staff with parents.view see parents", () => {
+    expect(keys(visibleNav(holder("staff", ["parents.view"]), allBuilt))).toEqual(["dashboard", "parents"]);
+  });
+
+  it("staff with exams.view see exams", () => {
+    expect(keys(visibleNav(holder("staff", ["exams.view"]), allBuilt))).toContain("exams");
+  });
+
+  it("each built item follows its area's view cell", () => {
+    const cases: [Permission, string][] = [
+      ["teachers.view", "teachers"],
+      ["staff.view", "staff"],
+      ["groups.view", "groups"],
+      ["rooms.view", "rooms"],
+      ["levels.view", "settings"],
+    ];
+    for (const [p, key] of cases) {
+      expect(keys(visibleNav(holder("staff", [p]))), p).toEqual(["dashboard", key]);
+    }
+    expect(keys(visibleNav(holder("staff", ["rooms.add", "rooms.edit", "rooms.delete"])))).toEqual(["dashboard"]);
+  });
+
+  it("the daily, finance and log items follow their new cells", () => {
+    const cases: [Permission, string[]][] = [
+      ["attendance.add", ["attendance"]],
+      ["payments.add", ["collectPayment"]],
+      ["groups.view", ["todaySchedule", "groups"]],
+      ["payments.view", ["payments"]],
+      ["financialReports.view", ["reports"]],
+      ["attendanceReports.view", ["reports"]],
+      ["activityLog.view", ["activityLog"]],
+    ];
+    for (const [p, expected] of cases) {
+      expect(keys(visibleNav(holder("staff", [p]), allBuilt)), p).toEqual(["dashboard", ...expected]);
+    }
   });
 
   it("only developer and owner see branches", () => {

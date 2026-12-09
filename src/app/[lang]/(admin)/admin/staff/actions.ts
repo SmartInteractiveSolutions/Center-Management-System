@@ -35,7 +35,7 @@ export async function createAccountAction(
 ): Promise<ActionResult<{ id: string }>> {
   if (!isLocale(locale)) return { ok: false, error: { code: "unknown" } };
   const result = await runAction(async () => {
-    const { actor, scope } = await authorize("accounts.manage");
+    const { actor, scope } = await authorize("staff.add");
     return createAccount(db, auth, actor, scope, {
       name: text(form, "name"),
       username: text(form, "username"),
@@ -55,7 +55,7 @@ export async function updateAccountAction(
   form: FormData,
 ): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("accounts.manage");
+    const { actor, scope } = await authorize("staff.edit");
     await updateAccount(db, actor, scope, parseUserId(id), {
       name: text(form, "name"),
       phone: text(form, "phone"),
@@ -70,7 +70,7 @@ export async function setAccountPermissionsAction(
   form: FormData,
 ): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("accounts.manage");
+    const { actor, scope } = await authorize("staff.edit");
     await setAccountPermissions(db, actor, scope, parseUserId(id), permissionValues(form));
   });
 }
@@ -81,7 +81,7 @@ export async function resetAccountPasswordAction(
   form: FormData,
 ): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("accounts.manage");
+    const { actor, scope } = await authorize("staff.edit");
     await resetAccountPassword(db, auth, actor, scope, parseUserId(id), {
       password: text(form, "password"),
     });
@@ -90,7 +90,7 @@ export async function resetAccountPasswordAction(
 
 export async function setAccountActiveAction(id: string, active: boolean): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("accounts.manage");
+    const { actor, scope } = await authorize("staff.edit");
     await setAccountActive(db, auth, actor, scope, parseUserId(id), active === true);
   });
 }

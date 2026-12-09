@@ -30,7 +30,7 @@ export async function setTeacherPhoto(
   teacherId: string,
   file: { bytes: Uint8Array; size: number },
 ): Promise<void> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, "teachers.edit");
   const contentType = checkTeacherPhoto(file);
   if (!isUuid(teacherId)) throw new NotFoundError();
 
@@ -56,7 +56,7 @@ export async function setTeacherPhoto(
 }
 
 export async function removeTeacherPhoto(db: Db, actor: Actor, scope: CenterScope, teacherId: string): Promise<void> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, "teachers.edit");
   if (!isUuid(teacherId)) throw new NotFoundError();
   await db.transaction(async (tx) => {
     const row = await loadScoped(tx, teachers, scope, teacherId);
@@ -81,7 +81,7 @@ export async function loadTeacherPhoto(
   scope: CenterScope,
   teacherId: string,
 ): Promise<{ contentType: string; bytes: Uint8Array }> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, "teachers.view");
   if (!isUuid(teacherId)) throw new NotFoundError();
   const [row] = await db
     .select({ contentType: teacherPhotos.contentType, bytes: teacherPhotos.bytes })

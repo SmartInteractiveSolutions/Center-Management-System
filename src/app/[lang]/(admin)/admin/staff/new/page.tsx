@@ -33,7 +33,7 @@ export default function NewStaffPage() {
 }
 
 async function NewStaff() {
-  const guard = await guardPage("accounts.manage");
+  const guard = await guardPage("staff.add");
   if (!guard) return <AdminNotFound />;
   const { actor, scope } = guard;
   const locale = await currentLocale();
@@ -75,7 +75,7 @@ async function NewStaff() {
       <AccountForm
         roles={roles}
         grantable={grantableBy(actor, [...PERMISSIONS])}
-        permissionLabels={dict.permissions}
+        permissionLabels={dict.client.permissions.cells}
       />
     </>
   );

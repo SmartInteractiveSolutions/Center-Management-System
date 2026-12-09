@@ -33,7 +33,7 @@ export default function NewGroupPage() {
 }
 
 async function NewGroup() {
-  const guard = await guardPage("groups.manage");
+  const guard = await guardPage("groups.add");
   if (!guard) return <AdminNotFound />;
   const locale = await currentLocale();
   const s = (await getDictionary(locale)).client.groups;
@@ -60,14 +60,13 @@ async function NewGroup() {
 
   // The branch comes from the server-side scope, never from the URL or the form.
   const options = await groupFormOptions(db, guard.actor, requireWriteCenter(guard.scope));
-  // Settings, teachers and rooms all need `settings.manage`; without it the links would only lead to not-found.
-  const canFollow = can(guard.actor, "settings.manage");
+  // Each link needs its page's view cell; without it the link would only lead to not-found.
   const missing = [
-    options.levels.length === 0 && { text: s.needLevel, href: "/admin/settings" },
-    options.subjects.length === 0 && { text: s.needSubject, href: "/admin/settings" },
-    options.teachers.length === 0 && { text: s.needTeacher, href: "/admin/teachers" },
-    options.rooms.length === 0 && { text: s.needRoom, href: "/admin/rooms" },
-  ].filter((m): m is { text: string; href: string } => !!m);
+    options.levels.length === 0 && { text: s.needLevel, href: "/admin/settings", canFollow: can(guard.actor, "levels.view") },
+    options.subjects.length === 0 && { text: s.needSubject, href: "/admin/settings", canFollow: can(guard.actor, "levels.view") },
+    options.teachers.length === 0 && { text: s.needTeacher, href: "/admin/teachers", canFollow: can(guard.actor, "teachers.view") },
+    options.rooms.length === 0 && { text: s.needRoom, href: "/admin/rooms", canFollow: can(guard.actor, "rooms.view") },
+  ].filter((m): m is { text: string; href: string; canFollow: boolean } => !!m);
 
   return (
     <>
@@ -82,7 +81,7 @@ async function NewGroup() {
           <ul className="list-disc ps-5">
             {missing.map((m) => (
               <li key={m.text}>
-                {canFollow ? (
+                {m.canFollow ? (
                   <Link href={localizePath(locale, m.href)} className="font-medium underline underline-offset-4">
                     {m.text}
                   </Link>

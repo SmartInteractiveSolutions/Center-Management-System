@@ -361,7 +361,7 @@ const fields = (d: GroupInput) => ({
 });
 
 export async function createGroup(db: Db, actor: Actor, scope: CenterScope, input: unknown): Promise<{ id: string }> {
-  requirePermission(actor, "groups.manage");
+  requirePermission(actor, "groups.add");
   const d = parseInput(groupSchema, input);
   const centerId = requireWriteCenter(scope);
   try {
@@ -386,7 +386,7 @@ export async function createGroup(db: Db, actor: Actor, scope: CenterScope, inpu
 }
 
 export async function updateGroup(db: Db, actor: Actor, scope: CenterScope, id: string, input: unknown): Promise<void> {
-  requirePermission(actor, "groups.manage");
+  requirePermission(actor, "groups.edit");
   const d = parseInput(groupSchema, input);
   try {
     await db.transaction(async (tx) => {
@@ -413,7 +413,7 @@ export async function updateGroup(db: Db, actor: Actor, scope: CenterScope, id: 
 
 /** Deactivating frees the room; activating re-runs the locked room check. */
 export async function setGroupActive(db: Db, actor: Actor, scope: CenterScope, id: string, active: boolean): Promise<void> {
-  requirePermission(actor, "groups.manage");
+  requirePermission(actor, "groups.edit");
   await db.transaction(async (tx) => {
     const g = await loadGroup(tx, scope, id);
     if (active) {
@@ -438,7 +438,7 @@ export async function setGroupActive(db: Db, actor: Actor, scope: CenterScope, i
 }
 
 export async function addGroupPause(db: Db, actor: Actor, scope: CenterScope, groupId: string, input: unknown): Promise<{ id: string }> {
-  requirePermission(actor, "groups.manage");
+  requirePermission(actor, "groups.edit");
   const d = parseInput(pauseSchema, input, { maxLengths: { reason: REASON_MAX } });
   if (d.fromMonth > d.toMonth) {
     throw new ValidationError("pauseOrder", { toMonth: { code: "pauseOrder" } });
@@ -474,7 +474,7 @@ export async function addGroupPause(db: Db, actor: Actor, scope: CenterScope, gr
 
 /** A pause is loaded through the scope on its own `center_id` (the same as its group's). */
 export async function deleteGroupPause(db: Db, actor: Actor, scope: CenterScope, pauseId: string): Promise<void> {
-  requirePermission(actor, "groups.manage");
+  requirePermission(actor, "groups.edit");
   if (!isUuid(pauseId)) throw new NotFoundError();
   await db.transaction(async (tx) => {
     const [p] = await tx

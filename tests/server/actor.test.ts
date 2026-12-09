@@ -51,7 +51,7 @@ describe("loadActor", () => {
     managerMiamiId = await addUser("manager.miami", "manager", miamiId);
     staffMiamiId = await addUser("staff.miami", "staff", miamiId);
     studentSeoufId = await addUser("student.seouf", "student", seoufId);
-    await db.insert(userPermissions).values({ userId: staffMiamiId, permission: "attendance.take" });
+    await db.insert(userPermissions).values({ userId: staffMiamiId, permission: "attendance.add" });
   });
 
   it("loads a staff user with their center and granted permissions only", async () => {
@@ -62,7 +62,7 @@ describe("loadActor", () => {
     expect(actor!.centerId).toBe(miamiId);
     expect(actor!.username).toBe("staff.miami");
     expect(actor!.name).toBe("اسم staff.miami");
-    expect([...actor!.permissions]).toEqual(["attendance.take"]);
+    expect([...actor!.permissions]).toEqual(["attendance.add"]);
   });
 
   it("loads the saved locale, ar by default", async () => {
@@ -74,14 +74,14 @@ describe("loadActor", () => {
   it("ignores unknown permission strings stored for staff", async () => {
     await db.insert(userPermissions).values({ userId: staffMiamiId, permission: "nuke.everything" });
     const actor = await loadActor(db, staffMiamiId);
-    expect([...actor!.permissions]).toEqual(["attendance.take"]);
+    expect([...actor!.permissions]).toEqual(["attendance.add"]);
   });
 
-  it("gives a manager all 18 permissions", async () => {
+  it("gives a manager all 42 permissions", async () => {
     const actor = await loadActor(db, managerMiamiId);
     expect(actor!.role).toBe("manager");
     expect(actor!.centerId).toBe(miamiId);
-    expect(actor!.permissions.size).toBe(18);
+    expect(actor!.permissions.size).toBe(42);
     expect(new Set(actor!.permissions)).toEqual(new Set(PERMISSIONS));
   });
 

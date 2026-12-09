@@ -20,7 +20,7 @@ export async function createRoomAction(
   form: FormData,
 ): Promise<ActionResult<{ id: string }>> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("settings.manage");
+    const { actor, scope } = await authorize("rooms.add");
     return createRoom(db, actor, scope, roomFields(form));
   });
 }
@@ -31,14 +31,14 @@ export async function updateRoomAction(
   form: FormData,
 ): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("settings.manage");
+    const { actor, scope } = await authorize("rooms.edit");
     await updateRoom(db, actor, scope, parseId(id), roomFields(form));
   });
 }
 
 export async function deleteRoomAction(id: string): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("settings.manage");
+    const { actor, scope } = await authorize("rooms.delete");
     await deleteRoom(db, actor, scope, parseId(id));
   });
 }

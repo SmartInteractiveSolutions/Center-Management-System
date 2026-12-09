@@ -50,20 +50,20 @@ beforeAll(async () => {
     role: "staff",
     center: "miami",
     username: "staff.miami",
-    permissions: ["attendance.take"],
+    permissions: ["attendance.add"],
   });
   seoufStaff = await makeActor(fx, { role: "staff", center: "seouf", username: "staff.seouf" });
   staffManager = await makeActor(fx, {
     role: "staff",
     center: "miami",
     username: "staff.admin",
-    permissions: ["accounts.manage", "attendance.take"],
+    permissions: ["staff.view", "staff.add", "staff.edit", "attendance.add"],
   });
   heavyStaff = await makeActor(fx, {
     role: "staff",
     center: "miami",
     username: "staff.heavy",
-    permissions: ["payments.collect"],
+    permissions: ["payments.add"],
   });
 });
 
@@ -148,11 +148,11 @@ describe("visibility", () => {
   it("getAccount returns the permissions", async () => {
     const miami = await testScope(fx, fx.miamiId);
     const a = await getAccount(fx.db, miamiManager, miami, miamiStaff.userId);
-    expect(a.permissions).toEqual(["attendance.take"]);
+    expect(a.permissions).toEqual(["attendance.add"]);
     expect(a.manageable).toBe(true);
   });
 
-  it("staff without accounts.manage can't list", async () => {
+  it("staff without staff.view can't list", async () => {
     const miami = await testScope(fx, fx.miamiId);
     await expect(listAccounts(fx.db, miamiStaff, miami, {})).rejects.toBeInstanceOf(
       ForbiddenError,
@@ -161,7 +161,7 @@ describe("visibility", () => {
 });
 
 describe("privilege escalation", () => {
-  it("staff with accounts.manage cannot grant a permission they lack", async () => {
+  it("staff with staff.add cannot grant a permission they lack", async () => {
     const miami = await testScope(fx, fx.miamiId);
     expect(
       await codeOf(
@@ -170,7 +170,7 @@ describe("privilege escalation", () => {
           username: "esc.one",
           password: "password-1",
           role: "staff",
-          permissions: ["payments.collect"],
+          permissions: ["payments.add"],
         }),
       ),
     ).toBe("cannotGrant");
@@ -178,17 +178,17 @@ describe("privilege escalation", () => {
     expect(none).toBeUndefined();
   });
 
-  it("staff with accounts.manage can grant a permission they hold", async () => {
+  it("staff with staff.add can grant a permission they hold", async () => {
     const miami = await testScope(fx, fx.miamiId);
     const { id } = await createAccount(fx.db, fx.auth, staffManager, miami, {
       name: "n",
       username: "esc.two",
       password: "password-1",
       role: "staff",
-      permissions: ["attendance.take"],
+      permissions: ["attendance.add"],
     });
     const perms = await fx.db.select().from(userPermissions).where(eq(userPermissions.userId, id));
-    expect(perms.map((p) => p.permission)).toEqual(["attendance.take"]);
+    expect(perms.map((p) => p.permission)).toEqual(["attendance.add"]);
   });
 
   it("cannot create a manager", async () => {
@@ -221,8 +221,8 @@ describe("privilege escalation", () => {
     expect(
       await codeOf(
         setAccountPermissions(fx.db, staffManager, miami, miamiStaff.userId, [
-          "attendance.take",
-          "payments.void",
+          "attendance.add",
+          "payments.delete",
         ]),
       ),
     ).toBe("cannotGrant");
@@ -286,7 +286,7 @@ describe("validation", () => {
           username: "val.two",
           password: "password-1",
           role: "manager",
-          permissions: ["attendance.take"],
+          permissions: ["attendance.add"],
         }),
       ),
     ).toBe("permissionsStaffOnly");
@@ -470,7 +470,7 @@ describe("updates and permissions", () => {
       username: "promote.me",
       password: "password-1",
       role: "staff",
-      permissions: ["attendance.take", "groups.view"],
+      permissions: ["attendance.add", "groups.view"],
     });
     await updateAccount(fx.db, owner, miami, id, { name: "Promoted", role: "manager" });
     const perms = await fx.db.select().from(userPermissions).where(eq(userPermissions.userId, id));

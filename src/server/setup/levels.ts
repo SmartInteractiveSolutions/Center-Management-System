@@ -40,6 +40,7 @@ const parse = (input: unknown) => parseInput(schema, input, { maxLengths: NAME_M
 const CONFIG = {
   table: levels,
   entity: "level",
+  area: "levels",
   errors: {
     levels_center_name_unique: { code: "duplicateName", field: "name" },
     levels_name_check: { code: "required", field: "name" },
@@ -50,7 +51,7 @@ const CONFIG = {
 
 /** The levels in scope, by branch name, then sort order, then name. */
 export async function listLevels(db: Db, actor: Actor, scope: CenterScope): Promise<LevelRow[]> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, "levels.view");
   return db
     .select({
       id: levels.id,
@@ -68,12 +69,12 @@ export async function listLevels(db: Db, actor: Actor, scope: CenterScope): Prom
 }
 
 export async function createLevel(db: Db, actor: Actor, scope: CenterScope, input: unknown): Promise<{ id: string }> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, "levels.add");
   return createNamed(db, actor, scope, CONFIG, parse(input));
 }
 
 export async function updateLevel(db: Db, actor: Actor, scope: CenterScope, id: string, input: unknown): Promise<void> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, "levels.edit");
   return updateNamed(db, actor, scope, CONFIG, id, parse(input));
 }
 

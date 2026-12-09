@@ -48,7 +48,7 @@ async function Group({ params }: Pick<Props, "params">) {
 
   const locale = await currentLocale();
   const s = (await getDictionary(locale)).client.groups;
-  const canManage = can(actor, "groups.manage");
+  const canEdit = can(actor, "groups.edit");
   const title = localName(group.subject, locale);
 
   return (
@@ -102,7 +102,7 @@ async function Group({ params }: Pick<Props, "params">) {
           <dd className="font-bold">{formatMoneyPiasters(group.monthlyFee, locale)}</dd>
         </dl>
 
-        {canManage && (
+        {canEdit && (
           <div className="flex flex-wrap gap-2">
             <Button asChild>
               <Link href={localizePath(locale, `/admin/groups/${group.id}/edit`)}>{s.edit}</Link>
@@ -112,7 +112,7 @@ async function Group({ params }: Pick<Props, "params">) {
         )}
       </section>
 
-      <PausesPanel groupId={group.id} pauses={group.pauses} canManage={canManage} />
+      <PausesPanel groupId={group.id} pauses={group.pauses} canManage={canEdit} />
 
       <p className="rounded-xl bg-muted p-4 text-sm text-muted-foreground">{s.soon}</p>
     </>

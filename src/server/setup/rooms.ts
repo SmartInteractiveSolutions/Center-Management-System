@@ -43,6 +43,7 @@ const parse = (input: unknown) => parseInput(schema, input, { maxLengths: NAME_M
 const CONFIG = {
   table: rooms,
   entity: "room",
+  area: "rooms",
   errors: {
     rooms_center_name_unique: { code: "duplicateName", field: "name" },
     rooms_name_check: { code: "required", field: "name" },
@@ -53,7 +54,7 @@ const CONFIG = {
 
 /** The rooms in scope, by branch name then room name, with how many active groups use each. */
 export async function listRooms(db: Db, actor: Actor, scope: CenterScope): Promise<RoomRow[]> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, "rooms.view");
   return db
     .select({
       id: rooms.id,
@@ -80,12 +81,12 @@ export async function scopeHasRooms(db: Db, scope: CenterScope): Promise<boolean
 }
 
 export async function createRoom(db: Db, actor: Actor, scope: CenterScope, input: unknown): Promise<{ id: string }> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, "rooms.add");
   return createNamed(db, actor, scope, CONFIG, parse(input));
 }
 
 export async function updateRoom(db: Db, actor: Actor, scope: CenterScope, id: string, input: unknown): Promise<void> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, "rooms.edit");
   return updateNamed(db, actor, scope, CONFIG, id, parse(input));
 }
 

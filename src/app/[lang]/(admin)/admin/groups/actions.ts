@@ -43,7 +43,7 @@ export async function createGroupAction(
 ): Promise<ActionResult<{ id: string }>> {
   if (!isLocale(locale)) return { ok: false, error: { code: "unknown" } };
   const result = await runAction(async () => {
-    const { actor, scope } = await authorize("groups.manage");
+    const { actor, scope } = await authorize("groups.add");
     const result = await createGroup(db, actor, scope, groupFields(form));
     refreshSite();
     return result;
@@ -58,7 +58,7 @@ export async function updateGroupAction(
   form: FormData,
 ): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("groups.manage");
+    const { actor, scope } = await authorize("groups.edit");
     await updateGroup(db, actor, scope, parseId(id), groupFields(form));
     refreshSite();
   });
@@ -66,7 +66,7 @@ export async function updateGroupAction(
 
 export async function setGroupActiveAction(id: string, active: boolean): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("groups.manage");
+    const { actor, scope } = await authorize("groups.edit");
     await setGroupActive(db, actor, scope, parseId(id), active === true);
     refreshSite();
   });
@@ -78,7 +78,7 @@ export async function addGroupPauseAction(
   form: FormData,
 ): Promise<ActionResult<{ id: string }>> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("groups.manage");
+    const { actor, scope } = await authorize("groups.edit");
     const pause = await addGroupPause(db, actor, scope, parseId(groupId), {
       fromMonth: text(form, "fromMonth"),
       toMonth: text(form, "toMonth"),
@@ -91,7 +91,7 @@ export async function addGroupPauseAction(
 
 export async function deleteGroupPauseAction(pauseId: string): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("groups.manage");
+    const { actor, scope } = await authorize("groups.edit");
     await deleteGroupPause(db, actor, scope, parseId(pauseId));
     refreshSite();
   });

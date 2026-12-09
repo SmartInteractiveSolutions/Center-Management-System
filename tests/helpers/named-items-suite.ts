@@ -11,6 +11,8 @@ type Row = { id: string; centerId: string; name: string; nameEn: string | null; 
 
 export type NamedItemsApi = {
   kind: "level" | "subject";
+  /** The access-table area whose cells guard these items. */
+  area: "levels";
   table: typeof levels | typeof subjects;
   list: (db: Fixture["db"], actor: Actor, scope: CenterScope) => Promise<Row[]>;
   create: (db: Fixture["db"], actor: Actor, scope: CenterScope, input: unknown) => Promise<{ id: string }>;
@@ -23,6 +25,11 @@ export type NamedItemsContext = {
   owner: Actor;
   miamiManager: Actor;
   plainStaff: Actor;
+  /** Staff of Miami holding only the area's view cell, or view plus one write cell. */
+  viewer: Actor;
+  adder: Actor;
+  editor: Actor;
+  deleter: Actor;
   miami: () => Promise<CenterScope>;
   seouf: () => Promise<CenterScope>;
 };
@@ -30,13 +37,24 @@ export type NamedItemsContext = {
 /** The cases levels and subjects share. Call inside a test file; returns the context for extra cases. */
 export function namedItemsSuite(api: NamedItemsApi): NamedItemsContext {
   const ctx = {} as NamedItemsContext;
-  const { kind, table } = api;
+  const { kind, table, area } = api;
 
   beforeAll(async () => {
     ctx.fx = await createFixture();
     ctx.owner = await makeActor(ctx.fx, { role: "owner", username: "owner1" });
     ctx.miamiManager = await makeActor(ctx.fx, { role: "manager", center: "miami", username: "mmanager" });
     ctx.plainStaff = await makeActor(ctx.fx, { role: "staff", center: "miami", username: "mstaff" });
+    const staff = (username: string, ...verbs: ("add" | "edit" | "delete")[]) =>
+      makeActor(ctx.fx, {
+        role: "staff",
+        center: "miami",
+        username,
+        permissions: [`${area}.view`, ...verbs.map((v) => `${area}.${v}` as const)],
+      });
+    ctx.viewer = await staff("mviewer");
+    ctx.adder = await staff("madder", "add");
+    ctx.editor = await staff("meditor", "edit");
+    ctx.deleter = await staff("mdeleter", "delete");
     ctx.miami = () => testScope(ctx.fx, ctx.fx.miamiId);
     ctx.seouf = () => testScope(ctx.fx, ctx.fx.seoufId);
   });
@@ -124,7 +142,46 @@ export function namedItemsSuite(api: NamedItemsApi): NamedItemsContext {
       expect(logs[0].centerId).toBe(fx.miamiId);
     });
 
-    it("forbids staff without settings.manage", async () => {
+    it(`a viewer (${area}.view) lists but cannot create, update or remove`, async () => {
+      const { fx } = ctx;
+      const miami = await ctx.miami();
+      const { id } = await api.create(fx.db, ctx.miamiManager, miami, { name: "viewer-guarded" });
+      expect((await api.list(fx.db, ctx.viewer, miami)).some((r) => r.id === id)).toBe(true);
+      await expect(api.create(fx.db, ctx.viewer, miami, { name: "x" })).rejects.toBeInstanceOf(ForbiddenError);
+      await expect(api.update(fx.db, ctx.viewer, miami, id, { name: "x" })).rejects.toBeInstanceOf(ForbiddenError);
+      await expect(api.remove(fx.db, ctx.viewer, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+    });
+
+    it(`an adder (${area}.view, ${area}.add) creates but cannot update or remove`, async () => {
+      const { fx } = ctx;
+      const miami = await ctx.miami();
+      const { id } = await api.create(fx.db, ctx.adder, miami, { name: "adder-made" });
+      await expect(api.update(fx.db, ctx.adder, miami, id, { name: "x" })).rejects.toBeInstanceOf(ForbiddenError);
+      await expect(api.remove(fx.db, ctx.adder, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+    });
+
+    it("an editor updates only", async () => {
+      const { fx } = ctx;
+      const miami = await ctx.miami();
+      const { id } = await api.create(fx.db, ctx.miamiManager, miami, { name: "editor-target" });
+      await api.update(fx.db, ctx.editor, miami, id, { name: "editor-renamed" });
+      const [row] = await fx.db.select().from(table).where(eq(table.id, id));
+      expect(row.name).toBe("editor-renamed");
+      await expect(api.create(fx.db, ctx.editor, miami, { name: "x" })).rejects.toBeInstanceOf(ForbiddenError);
+      await expect(api.remove(fx.db, ctx.editor, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+    });
+
+    it("a deleter removes only", async () => {
+      const { fx } = ctx;
+      const miami = await ctx.miami();
+      const { id } = await api.create(fx.db, ctx.miamiManager, miami, { name: "deleter-target" });
+      await expect(api.create(fx.db, ctx.deleter, miami, { name: "x" })).rejects.toBeInstanceOf(ForbiddenError);
+      await expect(api.update(fx.db, ctx.deleter, miami, id, { name: "x" })).rejects.toBeInstanceOf(ForbiddenError);
+      await api.remove(fx.db, ctx.deleter, miami, id);
+      expect(await fx.db.select().from(table).where(eq(table.id, id))).toHaveLength(0);
+    });
+
+    it("staff with nothing are refused list", async () => {
       const { fx } = ctx;
       const miami = await ctx.miami();
       const { id } = await api.create(fx.db, ctx.miamiManager, miami, { name: "guarded" });

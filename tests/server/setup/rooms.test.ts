@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 import { groups, levels, rooms, subjects, teachers } from "@/db/schema";
-import { NotFoundError, ValidationError } from "@/lib/errors";
+import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import type { Actor } from "@/server/actor";
 import type { CenterScope } from "@/server/scope";
 import { createRoom, deleteRoom, listRooms, scopeHasRooms, updateRoom } from "@/server/setup/rooms";
@@ -12,6 +12,10 @@ let fx: Fixture;
 let owner: Actor;
 let miamiManager: Actor;
 let plainStaff: Actor;
+let viewer: Actor;
+let adder: Actor;
+let editor: Actor;
+let deleter: Actor;
 let miami: CenterScope;
 let seouf: CenterScope;
 
@@ -20,6 +24,10 @@ beforeAll(async () => {
   owner = await makeActor(fx, { role: "owner", username: "owner1" });
   miamiManager = await makeActor(fx, { role: "manager", center: "miami", username: "mmanager" });
   plainStaff = await makeActor(fx, { role: "staff", center: "miami", username: "mstaff" });
+  viewer = await makeActor(fx, { role: "staff", center: "miami", username: "mviewer", permissions: ["rooms.view"] });
+  adder = await makeActor(fx, { role: "staff", center: "miami", username: "madder", permissions: ["rooms.view", "rooms.add"] });
+  editor = await makeActor(fx, { role: "staff", center: "miami", username: "meditor", permissions: ["rooms.view", "rooms.edit"] });
+  deleter = await makeActor(fx, { role: "staff", center: "miami", username: "mdeleter", permissions: ["rooms.view", "rooms.delete"] });
   miami = await testScope(fx, fx.miamiId);
   seouf = await testScope(fx, fx.seoufId);
 });
@@ -60,9 +68,32 @@ describe("rooms service", () => {
     await expect(createRoom(fx.db, owner, seouf, { name: "dup", capacity: 10 })).resolves.toHaveProperty("id");
   });
 
-  it("requires settings.manage", async () => {
-    await failure(createRoom(fx.db, plainStaff, miami, { name: "nope", capacity: 5 }));
-    await failure(listRooms(fx.db, plainStaff, miami));
+  it("refuses staff with nothing, even to list", async () => {
+    await expect(createRoom(fx.db, plainStaff, miami, { name: "nope", capacity: 5 })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(listRooms(fx.db, plainStaff, miami)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("a viewer (rooms.view) lists but cannot create, update or remove", async () => {
+    const { id } = await createRoom(fx.db, miamiManager, miami, { name: "viewer-room", capacity: 5 });
+    expect((await listRooms(fx.db, viewer, miami)).some((r) => r.id === id)).toBe(true);
+    await expect(createRoom(fx.db, viewer, miami, { name: "x", capacity: 5 })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(updateRoom(fx.db, viewer, miami, id, { name: "x", capacity: 5 })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(deleteRoom(fx.db, viewer, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("an adder creates only, an editor updates only, a deleter removes only", async () => {
+    const { id } = await createRoom(fx.db, adder, miami, { name: "adder-room", capacity: 5 });
+    await expect(updateRoom(fx.db, adder, miami, id, { name: "x", capacity: 5 })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(deleteRoom(fx.db, adder, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+
+    await updateRoom(fx.db, editor, miami, id, { name: "editor-room", capacity: 6 });
+    await expect(createRoom(fx.db, editor, miami, { name: "x", capacity: 5 })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(deleteRoom(fx.db, editor, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+
+    await expect(createRoom(fx.db, deleter, miami, { name: "x", capacity: 5 })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(updateRoom(fx.db, deleter, miami, id, { name: "x", capacity: 5 })).rejects.toBeInstanceOf(ForbiddenError);
+    await deleteRoom(fx.db, deleter, miami, id);
+    expect(await fx.db.select().from(rooms).where(eq(rooms.id, id))).toHaveLength(0);
   });
 
   it("lists rooms with the count of active groups", async () => {

@@ -2,7 +2,8 @@ import { asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { centers, subjects } from "@/db/schema";
 import type { Db } from "@/db/types";
-import { requirePermission } from "@/lib/permissions";
+import { ForbiddenError } from "@/lib/errors";
+import { canAny, requirePermission } from "@/lib/permissions";
 import type { Actor } from "../actor";
 import { centerFilter, type CenterScope } from "../scope";
 import { parseInput } from "../validate";
@@ -24,6 +25,7 @@ const parse = (input: unknown) => parseInput(schema, input, { maxLengths: NAME_M
 const CONFIG = {
   table: subjects,
   entity: "subject",
+  area: "levels",
   errors: {
     subjects_center_name_unique: { code: "duplicateName", field: "name" },
     subjects_name_check: { code: "required", field: "name" },
@@ -33,9 +35,9 @@ const CONFIG = {
   },
 } as const;
 
-/** The subjects in scope, by branch name, then name. */
+/** The subjects in scope, by branch name, then name. The teacher form lists them too (R6). */
 export async function listSubjects(db: Db, actor: Actor, scope: CenterScope): Promise<SubjectRow[]> {
-  requirePermission(actor, "settings.manage");
+  if (!canAny(actor, ["levels.view", "teachers.view"])) throw new ForbiddenError();
   return db
     .select({
       id: subjects.id,
@@ -52,12 +54,12 @@ export async function listSubjects(db: Db, actor: Actor, scope: CenterScope): Pr
 }
 
 export async function createSubject(db: Db, actor: Actor, scope: CenterScope, input: unknown): Promise<{ id: string }> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, "levels.add");
   return createNamed(db, actor, scope, CONFIG, parse(input));
 }
 
 export async function updateSubject(db: Db, actor: Actor, scope: CenterScope, id: string, input: unknown): Promise<void> {
-  requirePermission(actor, "settings.manage");
+  requirePermission(actor, "levels.edit");
   return updateNamed(db, actor, scope, CONFIG, id, parse(input));
 }
 

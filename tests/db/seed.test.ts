@@ -63,7 +63,7 @@ describe("seed", () => {
       .select({ permission: userPermissions.permission })
       .from(userPermissions)
       .where(eq(userPermissions.userId, staff.id));
-    expect(perms.map((p) => p.permission).sort()).toEqual(["attendance.take", "payments.collect"]);
+    expect(perms.map((p) => p.permission).sort()).toEqual(["attendance.add", "payments.add"]);
   });
 
   it("demo twice keeps 6 users, 2 permissions and stable ids", async () => {

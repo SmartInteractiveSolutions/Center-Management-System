@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 import { teacherPhotos, teachers } from "@/db/schema";
-import { NotFoundError, ValidationError } from "@/lib/errors";
+import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import type { Actor } from "@/server/actor";
 import type { CenterScope } from "@/server/scope";
 import { loadTeacherPhoto, removeTeacherPhoto, setTeacherPhoto } from "@/server/setup/teacher-photos";
@@ -13,6 +13,8 @@ let fx: Fixture;
 let owner: Actor;
 let miamiManager: Actor;
 let plainStaff: Actor;
+let viewer: Actor;
+let editor: Actor;
 let miami: CenterScope;
 let seouf: CenterScope;
 
@@ -21,6 +23,8 @@ beforeAll(async () => {
   owner = await makeActor(fx, { role: "owner", username: "owner1" });
   miamiManager = await makeActor(fx, { role: "manager", center: "miami", username: "mmanager" });
   plainStaff = await makeActor(fx, { role: "staff", center: "miami", username: "mstaff" });
+  viewer = await makeActor(fx, { role: "staff", center: "miami", username: "mviewer", permissions: ["teachers.view"] });
+  editor = await makeActor(fx, { role: "staff", center: "miami", username: "meditor", permissions: ["teachers.view", "teachers.edit"] });
   miami = await testScope(fx, fx.miamiId);
   seouf = await testScope(fx, fx.seoufId);
 });
@@ -91,10 +95,24 @@ describe("teacher photos", () => {
     await expect(loadTeacherPhoto(fx.db, owner, all, id)).resolves.toHaveProperty("contentType", "image/png");
   });
 
-  it("requires settings.manage", async () => {
+  it("refuses staff with nothing", async () => {
     const id = await newTeacher();
-    await failure(setTeacherPhoto(fx.db, plainStaff, miami, id, file(png())));
-    await failure(loadTeacherPhoto(fx.db, plainStaff, miami, id));
+    await expect(setTeacherPhoto(fx.db, plainStaff, miami, id, file(png()))).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(loadTeacherPhoto(fx.db, plainStaff, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(removeTeacherPhoto(fx.db, plainStaff, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("loading needs teachers.view; setting and removing need teachers.edit", async () => {
+    const id = await newTeacher();
+    await setTeacherPhoto(fx.db, miamiManager, miami, id, file(png()));
+    await expect(loadTeacherPhoto(fx.db, viewer, miami, id)).resolves.toHaveProperty("contentType", "image/png");
+    await expect(setTeacherPhoto(fx.db, viewer, miami, id, file(png(12)))).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(removeTeacherPhoto(fx.db, viewer, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+
+    await setTeacherPhoto(fx.db, editor, miami, id, file(png(12)));
+    expect((await loadTeacherPhoto(fx.db, editor, miami, id)).bytes.byteLength).toBe(20);
+    await removeTeacherPhoto(fx.db, editor, miami, id);
+    await expect(loadTeacherPhoto(fx.db, editor, miami, id)).rejects.toBeInstanceOf(NotFoundError);
   });
 
   it("is not found after removal, and when there never was a photo", async () => {

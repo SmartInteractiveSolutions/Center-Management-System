@@ -26,7 +26,7 @@ export async function createLevelAction(
   form: FormData,
 ): Promise<ActionResult<{ id: string }>> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("settings.manage");
+    const { actor, scope } = await authorize("levels.add");
     const result = await createLevel(db, actor, scope, levelFields(form));
     refreshSite();
     return result;
@@ -39,7 +39,7 @@ export async function updateLevelAction(
   form: FormData,
 ): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("settings.manage");
+    const { actor, scope } = await authorize("levels.edit");
     await updateLevel(db, actor, scope, parseId(id), levelFields(form));
     refreshSite();
   });
@@ -47,7 +47,7 @@ export async function updateLevelAction(
 
 export async function deleteLevelAction(id: string): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("settings.manage");
+    const { actor, scope } = await authorize("levels.delete");
     await deleteLevel(db, actor, scope, parseId(id));
     refreshSite();
   });
@@ -58,7 +58,7 @@ export async function createSubjectAction(
   form: FormData,
 ): Promise<ActionResult<{ id: string }>> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("settings.manage");
+    const { actor, scope } = await authorize("levels.add");
     const result = await createSubject(db, actor, scope, subjectFields(form));
     refreshSite();
     return result;
@@ -71,7 +71,7 @@ export async function updateSubjectAction(
   form: FormData,
 ): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("settings.manage");
+    const { actor, scope } = await authorize("levels.edit");
     await updateSubject(db, actor, scope, parseId(id), subjectFields(form));
     refreshSite();
   });
@@ -79,7 +79,7 @@ export async function updateSubjectAction(
 
 export async function deleteSubjectAction(id: string): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize("settings.manage");
+    const { actor, scope } = await authorize("levels.delete");
     await deleteSubject(db, actor, scope, parseId(id));
     refreshSite();
   });

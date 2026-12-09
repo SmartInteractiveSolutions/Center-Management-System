@@ -21,7 +21,7 @@ export function creatableRoles(actor: AccountActor, ownerExists: boolean): Role[
     case "manager":
       return ["staff"];
     case "staff":
-      return can(actor, "accounts.manage") ? ["staff"] : [];
+      return can(actor, "staff.add") ? ["staff"] : [];
     default:
       return [];
   }
@@ -32,25 +32,30 @@ export function canSeeAccount(actor: AccountActor, target: AccountTarget): boole
   if (actor.role === "developer") return true;
   if (target.role === "developer") return false;
   if (actor.role === "owner") return true;
-  if (!can(actor, "accounts.manage")) return false;
+  if (!can(actor, "staff.view")) return false;
   return actor.centerId !== null && target.centerId === actor.centerId;
 }
 
-/** Decision 2. Nobody manages themselves here; `target` must be the stored account. */
+/**
+ * Decision 2. Nobody manages themselves here; `target` must be the stored account. Staff
+ * need `staff.edit` for a staff target (holding everything it holds), and `students.edit`
+ * or `parents.edit` for a student or parent (R10).
+ */
 export function canManage(actor: AccountActor, target: AccountTarget): boolean {
   if (actor.userId === target.id) return false;
   if (actor.role === "developer") return true;
   if (target.role === "developer") return false;
   if (actor.role === "owner") return true;
-  if (!can(actor, "accounts.manage")) return false;
   if (actor.centerId === null || target.centerId !== actor.centerId) return false;
 
   if (actor.role === "manager") {
     return target.role === "staff" || target.role === "student" || target.role === "parent";
   }
   if (actor.role === "staff") {
-    if (target.role === "student" || target.role === "parent") return true;
+    if (target.role === "student") return can(actor, "students.edit");
+    if (target.role === "parent") return can(actor, "parents.edit");
     if (target.role === "staff") {
+      if (!can(actor, "staff.edit")) return false;
       for (const p of target.permissions) if (!actor.permissions.has(p)) return false;
       return true;
     }

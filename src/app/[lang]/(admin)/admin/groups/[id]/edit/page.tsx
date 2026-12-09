@@ -31,7 +31,7 @@ export default function EditGroupPage({ params }: Pick<Props, "params">) {
 }
 
 async function EditGroup({ params }: Pick<Props, "params">) {
-  const guard = await guardPage("groups.manage");
+  const guard = await guardPage("groups.edit");
   if (!guard) return <AdminNotFound />;
   const { actor, scope } = guard;
   const { id } = await params;

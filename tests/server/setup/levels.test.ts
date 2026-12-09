@@ -7,6 +7,7 @@ import { namedItemsSuite } from "../../helpers/named-items-suite";
 
 const ctx = namedItemsSuite({
   kind: "level",
+  area: "levels",
   table: levels,
   list: listLevels,
   create: createLevel,

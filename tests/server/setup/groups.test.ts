@@ -21,6 +21,8 @@ let fx: Fixture;
 let owner: Actor;
 let miamiManager: Actor;
 let viewer: Actor;
+let editor: Actor;
+let adder: Actor;
 let miami: CenterScope;
 let seouf: CenterScope;
 let all: CenterScope;
@@ -44,6 +46,8 @@ beforeAll(async () => {
   owner = await makeActor(fx, { role: "owner", username: "owner1" });
   miamiManager = await makeActor(fx, { role: "manager", center: "miami", username: "mmanager" });
   viewer = await makeActor(fx, { role: "staff", center: "miami", username: "mviewer", permissions: ["groups.view"] });
+  editor = await makeActor(fx, { role: "staff", center: "miami", username: "meditor", permissions: ["groups.view", "groups.edit"] });
+  adder = await makeActor(fx, { role: "staff", center: "miami", username: "madder", permissions: ["groups.view", "groups.add"] });
   miami = await testScope(fx, fx.miamiId);
   seouf = await testScope(fx, fx.seoufId);
   all = await testScope(fx, "all");
@@ -227,6 +231,23 @@ describe("groups service", () => {
     expect((await listGroups(fx.db, viewer, miami, {})).length).toBeGreaterThan(0);
     await expect(createGroup(fx.db, viewer, miami, base({ weekdays: [5] }))).rejects.toBeInstanceOf(ForbiddenError);
     await expect(setGroupActive(fx.db, viewer, miami, a, false)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("lets an editor (groups.edit) update and pause but not create", async () => {
+    const slot = { weekdays: [1], startTime: "08:00", endTime: "09:00", roomId: m.r2 };
+    const { id } = await createGroup(fx.db, miamiManager, miami, base(slot));
+    await updateGroup(fx.db, editor, miami, id, base({ ...slot, monthlyFee: "70" }));
+    const pause = await addGroupPause(fx.db, editor, miami, id, { fromMonth: "2027-07", toMonth: "2027-07" });
+    expect(pause).toHaveProperty("id");
+    const [row] = await fx.db.select().from(groups).where(eq(groups.id, id));
+    expect(row.monthlyFee).toBe(7000);
+    await expect(createGroup(fx.db, editor, miami, base({ weekdays: [2], startTime: "08:00", endTime: "09:00" }))).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("lets an adder (groups.add) create but not deactivate", async () => {
+    const { id } = await createGroup(fx.db, adder, miami, base({ weekdays: [3], startTime: "08:00", endTime: "09:00", roomId: m.r2 }));
+    await expect(setGroupActive(fx.db, adder, miami, id, false)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(updateGroup(fx.db, adder, miami, id, base({ weekdays: [3], startTime: "08:00", endTime: "09:00", roomId: m.r2 }))).rejects.toBeInstanceOf(ForbiddenError);
   });
 
   it("filters the list", async () => {

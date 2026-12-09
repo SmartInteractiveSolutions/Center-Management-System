@@ -44,7 +44,7 @@ const ROLE_FILTERS = ["owner", "manager", "staff"] as const;
 const STATUS_FILTERS = ["active", "inactive"] as const;
 
 async function Staff({ searchParams }: Pick<PageProps<"/[lang]/admin/staff">, "searchParams">) {
-  const guard = await guardPage("accounts.manage");
+  const guard = await guardPage("staff.view");
   if (!guard) return <AdminNotFound />;
   const { actor, scope } = guard;
   const locale = await currentLocale();
