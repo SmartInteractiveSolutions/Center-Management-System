@@ -3,7 +3,7 @@
 import { Moon, Sun } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useSyncExternalStore } from "react";
-import { useI18n } from "@/i18n/I18nProvider";
+import { usePublicI18n } from "@/i18n/I18nProvider";
 import { cn } from "@/lib/utils";
 
 const noSubscribe = () => () => {};
@@ -25,7 +25,7 @@ const BASE =
  * server, so until mount this renders an empty placeholder of the same size.
  */
 export function ThemeToggle({ className }: { className?: string }) {
-  const { t } = useI18n();
+  const { t } = usePublicI18n();
   const { resolvedTheme, setTheme } = useTheme();
   const mounted = useMounted();
 

@@ -3,12 +3,12 @@
 import { useTheme } from "next-themes"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 import { CircleCheckIcon, InfoIcon, TriangleAlertIcon, OctagonXIcon, Loader2Icon } from "lucide-react"
-import { useI18n } from "@/i18n/I18nProvider"
+import { usePublicI18n } from "@/i18n/I18nProvider"
 
 /** Sonner's toaster; its notifications region is labelled in the page's language. */
 const Toaster = ({ ...props }: ToasterProps) => {
   const { theme = "system" } = useTheme()
-  const { t } = useI18n()
+  const { t } = usePublicI18n()
 
   return (
     <Sonner

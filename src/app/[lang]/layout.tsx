@@ -3,9 +3,10 @@ import { Cairo } from "next/font/google";
 import { notFound } from "next/navigation";
 import { ThemeProvider } from "@/components/theme/ThemeProvider";
 import { Toaster } from "@/components/ui/sonner";
-import { I18nProvider } from "@/i18n/I18nProvider";
+import { PublicI18nProvider } from "@/i18n/I18nProvider";
 import { LOCALES, dirOf, isLocale } from "@/i18n/config";
 import { getDictionary } from "@/i18n/get-dictionary";
+import { publicClientDictionary } from "@/i18n/public-client";
 import { siteUrl } from "@/lib/site-url";
 import "../globals.css";
 
@@ -35,6 +36,9 @@ export async function generateMetadata({
 /**
  * The root layout: one document per language, with its `lang` and `dir`. The theme
  * (light, dark or the system's) is remembered per device under `saqr-theme`.
+ *
+ * Its provider carries only the public client strings (`PUBLIC_CLIENT_SECTIONS`), since
+ * it is serialized into every page; the admin layout nests the full dictionary.
  */
 export default async function RootLayout({ children, params }: LayoutProps<"/[lang]">) {
   const { lang } = await params;
@@ -56,10 +60,10 @@ export default async function RootLayout({ children, params }: LayoutProps<"/[la
           storageKey="saqr-theme"
           disableTransitionOnChange
         >
-          <I18nProvider locale={lang} t={dict.client}>
+          <PublicI18nProvider locale={lang} t={publicClientDictionary(dict.client)}>
             {children}
             <Toaster />
-          </I18nProvider>
+          </PublicI18nProvider>
         </ThemeProvider>
       </body>
     </html>

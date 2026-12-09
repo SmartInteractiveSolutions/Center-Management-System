@@ -154,7 +154,9 @@ export function Timetable({
       (!filters.levelId || g.level.id === filters.levelId) &&
       (!filters.subjectId || g.subject.id === filters.subjectId),
   );
-  if (shown.length === 0) return <Empty>{t.empty}</Empty>;
+  if (groups.length === 0) return <Empty>{t.empty}</Empty>;
+  // The branch has groups, just none for the chosen level and subject together.
+  if (shown.length === 0) return <Empty>{t.noMatches}</Empty>;
 
   const levels = timetableLevels(shown).map((level) => ({
     level,

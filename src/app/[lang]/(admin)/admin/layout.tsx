@@ -1,6 +1,8 @@
 import { Suspense, type ReactNode } from "react";
 import { AppShell } from "@/components/shell/AppShell";
+import { I18nProvider } from "@/i18n/I18nProvider";
 import { currentLocale } from "@/i18n/current-locale";
+import { getDictionary } from "@/i18n/get-dictionary";
 import { requireArea } from "@/server/session";
 
 /**
@@ -11,6 +13,10 @@ import { requireArea } from "@/server/session";
  * re-render on every navigation. The shell reads the actor for its own content only;
  * every admin page and server action must guard itself (requireArea / getActor +
  * permission checks).
+ *
+ * The root layout provides only the public client strings; the frame nests the full
+ * client dictionary for the admin's components (`useI18n()`). It sits after the area
+ * guard, so a visitor turned away never receives the admin's vocabulary.
  */
 export default function AdminLayout({ children }: LayoutProps<"/[lang]/admin">) {
   return (
@@ -23,10 +29,13 @@ export default function AdminLayout({ children }: LayoutProps<"/[lang]/admin">) 
 async function AdminFrame({ children }: { children: ReactNode }) {
   const actor = await requireArea("admin");
   const locale = await currentLocale();
+  const dict = await getDictionary(locale);
   return (
-    <AppShell actor={actor} locale={locale}>
-      {children}
-    </AppShell>
+    <I18nProvider locale={locale} t={dict.client}>
+      <AppShell actor={actor} locale={locale}>
+        {children}
+      </AppShell>
+    </I18nProvider>
   );
 }
 

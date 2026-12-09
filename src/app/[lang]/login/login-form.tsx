@@ -12,7 +12,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { useI18n } from "@/i18n/I18nProvider";
+import { usePublicI18n } from "@/i18n/I18nProvider";
 import { cn } from "@/lib/utils";
 import { signIn, type SignInState } from "./actions";
 import { centerOf, emitGlyphs } from "@/components/glyphs/glyph-events";
@@ -50,7 +50,7 @@ const LABEL =
  * The card shakes on every failed attempt (`attempt` changes even for a repeated error).
  */
 export function LoginForm({ children }: { children?: ReactNode }) {
-  const { t } = useI18n();
+  const { t } = usePublicI18n();
   const router = useRouter();
   const mounted = useMounted();
   const [state, formAction, pending] = useActionState(signIn, initialState);

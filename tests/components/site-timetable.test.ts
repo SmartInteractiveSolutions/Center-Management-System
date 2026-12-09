@@ -153,12 +153,35 @@ describe("Timetable", () => {
     expect(bySubject).not.toContain("Mona Ali");
   });
 
-  it("renders the empty message when nothing matches, or there is nothing at all", () => {
+  it("renders the empty message when the branch has no groups at all", () => {
     for (const locale of ["ar", "en"] as const) {
-      const empty = text(DICTS[locale].site.timetable.empty);
-      expect(render([], locale)).toContain(empty);
-      expect(render([group()], locale, { levelId: SEC2.id, subjectId: null })).toContain(empty);
-      expect(render([], locale)).not.toContain("<table");
+      const t = DICTS[locale].site.timetable;
+      const html = render([], locale);
+      expect(html).toContain(text(t.empty));
+      expect(html).not.toContain(text(t.noMatches));
+      expect(html).not.toContain("<table");
+      // Filters on an empty branch still say the branch has nothing yet.
+      const filtered = render([], locale, { levelId: SEC2.id, subjectId: PHYS.id });
+      expect(filtered).toContain(text(t.empty));
+      expect(filtered).not.toContain(text(t.noMatches));
+    }
+  });
+
+  it("says no group matches when the chosen level and subject together match none", () => {
+    const groups = [group(), group({ id: "g2", level: SEC2, subject: CHEM })];
+    for (const locale of ["ar", "en"] as const) {
+      const t = DICTS[locale].site.timetable;
+      // Each filter alone matches a group; together they match none.
+      for (const filters of [
+        { levelId: SEC2.id, subjectId: MATH.id },
+        { levelId: SEC1.id, subjectId: CHEM.id },
+        { levelId: null, subjectId: PHYS.id },
+      ]) {
+        const html = render(groups, locale, filters);
+        expect(html).toContain(text(t.noMatches));
+        expect(html).not.toContain(text(t.empty));
+        expect(html).not.toContain("<table");
+      }
     }
   });
 });

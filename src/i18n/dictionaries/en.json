@@ -560,6 +560,7 @@
       "days": "Days",
       "time": "Time",
       "empty": "Group times will appear here once the center adds them.",
+      "noMatches": "No group matches what you picked. Try another level or subject.",
       "timeRange": "{start} – {end}"
     },
     "footer": {

@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import type { FormEvent } from "react";
 import { setLocale } from "@/app/actions/locale";
 import type { Locale } from "@/i18n/config";
-import { useI18n } from "@/i18n/I18nProvider";
+import { usePublicI18n } from "@/i18n/I18nProvider";
 import { cn } from "@/lib/utils";
 
 /**
@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
  * Cache Components would force a Suspense boundary around every page rendering this.
  */
 export function LanguageSwitch({ className }: { className?: string }) {
-  const { locale, t } = useI18n();
+  const { locale, t } = usePublicI18n();
   const pathname = usePathname();
   const other: Locale = locale === "ar" ? "en" : "ar";
 

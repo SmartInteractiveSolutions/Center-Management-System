@@ -2,12 +2,36 @@ import { describe, expect, it } from "vitest";
 import { LOCALES, dirOf } from "@/i18n/config";
 import ar from "@/i18n/dictionaries/ar.json";
 import en from "@/i18n/dictionaries/en.json";
+import { PUBLIC_CLIENT_SECTIONS } from "@/i18n/public-client";
 
 const BASE = process.env.E2E_BASE_URL;
 const DICTS = { ar, en } as const;
 
 function get(path: string, headers: Record<string, string> = {}) {
   return fetch(`${BASE}${path}`, { redirect: "manual", headers });
+}
+
+const leaves = (node: unknown): string[] =>
+  node !== null && typeof node === "object" ? Object.values(node).flatMap(leaves) : [String(node)];
+
+/**
+ * Distinctive strings only the admin's client dictionary holds: each leaf of a section
+ * outside `PUBLIC_CLIENT_SECTIONS` that is long enough not to occur by chance, is not
+ * also a public string, and reads the same in HTML and in the RSC payload (no quotes,
+ * backslashes, markup characters or placeholders).
+ */
+function adminStrings(L: keyof typeof DICTS): string[] {
+  const { client, ...rest } = DICTS[L];
+  const publicText = new Set(leaves(rest));
+  for (const section of PUBLIC_CLIENT_SECTIONS) {
+    for (const s of leaves(client[section])) publicText.add(s);
+  }
+  const admin = Object.entries(client)
+    .filter(([section]) => !(PUBLIC_CLIENT_SECTIONS as readonly string[]).includes(section))
+    .flatMap(([, v]) => leaves(v));
+  return [...new Set(admin)].filter(
+    (s) => s.length >= 16 && !publicText.has(s) && !/["'\\<>&{}]/.test(s),
+  );
 }
 
 function htmlTag(html: string): string {
@@ -98,13 +122,22 @@ describe.skipIf(!BASE)(
             expect(html).not.toContain("/api/teacher-photos/");
             expect(html).not.toMatch(/EGP\s*[\d٠-٩]/);
             expect(html).not.toMatch(/[\d٠-٩]\s*ج\.م/);
-            // No fee wording in the page itself. The scripts are left out only because
-            // the root layout ships the whole client dictionary, whose admin form labels
-            // ("Monthly fee (EGP)") would otherwise match; see the task 7 report.
-            const markup = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
-            expect(markup).not.toMatch(/monthly/i);
-            expect(markup).not.toContain("EGP");
-            expect(markup).not.toContain("ج.م");
+          });
+        }
+
+        // The raw response, scripts included: the root layout ships only the public client
+        // strings, so neither fee wording nor any admin label reaches a website page.
+        for (const path of [`/${L}`, `/${L}/branches`, `/${L}/teachers`, `/${L}/timetable`]) {
+          it(`website page ${path} has no fee wording or admin strings in its raw HTML`, async () => {
+            const res = await get(path);
+            expect(res.status).toBe(200);
+            const html = await res.text();
+            expect(html).not.toMatch(/monthly/i);
+            expect(html).not.toContain("EGP");
+            expect(html).not.toContain("ج.م");
+            const admin = adminStrings(L);
+            expect(admin.length).toBeGreaterThan(50);
+            expect(admin.filter((s) => html.includes(s))).toEqual([]);
           });
         }
 

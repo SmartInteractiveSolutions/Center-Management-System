@@ -1,14 +1,14 @@
 "use client"; // Error boundaries must be Client Components.
 
 import { Button } from "@/components/ui/button";
-import { useI18n } from "@/i18n/I18nProvider";
+import { usePublicI18n } from "@/i18n/I18nProvider";
 
 /**
  * Route-level error UI (inside the root layout, so it inherits lang and dir).
  * Never shows the error itself: in production a server error only carries a digest.
  */
 export default function ErrorPage({ retry }: { error: unknown; retry: () => void }) {
-  const { t } = useI18n();
+  const { t } = usePublicI18n();
   return (
     <main
       role="alert"
