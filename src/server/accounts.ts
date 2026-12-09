@@ -13,6 +13,7 @@ import { normalizeEgyptianMobile } from "@/lib/phone";
 import {
   PERMISSIONS,
   grantableBy,
+  isPermission,
   requirePermission,
   type Permission,
 } from "@/lib/permissions";
@@ -53,12 +54,6 @@ export type AccountFilter = {
   status?: "active" | "inactive";
   q?: string;
 };
-
-const PERMISSION_SET: ReadonlySet<string> = new Set(PERMISSIONS);
-
-function isPermission(value: string): value is Permission {
-  return PERMISSION_SET.has(value);
-}
 
 function isRole(value: string): value is Role {
   return (ROLES as readonly string[]).includes(value);

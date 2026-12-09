@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
-import { teacherPhotos, teachers } from "@/db/schema";
+import { activityLog, teacherPhotos, teachers } from "@/db/schema";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import type { Actor } from "@/server/actor";
 import type { CenterScope } from "@/server/scope";
@@ -15,6 +15,7 @@ let miamiManager: Actor;
 let plainStaff: Actor;
 let viewer: Actor;
 let editor: Actor;
+let adder: Actor;
 let miami: CenterScope;
 let seouf: CenterScope;
 
@@ -25,6 +26,7 @@ beforeAll(async () => {
   plainStaff = await makeActor(fx, { role: "staff", center: "miami", username: "mstaff" });
   viewer = await makeActor(fx, { role: "staff", center: "miami", username: "mviewer", permissions: ["teachers.view"] });
   editor = await makeActor(fx, { role: "staff", center: "miami", username: "meditor", permissions: ["teachers.view", "teachers.edit"] });
+  adder = await makeActor(fx, { role: "staff", center: "miami", username: "madder", permissions: ["teachers.view", "teachers.add"] });
   miami = await testScope(fx, fx.miamiId);
   seouf = await testScope(fx, fx.seoufId);
 });
@@ -113,6 +115,43 @@ describe("teacher photos", () => {
     expect((await loadTeacherPhoto(fx.db, editor, miami, id)).bytes.byteLength).toBe(20);
     await removeTeacherPhoto(fx.db, editor, miami, id);
     await expect(loadTeacherPhoto(fx.db, editor, miami, id)).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it("lets add-only staff create a teacher with a photo, stored with the sniffed type and logged", async () => {
+    const { id } = await createTeacher(fx.db, adder, miami, { name: "with-photo", subjectIds: [] }, file(png()));
+    const [row] = await fx.db.select().from(teacherPhotos).where(eq(teacherPhotos.teacherId, id));
+    expect(row).toMatchObject({ contentType: "image/png", centerId: fx.miamiId });
+    expect(Array.from(row.bytes)).toEqual(Array.from(png()));
+    const log = await fx.db.select().from(activityLog).where(eq(activityLog.entityId, id));
+    expect(log.map((l) => l.action).sort()).toEqual(["teacher.create", "teacher.photo"]);
+  });
+
+  it("refuses add-only staff a photo change on an existing teacher", async () => {
+    const id = await newTeacher();
+    await expect(setTeacherPhoto(fx.db, adder, miami, id, file(png()))).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(removeTeacherPhoto(fx.db, adder, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+    expect(await fx.db.select().from(teacherPhotos).where(eq(teacherPhotos.teacherId, id))).toHaveLength(0);
+  });
+
+  it("writes nothing when the photo given on create fails", async () => {
+    for (const [name, photo, code] of [
+      ["bad-type", file(gif()), "photoType"],
+      ["bad-size", { bytes: png(2_097_153 - 8), size: 10 }, "photoSize"],
+    ] as const) {
+      const err = (await failure(createTeacher(fx.db, adder, miami, { name, subjectIds: [] }, photo))) as ValidationError;
+      expect(err.payload.code).toBe(code);
+      expect(await fx.db.select().from(teachers).where(eq(teachers.name, name))).toHaveLength(0);
+    }
+  });
+
+  it("writes no photo when the teacher row itself fails", async () => {
+    await createTeacher(fx.db, adder, miami, { name: "taken-name", subjectIds: [] });
+    const before = (await fx.db.select().from(teacherPhotos)).length;
+    const err = (await failure(
+      createTeacher(fx.db, adder, miami, { name: "taken-name", subjectIds: [] }, file(png())),
+    )) as ValidationError;
+    expect(err.fieldErrors?.name?.code).toBe("duplicateName");
+    expect(await fx.db.select().from(teacherPhotos)).toHaveLength(before);
   });
 
   it("is not found after removal, and when there never was a photo", async () => {

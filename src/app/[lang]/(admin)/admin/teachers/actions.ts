@@ -2,7 +2,6 @@
 
 import { db } from "@/db/client";
 import type { ActionResult } from "@/lib/action-result";
-import { requirePermission } from "@/lib/permissions";
 import { authorize, parseId, runAction } from "@/server/guard";
 import { refreshSite } from "@/server/site/cached";
 import { checkTeacherPhoto, removeTeacherPhoto, setTeacherPhoto } from "@/server/setup/teacher-photos";
@@ -41,17 +40,10 @@ export async function createTeacherAction(
   return runAction(async () => {
     const { actor, scope } = await authorize("teachers.add");
     const photo = await chosenPhoto(form);
-    if (photo) {
-      // Fail before anything is created: storing the photo needs teachers.edit.
-      requirePermission(actor, "teachers.edit");
-      checkTeacherPhoto(photo);
-    }
-    const created = await createTeacher(db, actor, scope, teacherFields(form));
-    try {
-      if (photo) await setTeacherPhoto(db, actor, scope, created.id, photo);
-    } finally {
-      refreshSite(); // the teacher row is written even if the photo step failed
-    }
+    if (photo) checkTeacherPhoto(photo); // fail before anything is created
+    // The photo is stored in the same transaction: a failure leaves nothing written.
+    const created = await createTeacher(db, actor, scope, teacherFields(form), photo);
+    refreshSite();
     return created;
   });
 }

@@ -54,11 +54,22 @@ beforeEach(() => {
 });
 
 describe("teacher save refreshes the public site", () => {
-  it("create: refreshes even when the photo step fails after the row was written", async () => {
-    h.setTeacherPhoto.mockRejectedValue(new Error("photo failed"));
+  it("create: stores the photo inside createTeacher, and refreshes once", async () => {
+    const res = await createTeacherAction(null, formWithPhoto());
+    expect(res.ok).toBe(true);
+    expect(h.createTeacher).toHaveBeenCalledTimes(1);
+    const photo = h.createTeacher.mock.calls[0][4];
+    expect(Array.from(photo.bytes)).toEqual([1, 2, 3]);
+    expect(h.setTeacherPhoto).not.toHaveBeenCalled();
+    expect(h.revalidateTag).toHaveBeenCalledTimes(1);
+  });
+
+  it("create: a photo failure rolls back the whole create, so nothing is refreshed", async () => {
+    h.createTeacher.mockRejectedValue(new Error("photo failed"));
     const res = await createTeacherAction(null, formWithPhoto());
     expect(res.ok).toBe(false);
-    expect(h.revalidateTag).toHaveBeenCalledTimes(1);
+    expect(h.setTeacherPhoto).not.toHaveBeenCalled();
+    expect(h.revalidateTag).not.toHaveBeenCalled();
   });
 
   it("update: refreshes even when the photo step fails after the row was written", async () => {

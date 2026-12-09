@@ -4,6 +4,7 @@ import type { Db } from "@/db/types";
 import {
   PERMISSIONS,
   hasAllPermissions,
+  isPermission,
   type Permission,
   type PermissionHolder,
 } from "@/lib/permissions";
@@ -26,14 +27,8 @@ export interface Actor extends PermissionHolder {
   locale: Locale;
 }
 
-const KNOWN_PERMISSIONS: ReadonlySet<string> = new Set(PERMISSIONS);
-
 function isRole(value: string): value is Role {
   return (ROLES as readonly string[]).includes(value);
-}
-
-function isPermission(value: string): value is Permission {
-  return KNOWN_PERMISSIONS.has(value);
 }
 
 /** A ban blocks unless it has an expiry that is already in the past. */

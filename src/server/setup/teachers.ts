@@ -11,6 +11,7 @@ import { translateDbError } from "../db-errors";
 import { centerFilter, isUuid, requireWriteCenter, type CenterScope } from "../scope";
 import { parseInput } from "../validate";
 import { NAME_MAX, deleteNamed, loadScoped, nameFields } from "./named-items";
+import { checkTeacherPhoto } from "./teacher-photos";
 
 export type TeacherRow = {
   id: string;
@@ -158,9 +159,21 @@ export async function listTeachers(db: Db, actor: Actor, scope: CenterScope): Pr
   return rows.map((r) => ({ ...r, subjects: byTeacher.get(r.id) ?? [] }));
 }
 
-export async function createTeacher(db: Db, actor: Actor, scope: CenterScope, input: unknown): Promise<{ id: string }> {
+/**
+ * Creates the teacher, their subjects and, when given, their photo in one transaction, all
+ * under `teachers.add`: a photo that fails leaves nothing written. The photo's stored type
+ * is the sniffed one, never a declared one.
+ */
+export async function createTeacher(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  input: unknown,
+  photo: { bytes: Uint8Array; size: number } | null = null,
+): Promise<{ id: string }> {
   requirePermission(actor, "teachers.add");
   const data = parse(input);
+  const contentType = photo ? checkTeacherPhoto(photo) : null;
   const centerId = requireWriteCenter(scope);
   try {
     return await db.transaction(async (tx) => {
@@ -175,6 +188,19 @@ export async function createTeacher(db: Db, actor: Actor, scope: CenterScope, in
         entityId: row.id,
         details: { name: data.name, subjects: data.subjectIds.length },
       });
+      if (photo && contentType) {
+        await tx
+          .insert(teacherPhotos)
+          .values({ teacherId: row.id, centerId, contentType, bytes: Buffer.from(photo.bytes) });
+        await recordActivity(tx, {
+          actor,
+          centerId,
+          action: "teacher.photo",
+          entity: "teacher",
+          entityId: row.id,
+          details: { name: data.name, removed: false },
+        });
+      }
       return row;
     });
   } catch (err) {
