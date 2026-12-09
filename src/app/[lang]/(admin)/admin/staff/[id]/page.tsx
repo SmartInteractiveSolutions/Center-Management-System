@@ -3,6 +3,7 @@ import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { Suspense } from "react";
 import { AdminNotFound } from "@/components/AdminNotFound";
+import { AccessTable } from "@/components/permission-sets/AccessTable";
 import { AccountEditor } from "@/components/staff/AccountEditor";
 import { Badge } from "@/components/ui/badge";
 import { db } from "@/db/client";
@@ -47,15 +48,10 @@ async function StaffAccount({ params }: Pick<Props, "params">) {
   const s = dict.client.staff;
   const roles = dict.client.roles;
 
-  // Interim until Task 7: the sets this actor may give the account (in its branch).
+  // The sets this actor may give the account, in the account's own branch.
   const sets =
     account.manageable && account.role === "staff" && account.centerId !== null
-      ? (await listAssignableSets(db, actor, account.centerId)).map(({ id, name, nameEn, centerId }) => ({
-          id,
-          name,
-          nameEn,
-          centerId,
-        }))
+      ? await listAssignableSets(db, actor, account.centerId)
       : [];
   const roleOptions = (account.role === "manager" || account.role === "staff"
     ? creatableRoles(actor, true).filter((r) => r === "manager" || r === "staff")
@@ -88,7 +84,8 @@ async function StaffAccount({ params }: Pick<Props, "params">) {
             phone: account.phone,
             role: account.role,
             active: account.active,
-            permissionSetId: account.permissionSet?.id ?? null,
+            permissionSet: account.permissionSet,
+            permissions: account.permissions,
           }}
           roleOptions={roleOptions}
           sets={sets}
@@ -123,18 +120,19 @@ async function StaffAccount({ params }: Pick<Props, "params">) {
             <dd>{account.active ? s.active : s.inactive}</dd>
             {account.role === "staff" && (
               <>
-                <dt className="text-muted-foreground">{s.permissionsTitle}</dt>
-                <dd>
-                  {account.permissionSet && (
-                    <bdi className="block font-medium">{localName(account.permissionSet, locale)}</bdi>
-                  )}
-                  {account.permissions.length === 0
-                    ? s.noPermissions
-                    : account.permissions.map((p) => dict.client.permissions.cells[p]).join(" · ")}
-                </dd>
+                <dt className="text-muted-foreground">{s.set}</dt>
+                <dd>{account.permissionSet ? <bdi>{localName(account.permissionSet, locale)}</bdi> : s.noSet}</dd>
               </>
             )}
           </dl>
+          {account.role === "staff" && account.permissionSet && (
+            <section aria-labelledby="account-set-grants" className="grid gap-2">
+              <h2 id="account-set-grants" className="text-sm font-medium">
+                {s.setGrants}
+              </h2>
+              <AccessTable readOnly value={account.permissions} />
+            </section>
+          )}
         </section>
       )}
     </>

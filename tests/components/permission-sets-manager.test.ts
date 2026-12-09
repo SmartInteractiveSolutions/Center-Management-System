@@ -62,8 +62,9 @@ describe("PermissionSetsManager", () => {
     expect(html).toContain(s.allBranches);
   });
 
-  it("counts holders through holdersCount", () => {
+  it("counts holders through holdersCount, phrased to suit any count", () => {
     expect(render([row({ holders: 3 })])).toContain(interpolate(s.holdersCount, { count: "3" }));
+    expect(render([row({ holders: 1 })])).toContain("Accounts: 1");
   });
 
   it("an empty list says so", () => {

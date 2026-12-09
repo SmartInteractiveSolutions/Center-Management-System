@@ -4,20 +4,21 @@ import { useActionState, useId, useState, useTransition } from "react";
 import {
   resetAccountPasswordAction,
   setAccountActiveAction,
-  setAccountPermissionSetAction,
   updateAccountAction,
 } from "@/app/[lang]/(admin)/admin/staff/actions";
 import { ConfirmDialog } from "@/components/forms/ConfirmDialog";
 import { FormField, selectClass } from "@/components/forms/FormField";
 import { SubmitButton } from "@/components/forms/SubmitButton";
 import { useResultToast } from "@/components/forms/useResultToast";
-import { PermissionSetSelect, type SetOption } from "@/components/staff/PermissionSetSelect";
+import { PermissionSetPicker } from "@/components/staff/PermissionSetPicker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useI18n } from "@/i18n/I18nProvider";
 import type { ActionResult } from "@/lib/action-result";
+import type { Permission } from "@/lib/permissions";
 import type { Role } from "@/lib/roles";
+import type { AssignableSet } from "@/server/permission-sets";
 
 export type EditableAccount = {
   id: string;
@@ -26,7 +27,10 @@ export type EditableAccount = {
   phone: string | null;
   role: Role;
   active: boolean;
-  permissionSetId: string | null;
+  /** The staff account's set, or null (no access yet). */
+  permissionSet: { id: string; name: string; nameEn: string | null } | null;
+  /** The set's effective cells. */
+  permissions: Permission[];
 };
 
 type State = ActionResult<unknown> | null;
@@ -57,12 +61,12 @@ export function AccountEditor({
 }: {
   account: EditableAccount;
   roleOptions: Role[];
-  sets: SetOption[];
+  sets: AssignableSet[];
 }) {
   return (
     <div className="flex flex-col gap-4">
       <DetailsSection account={account} roleOptions={roleOptions} />
-      {account.role === "staff" && sets.length > 0 && <PermissionSetSection account={account} sets={sets} />}
+      {account.role === "staff" && <PermissionSetSection account={account} sets={sets} />}
       <ResetSection id={account.id} />
       <StatusSection account={account} />
     </div>
@@ -151,24 +155,17 @@ function DetailsSection({ account, roleOptions }: { account: EditableAccount; ro
   );
 }
 
-/** Interim until Task 7: changes the account's set (never clears it, R11). */
-function PermissionSetSection({ account, sets }: { account: EditableAccount; sets: SetOption[] }) {
+/** The account's set: change it (never clear it, R11) and see what the chosen set allows. */
+function PermissionSetSection({ account, sets }: { account: EditableAccount; sets: AssignableSet[] }) {
   const { t } = useI18n();
-  const uid = useId();
-  const [state, action] = useActionState<State, FormData>(
-    setAccountPermissionSetAction.bind(null, account.id),
-    null,
-  );
-  useResultToast(state);
-  const [setId, setSetId] = useState(account.permissionSetId ?? "");
   return (
-    <Section title={t.staff.permissionsTitle}>
-      <form action={action} className="grid gap-4 sm:max-w-sm">
-        <PermissionSetSelect id={`${uid}-set`} sets={sets} value={setId} onChange={setSetId} result={state} />
-        <div className="flex justify-end">
-          <SubmitButton>{t.staff.save}</SubmitButton>
-        </div>
-      </form>
+    <Section title={t.staff.set}>
+      <PermissionSetPicker
+        accountId={account.id}
+        current={account.permissionSet}
+        sets={sets}
+        currentPermissions={account.permissions}
+      />
     </Section>
   );
 }

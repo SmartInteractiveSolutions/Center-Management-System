@@ -91,7 +91,7 @@ export function AccessTable({
                   <label
                     key={verb}
                     title={label}
-                    className="flex min-h-10 cursor-pointer items-center gap-2 rounded-lg px-2 text-sm ring-1 ring-foreground/10 has-checked:bg-primary/10 has-checked:ring-primary/40 md:min-h-8 md:justify-center md:ring-0 md:has-checked:bg-transparent"
+                    className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-2 text-sm ring-1 ring-foreground/10 has-checked:bg-primary/10 has-checked:ring-primary/40 md:min-h-8 md:justify-center md:ring-0 md:has-checked:bg-transparent"
                   >
                     <input
                       type="checkbox"

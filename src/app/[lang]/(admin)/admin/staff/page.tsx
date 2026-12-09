@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { AdminNotFound } from "@/components/AdminNotFound";
 import { selectClass } from "@/components/forms/FormField";
+import { NewAccountDialog } from "@/components/staff/NewAccountDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,6 +16,7 @@ import { localName } from "@/i18n/local-name";
 import { creatableRoles } from "@/lib/accounts";
 import { guardPage } from "@/server/guard";
 import { listAccounts, ownerExists, type AccountFilter } from "@/server/accounts";
+import { listAssignableSets } from "@/server/permission-sets";
 
 export async function generateMetadata({
   params,
@@ -66,7 +68,12 @@ async function Staff({ searchParams }: Pick<PageProps<"/[lang]/admin/staff">, "s
     listAccounts(db, actor, scope, filters),
     ownerExists(db),
   ]);
-  const canAdd = creatableRoles(actor, hasOwner).length > 0;
+  const creatable = creatableRoles(actor, hasOwner);
+  // In "all branches" only the owner (no branch) can be created, and only by the developer.
+  const addRoles = scope.kind === "all" ? creatable.filter((r) => r === "owner") : creatable;
+  // The sets this actor may give in the switcher's branch (a branch actor's scope is their own).
+  const sets =
+    scope.kind === "one" && addRoles.includes("staff") ? await listAssignableSets(db, actor, scope.centerId) : [];
 
   return (
     <section aria-labelledby="staff-heading" className="flex flex-col gap-4">
@@ -74,11 +81,7 @@ async function Staff({ searchParams }: Pick<PageProps<"/[lang]/admin/staff">, "s
         <h1 id="staff-heading" className="text-2xl font-black">
           {s.title}
         </h1>
-        {canAdd && (
-          <Button asChild>
-            <Link href={localizePath(locale, "/admin/staff/new")}>{s.add}</Link>
-          </Button>
-        )}
+        {creatable.length > 0 && <NewAccountDialog roles={addRoles} sets={sets} />}
       </div>
 
       <form method="get" role="search" aria-label={s.filtersLabel} className="grid gap-3 rounded-xl bg-card p-4 ring-1 ring-foreground/10 sm:grid-cols-3">
@@ -143,6 +146,14 @@ async function Staff({ searchParams }: Pick<PageProps<"/[lang]/admin/staff">, "s
                       s.allBranches
                     )}
                   </dd>
+                  {a.role === "staff" && (
+                    <>
+                      <dt className="text-muted-foreground">{s.set}</dt>
+                      <dd className={a.permissionSet ? undefined : "text-muted-foreground"}>
+                        {a.permissionSet ? <bdi>{localName(a.permissionSet, locale)}</bdi> : s.noSet}
+                      </dd>
+                    </>
+                  )}
                 </dl>
               </>
             );

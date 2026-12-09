@@ -89,7 +89,7 @@ describe("public pages read only the public client dictionary", () => {
     for (const f of [
       "src/components/shell/AppShell.tsx",
       "src/components/groups/GroupForm.tsx",
-      "src/components/staff/AccountForm.tsx",
+      "src/components/staff/NewAccountDialog.tsx",
       "src/components/ui/dialog.tsx",
     ]) {
       expect(reachable, f).not.toContain(f);

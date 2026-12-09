@@ -9,26 +9,29 @@ import type { ActionResult } from "@/lib/action-result";
 export type SetOption = { id: string; name: string; nameEn: string | null; centerId: string | null };
 
 /**
- * Interim (Task 7 replaces it): a plain select submitting `permissionSetId`. All-branches
- * sets carry the scope next to the name (R3).
+ * The «الصلاحية» select, submitting `permissionSetId`. It is required and starts on an empty
+ * choice, so a set is always picked on purpose (R11). All-branches sets carry the scope next
+ * to the name (R3). `extra` is the account's current set when the actor can't give it, so
+ * the select still shows what the account holds.
  */
 export function PermissionSetSelect({
   id,
   sets,
+  extra = null,
   value,
   onChange,
   result,
 }: {
   id: string;
   sets: readonly SetOption[];
+  extra?: { id: string; name: string; nameEn: string | null } | null;
   value: string;
   onChange: (next: string) => void;
   result: ActionResult<unknown> | null;
 }) {
   const { t, locale } = useI18n();
-  const s = t.staff;
   return (
-    <FormField id={id} name="permissionSetId" label={s.permissionsTitle} result={result}>
+    <FormField id={id} name="permissionSetId" label={t.staff.set} hint={t.staff.setHint} result={result}>
       {(aria) => (
         <select
           id={id}
@@ -39,11 +42,16 @@ export function PermissionSetSelect({
           className={selectClass}
           {...aria}
         >
-          {!sets.some((set) => set.id === value) && <option value="" disabled />}
+          <option value="" disabled>
+            {t.groups.choose}
+          </option>
+          {extra && !sets.some((set) => set.id === extra.id) && (
+            <option value={extra.id}>{localName(extra, locale)}</option>
+          )}
           {sets.map((set) => (
             <option key={set.id} value={set.id}>
               {set.centerId === null
-                ? `${localName(set, locale)} · ${s.allBranches}`
+                ? `${localName(set, locale)} (${t.permissionSets.allBranches})`
                 : localName(set, locale)}
             </option>
           ))}
