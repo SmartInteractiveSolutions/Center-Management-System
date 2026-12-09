@@ -143,12 +143,3 @@ export function canEditPermissionSet(
   if (who.role === "manager") return who.centerId !== null && set.centerId === who.centerId;
   return false;
 }
-
-/** Kept until Task 4 removes it: staff may grant only with staff.add or staff.edit, limited to what they hold. */
-export function grantableBy(who: PermissionHolder, requested: Permission[]): Permission[] {
-  if (hasAllPermissions(who.role)) return [...requested];
-  if (who.role === "staff" && (who.permissions.has("staff.add") || who.permissions.has("staff.edit"))) {
-    return requested.filter((p) => who.permissions.has(p));
-  }
-  return [];
-}

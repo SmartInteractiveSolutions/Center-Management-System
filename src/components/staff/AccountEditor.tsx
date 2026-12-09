@@ -4,20 +4,19 @@ import { useActionState, useId, useState, useTransition } from "react";
 import {
   resetAccountPasswordAction,
   setAccountActiveAction,
-  setAccountPermissionsAction,
+  setAccountPermissionSetAction,
   updateAccountAction,
 } from "@/app/[lang]/(admin)/admin/staff/actions";
 import { ConfirmDialog } from "@/components/forms/ConfirmDialog";
 import { FormField, selectClass } from "@/components/forms/FormField";
 import { SubmitButton } from "@/components/forms/SubmitButton";
 import { useResultToast } from "@/components/forms/useResultToast";
-import { PermissionsChecklist } from "@/components/staff/PermissionsChecklist";
+import { PermissionSetSelect, type SetOption } from "@/components/staff/PermissionSetSelect";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useI18n } from "@/i18n/I18nProvider";
 import type { ActionResult } from "@/lib/action-result";
-import type { Permission } from "@/lib/permissions";
 import type { Role } from "@/lib/roles";
 
 export type EditableAccount = {
@@ -27,7 +26,7 @@ export type EditableAccount = {
   phone: string | null;
   role: Role;
   active: boolean;
-  permissions: Permission[];
+  permissionSetId: string | null;
 };
 
 type State = ActionResult<unknown> | null;
@@ -48,26 +47,22 @@ function Section({ title, description, children }: { title: string; description?
 }
 
 /**
- * The four sections of a manageable account. `roleOptions` and `grantable` are chosen by the
+ * The four sections of a manageable account. `roleOptions` and `sets` are chosen by the
  * server from what the actor may do; the services re-check everything.
  */
 export function AccountEditor({
   account,
   roleOptions,
-  grantable,
-  permissionLabels,
+  sets,
 }: {
   account: EditableAccount;
   roleOptions: Role[];
-  grantable: Permission[];
-  permissionLabels: Record<Permission, string>;
+  sets: SetOption[];
 }) {
   return (
     <div className="flex flex-col gap-4">
       <DetailsSection account={account} roleOptions={roleOptions} />
-      {account.role === "staff" && grantable.length > 0 && (
-        <PermissionsSection account={account} grantable={grantable} labels={permissionLabels} />
-      )}
+      {account.role === "staff" && sets.length > 0 && <PermissionSetSection account={account} sets={sets} />}
       <ResetSection id={account.id} />
       <StatusSection account={account} />
     </div>
@@ -156,27 +151,20 @@ function DetailsSection({ account, roleOptions }: { account: EditableAccount; ro
   );
 }
 
-function PermissionsSection({
-  account,
-  grantable,
-  labels,
-}: {
-  account: EditableAccount;
-  grantable: Permission[];
-  labels: Record<Permission, string>;
-}) {
+/** Interim until Task 7: changes the account's set (never clears it, R11). */
+function PermissionSetSection({ account, sets }: { account: EditableAccount; sets: SetOption[] }) {
   const { t } = useI18n();
+  const uid = useId();
   const [state, action] = useActionState<State, FormData>(
-    setAccountPermissionsAction.bind(null, account.id),
+    setAccountPermissionSetAction.bind(null, account.id),
     null,
   );
   useResultToast(state);
-  const [perms, setPerms] = useState<Permission[]>(account.permissions.filter((p) => grantable.includes(p)));
-  const locked = account.permissions.filter((p) => !grantable.includes(p));
+  const [setId, setSetId] = useState(account.permissionSetId ?? "");
   return (
     <Section title={t.staff.permissionsTitle}>
-      <form action={action} className="grid gap-4">
-        <PermissionsChecklist options={grantable} labels={labels} locked={locked} value={perms} onChange={setPerms} result={state} />
+      <form action={action} className="grid gap-4 sm:max-w-sm">
+        <PermissionSetSelect id={`${uid}-set`} sets={sets} value={setId} onChange={setSetId} result={state} />
         <div className="flex justify-end">
           <SubmitButton>{t.staff.save}</SubmitButton>
         </div>

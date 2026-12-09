@@ -9,9 +9,9 @@ import { DEFAULT_LOCALE, isLocale, localizePath } from "@/i18n/config";
 import { currentLocale } from "@/i18n/current-locale";
 import { getDictionary } from "@/i18n/get-dictionary";
 import { creatableRoles } from "@/lib/accounts";
-import { PERMISSIONS, grantableBy } from "@/lib/permissions";
 import { ownerExists } from "@/server/accounts";
 import { guardPage } from "@/server/guard";
+import { listAssignableSets } from "@/server/permission-sets";
 
 export async function generateMetadata({
   params,
@@ -65,6 +65,9 @@ async function NewStaff() {
     );
   }
 
+  // Interim until Task 7: the sets this actor may give in the chosen branch.
+  const sets = scope.kind === "one" ? await listAssignableSets(db, actor, scope.centerId) : [];
+
   return (
     <>
       {back}
@@ -74,8 +77,7 @@ async function NewStaff() {
       </div>
       <AccountForm
         roles={roles}
-        grantable={grantableBy(actor, [...PERMISSIONS])}
-        permissionLabels={dict.client.permissions.cells}
+        sets={sets.map(({ id, name, nameEn, centerId }) => ({ id, name, nameEn, centerId }))}
       />
     </>
   );

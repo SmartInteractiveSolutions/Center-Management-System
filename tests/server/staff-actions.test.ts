@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { user } from "@/db/schema";
 import type { Actor } from "@/server/actor";
-import { createFixture, makeActor, type Fixture } from "../helpers/fixtures";
+import { createFixture, makeActor, makePermissionSet, type Fixture } from "../helpers/fixtures";
 import { testScope } from "../helpers/scope";
 
 const h = vi.hoisted(() => ({
@@ -40,12 +40,14 @@ import {
   createAccountAction,
   resetAccountPasswordAction,
   setAccountActiveAction,
-  setAccountPermissionsAction,
+  setAccountPermissionSetAction,
   updateAccountAction,
 } from "@/app/[lang]/(admin)/admin/staff/actions";
 
 let owner: Actor;
 let target: Actor;
+let miamiSet: string;
+let seoufSet: string;
 
 function form(fields: Record<string, string | string[]>): FormData {
   const f = new FormData();
@@ -64,6 +66,8 @@ beforeAll(async () => {
     username: "action.target",
     permissions: ["attendance.add"],
   });
+  miamiSet = await makePermissionSet(h.fx, { center: "miami", name: "miami-set", permissions: ["groups.view"] });
+  seoufSet = await makePermissionSet(h.fx, { center: "seouf", name: "seouf-set", permissions: ["groups.view"] });
 });
 
 beforeEach(() => {
@@ -83,13 +87,18 @@ describe("staff actions with a real Better Auth user id", () => {
     expect(row.name).toBe("Renamed");
   });
 
-  it("setAccountPermissionsAction saves", async () => {
-    const r = await setAccountPermissionsAction(
-      target.userId,
-      null,
-      form({ permissions: ["attendance.add", "students.view"] }),
-    );
+  it("setAccountPermissionSetAction saves", async () => {
+    const r = await setAccountPermissionSetAction(target.userId, null, form({ permissionSetId: miamiSet }));
     expect(r.ok).toBe(true);
+    const [row] = await h.fx.db.select().from(user).where(eq(user.id, target.userId));
+    expect(row.permissionSetId).toBe(miamiSet);
+  });
+
+  it("setAccountPermissionSetAction refuses another branch's set", async () => {
+    const r = await setAccountPermissionSetAction(target.userId, null, form({ permissionSetId: seoufSet }));
+    expect(r).toMatchObject({ ok: false, fieldErrors: { permissionSetId: { code: "notInBranch" } } });
+    const [row] = await h.fx.db.select().from(user).where(eq(user.id, target.userId));
+    expect(row.permissionSetId).toBe(miamiSet);
   });
 
   it("resetAccountPasswordAction saves", async () => {
@@ -109,19 +118,22 @@ describe("staff actions with a real Better Auth user id", () => {
     expect(r).toMatchObject({ ok: false, error: { code: "notFound" } });
   });
 
-  it("createAccountAction redirects to the new account's page", async () => {
+  it("createAccountAction returns the new id with its set, and doesn't redirect", async () => {
     h.scope = "miami";
-    await expect(
-      createAccountAction(
-        "en",
-        null,
-        form({
-          name: "New Staff",
-          username: "new.staff",
-          password: "password-1",
-          role: "staff",
-        }),
-      ),
-    ).rejects.toThrow(/^redirect:\/en\/admin\/staff\/[A-Za-z0-9]{32}$/);
+    const r = await createAccountAction(
+      null,
+      form({
+        name: "New Staff",
+        username: "new.staff",
+        password: "password-1",
+        role: "staff",
+        permissionSetId: miamiSet,
+      }),
+    );
+    expect(r).toEqual({ ok: true, data: { id: expect.stringMatching(/^[A-Za-z0-9]{32}$/) } });
+    if (!r.ok) return;
+    const [row] = await h.fx.db.select().from(user).where(eq(user.id, r.data.id));
+    expect(row.permissionSetId).toBe(miamiSet);
+    expect(JSON.stringify(r)).not.toContain("password-1");
   });
 });

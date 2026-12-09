@@ -11,9 +11,9 @@ import { currentLocale } from "@/i18n/current-locale";
 import { getDictionary } from "@/i18n/get-dictionary";
 import { localName } from "@/i18n/local-name";
 import { creatableRoles } from "@/lib/accounts";
-import { PERMISSIONS, grantableBy } from "@/lib/permissions";
 import { getAccount } from "@/server/accounts";
 import { guardPage, loadOrNull, parseUserId } from "@/server/guard";
+import { listAssignableSets } from "@/server/permission-sets";
 
 type Props = PageProps<"/[lang]/admin/staff/[id]">;
 
@@ -47,7 +47,16 @@ async function StaffAccount({ params }: Pick<Props, "params">) {
   const s = dict.client.staff;
   const roles = dict.client.roles;
 
-  const grantable = grantableBy(actor, [...PERMISSIONS]);
+  // Interim until Task 7: the sets this actor may give the account (in its branch).
+  const sets =
+    account.manageable && account.role === "staff" && account.centerId !== null
+      ? (await listAssignableSets(db, actor, account.centerId)).map(({ id, name, nameEn, centerId }) => ({
+          id,
+          name,
+          nameEn,
+          centerId,
+        }))
+      : [];
   const roleOptions = (account.role === "manager" || account.role === "staff"
     ? creatableRoles(actor, true).filter((r) => r === "manager" || r === "staff")
     : []);
@@ -79,11 +88,10 @@ async function StaffAccount({ params }: Pick<Props, "params">) {
             phone: account.phone,
             role: account.role,
             active: account.active,
-            permissions: account.permissions,
+            permissionSetId: account.permissionSet?.id ?? null,
           }}
           roleOptions={roleOptions}
-          grantable={grantable}
-          permissionLabels={dict.client.permissions.cells}
+          sets={sets}
         />
       ) : (
         <section className="flex flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
@@ -117,6 +125,9 @@ async function StaffAccount({ params }: Pick<Props, "params">) {
               <>
                 <dt className="text-muted-foreground">{s.permissionsTitle}</dt>
                 <dd>
+                  {account.permissionSet && (
+                    <bdi className="block font-medium">{localName(account.permissionSet, locale)}</bdi>
+                  )}
                   {account.permissions.length === 0
                     ? s.noPermissions
                     : account.permissions.map((p) => dict.client.permissions.cells[p]).join(" · ")}

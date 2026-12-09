@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { eq, inArray } from "drizzle-orm";
-import { permissionSets, user, userPermissions } from "@/db/schema";
+import { permissionSets, user } from "@/db/schema";
 import { DEMO_PASSWORD, DEMO_USERNAMES, seed } from "@/db/seed";
 import { removeDemoAccounts } from "@/db/remove-demo";
 import { createFixture, makeActor } from "../helpers/fixtures";
@@ -8,7 +8,7 @@ import { createFixture, makeActor } from "../helpers/fixtures";
 const DEVELOPER = { email: "dev@example.test", username: "dev", password: "dev-password-1", name: "Developer" };
 
 describe("removeDemoAccounts", () => {
-  it("removes all 5 demo users, their permission rows and the demo set, and leaves the developer", async () => {
+  it("removes all 5 demo users and the demo set, and leaves the developer", async () => {
     const fx = await createFixture();
     await seed(fx.db, fx.auth, { developer: DEVELOPER, demo: true });
     const before = await fx.db.select({ id: user.id }).from(user).where(inArray(user.username, [...DEMO_USERNAMES]));
@@ -19,9 +19,6 @@ describe("removeDemoAccounts", () => {
     expect(result.kept).toEqual([]);
 
     expect(await fx.db.select().from(user).where(inArray(user.username, [...DEMO_USERNAMES]))).toHaveLength(0);
-    expect(
-      await fx.db.select().from(userPermissions).where(inArray(userPermissions.userId, before.map((b) => b.id))),
-    ).toHaveLength(0);
     expect(await fx.db.select().from(user).where(eq(user.id, fx.developer.userId))).toHaveLength(1);
     expect(await fx.db.select().from(permissionSets)).toHaveLength(0);
   });

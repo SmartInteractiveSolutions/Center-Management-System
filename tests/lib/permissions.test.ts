@@ -8,7 +8,6 @@ import {
   canAny,
   canEditPermissionSet,
   canManagePermissionSets,
-  grantableBy,
   grantsWithin,
   normalizeGrants,
   requirePermission,
@@ -240,27 +239,5 @@ describe("canEditPermissionSet", () => {
     }
     expect(canEditPermissionSet({ role: "staff", centerId: "miami" }, { centerId: "miami" })).toBe(false);
     expect(canEditPermissionSet({ role: "manager", centerId: null }, { centerId: null })).toBe(false);
-  });
-});
-
-describe("grantableBy", () => {
-  it("limits staff with staff.add or staff.edit to what they hold", () => {
-    for (const k of ["staff.add", "staff.edit"] as const) {
-      const s = holder("staff", ["staff.view", k, "attendance.add"]);
-      expect(grantableBy(s, ["attendance.add", "financialReports.view"])).toEqual(["attendance.add"]);
-    }
-  });
-  it("returns [] for staff with neither", () => {
-    expect(grantableBy(holder("staff", ["staff.view", "attendance.add"]), ["attendance.add"])).toEqual([]);
-  });
-  it("returns everything for developer, owner and manager", () => {
-    const req: Permission[] = ["financialReports.view", "activityLog.view"];
-    expect(grantableBy(holder("developer"), req)).toEqual(req);
-    expect(grantableBy(holder("owner"), req)).toEqual(req);
-    expect(grantableBy(holder("manager"), req)).toEqual(req);
-  });
-  it("returns [] for student and parent", () => {
-    expect(grantableBy(holder("student"), ["activityLog.view"])).toEqual([]);
-    expect(grantableBy(holder("parent"), ["activityLog.view"])).toEqual([]);
   });
 });

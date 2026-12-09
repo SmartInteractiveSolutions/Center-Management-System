@@ -34,10 +34,13 @@ export type ActivityAction =
   | "group.pause.delete"
   | "account.create"
   | "account.update"
-  | "account.permissions"
+  | "account.permission_set"
   | "account.password_reset"
   | "account.activate"
-  | "account.deactivate";
+  | "account.deactivate"
+  | "permission_set.create"
+  | "permission_set.update"
+  | "permission_set.delete";
 
 export type ActivityEntry = {
   actor: Actor | null;

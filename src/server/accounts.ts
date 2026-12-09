@@ -1,6 +1,6 @@
 import { and, asc, eq, ilike, inArray, isNull, or, type SQL } from "drizzle-orm";
 import { z } from "zod";
-import { centers, user, userPermissions } from "@/db/schema";
+import { centers, permissionSets, user } from "@/db/schema";
 import type { Db } from "@/db/types";
 import {
   canManage,
@@ -10,19 +10,14 @@ import {
 } from "@/lib/accounts";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { normalizeEgyptianMobile } from "@/lib/phone";
-import {
-  PERMISSIONS,
-  grantableBy,
-  isPermission,
-  requirePermission,
-  type Permission,
-} from "@/lib/permissions";
+import { PERMISSIONS, requirePermission, staffGrants, type Permission } from "@/lib/permissions";
 import { ROLES, isValidUsername, normalizeUsername, type Role } from "@/lib/roles";
 import { recordActivity } from "./activity";
 import type { Actor } from "./actor";
 import type { Auth } from "./auth-config";
 import { createAuthUser } from "./auth-users";
 import { translateDbError } from "./db-errors";
+import { lockGivableSet } from "./permission-sets";
 import { centerFilter, requireWriteCenter, type CenterScope } from "./scope";
 import { parseInput } from "./validate";
 
@@ -45,8 +40,11 @@ export type AccountRow = {
   phone: string | null;
   active: boolean;
   manageable: boolean;
+  /** The staff account's set; null for every other role and for staff without one. */
+  permissionSet: { id: string; name: string; nameEn: string | null } | null;
 };
 
+/** `permissions`: the set's effective cells (`staffGrants`), in `PERMISSIONS` order. */
 export type AccountDetail = AccountRow & { permissions: Permission[] };
 
 export type AccountFilter = {
@@ -86,10 +84,6 @@ const password = z
   .min(8, "passwordLength")
   .max(128, "passwordLength");
 
-const permissionList = z
-  .array(z.enum(PERMISSIONS, "invalid"), "invalid")
-  .transform((list) => [...new Set(list)]);
-
 const roleField = z.enum(LISTED_ROLES, "invalid");
 
 const createSchema = z.object({
@@ -98,7 +92,8 @@ const createSchema = z.object({
   password,
   role: roleField,
   phone,
-  permissions: permissionList.default([]),
+  // Checked by `lockGivableSet`, which owns the notInBranch / cannotGrant codes.
+  permissionSetId: z.unknown().optional(),
 });
 
 const updateSchema = z.object({
@@ -120,25 +115,12 @@ function scopeCondition(scope: CenterScope): SQL {
   return scope.kind === "all" ? (or(isNull(user.centerId), inScope) as SQL) : inScope;
 }
 
-async function permissionsOf(
-  db: Db,
-  rows: { id: string; role: string }[],
-): Promise<Map<string, Permission[]>> {
-  const staffIds = rows.filter((r) => r.role === "staff").map((r) => r.id);
-  const map = new Map<string, Permission[]>();
-  if (staffIds.length === 0) return map;
-  const granted = await db
-    .select({ userId: userPermissions.userId, permission: userPermissions.permission })
-    .from(userPermissions)
-    .where(inArray(userPermissions.userId, staffIds));
-  for (const g of granted) {
-    if (!isPermission(g.permission)) continue;
-    const list = map.get(g.userId) ?? [];
-    list.push(g.permission);
-    map.set(g.userId, list);
-  }
-  return map;
+/** A missing set id: absent, null or an empty form value. */
+function isAbsent(value: unknown): boolean {
+  return value === undefined || value === null || value === "";
 }
+
+const setRequired = () => new ValidationError("required", { permissionSetId: { code: "required" } });
 
 type UserRow = {
   id: string;
@@ -150,6 +132,11 @@ type UserRow = {
   centerNameEn: string | null;
   phone: string | null;
   banned: boolean | null;
+  setId: string | null;
+  setName: string | null;
+  setNameEn: string | null;
+  setCenterId: string | null;
+  setPermissions: string[] | null;
 };
 
 const ROW_COLUMNS = {
@@ -162,16 +149,33 @@ const ROW_COLUMNS = {
   centerNameEn: centers.nameEn,
   phone: user.phone,
   banned: user.banned,
+  setId: permissionSets.id,
+  setName: permissionSets.name,
+  setNameEn: permissionSets.nameEn,
+  setCenterId: permissionSets.centerId,
+  setPermissions: permissionSets.permissions,
 } as const;
 
-function toTarget(row: UserRow, perms: Permission[] | undefined): AccountTarget | null {
+/** The stored account with its **current** set's cells (§12.6); only staff hold any. */
+function toTarget(row: UserRow): AccountTarget | null {
   if (!isRole(row.role)) return null;
+  const set =
+    row.setId === null ? null : { centerId: row.setCenterId, permissions: row.setPermissions ?? [] };
   return {
     id: row.id,
     role: row.role,
     centerId: row.centerId,
-    permissions: new Set(perms ?? []),
+    permissions: row.role === "staff" ? staffGrants(row.centerId, set) : new Set(),
   };
+}
+
+/** The user rows with their branch and their set, both left-joined. */
+function selectRows(db: Db) {
+  return db
+    .select(ROW_COLUMNS)
+    .from(user)
+    .leftJoin(centers, eq(user.centerId, centers.id))
+    .leftJoin(permissionSets, eq(user.permissionSetId, permissionSets.id));
 }
 
 function toRow(actor: Actor, row: UserRow, target: AccountTarget): AccountRow {
@@ -186,6 +190,10 @@ function toRow(actor: Actor, row: UserRow, target: AccountTarget): AccountRow {
     phone: row.phone,
     active: !row.banned,
     manageable: canManage(actor, target),
+    permissionSet:
+      row.setId === null || row.setName === null
+        ? null
+        : { id: row.setId, name: row.setName, nameEn: row.setNameEn },
   };
 }
 
@@ -214,16 +222,12 @@ export async function listAccounts(
     const pattern = `%${escapeLike(q)}%`;
     conditions.push(or(ilike(user.name, pattern), ilike(user.username, pattern)) as SQL);
   }
-  const rows = await db
-    .select(ROW_COLUMNS)
-    .from(user)
-    .leftJoin(centers, eq(user.centerId, centers.id))
+  const rows = await selectRows(db)
     .where(and(...conditions))
     .orderBy(asc(user.name), asc(user.username));
-  const perms = await permissionsOf(db, rows);
   const out: AccountRow[] = [];
   for (const row of rows) {
-    const target = toTarget(row, perms.get(row.id));
+    const target = toTarget(row);
     if (!target || !canSeeAccount(actor, target)) continue;
     out.push(toRow(actor, row, target));
   }
@@ -242,10 +246,7 @@ async function loadVisible(
   id: unknown,
 ): Promise<{ row: UserRow; target: AccountTarget; permissions: Permission[] }> {
   if (typeof id !== "string" || id.length === 0 || id.length > 128) throw new NotFoundError();
-  const [row] = await db
-    .select(ROW_COLUMNS)
-    .from(user)
-    .leftJoin(centers, eq(user.centerId, centers.id))
+  const [row] = await selectRows(db)
     .where(
       and(
         eq(user.id, id),
@@ -255,10 +256,9 @@ async function loadVisible(
     )
     .limit(1);
   if (!row) throw new NotFoundError();
-  const perms = (await permissionsOf(db, [row])).get(row.id) ?? [];
-  const target = toTarget(row, perms);
+  const target = toTarget(row);
   if (!target || !canSeeAccount(actor, target)) throw new NotFoundError();
-  return { row, target, permissions: perms };
+  return { row, target, permissions: PERMISSIONS.filter((p) => target.permissions.has(p)) };
 }
 
 /** Visible and manageable by the actor, judged on the stored account, never on input. */
@@ -309,12 +309,17 @@ export async function createAccount(
 
   const centerId = data.role === "owner" ? null : requireWriteCenter(scope);
 
-  if (data.role !== "staff" && data.permissions.length > 0) {
-    throw new ValidationError("permissionsStaffOnly");
+  // R11: a staff account gets its set at creation; no other role ever holds one.
+  const setId = data.permissionSetId;
+  if (data.role !== "staff") {
+    if (!isAbsent(setId)) throw new ValidationError("permissionsStaffOnly");
+  } else if (isAbsent(setId)) {
+    throw setRequired();
   }
-  const permissions: Permission[] = data.permissions;
-  if (grantableBy(actor, permissions).length !== permissions.length) {
-    throw new ForbiddenError("cannotGrant");
+  const setCenterId = data.role === "staff" ? centerId : null;
+  if (setCenterId !== null) {
+    // Refused before any user row exists; re-locked below when the link is written.
+    await db.transaction((tx) => lockGivableSet(tx, actor, setCenterId, setId));
   }
 
   const [taken] = await db
@@ -339,24 +344,24 @@ export async function createAccount(
   }
 
   try {
-    if (permissions.length > 0) {
-      await db
-        .insert(userPermissions)
-        .values(permissions.map((permission) => ({ userId: id, permission })));
-    }
+    await db.transaction(async (tx) => {
+      if (setCenterId !== null) {
+        const set = await lockGivableSet(tx, actor, setCenterId, setId);
+        await tx.update(user).set({ permissionSetId: set.id }).where(eq(user.id, id));
+      }
+      await recordActivity(tx, {
+        actor,
+        centerId,
+        action: "account.create",
+        entity: "account",
+        entityId: id,
+        details: { role: data.role, username: data.username },
+      });
+    });
   } catch (err) {
     await db.delete(user).where(eq(user.id, id));
     throw err;
   }
-
-  await recordActivity(db, {
-    actor,
-    centerId,
-    action: "account.create",
-    entity: "account",
-    entityId: id,
-    details: { role: data.role, username: data.username },
-  });
   return { id };
 }
 
@@ -388,11 +393,10 @@ export async function updateAccount(
         name: data.name,
         ...(data.phone !== undefined ? { phone: data.phone } : {}),
         ...(newRole ? { role: newRole } : {}),
+        // A manager never holds a set (DB CHECK); manager -> staff starts with none (R11).
+        ...(newRole === "manager" ? { permissionSetId: null } : {}),
       })
       .where(eq(user.id, target.id));
-    if (newRole === "manager") {
-      await tx.delete(userPermissions).where(eq(userPermissions.userId, target.id));
-    }
     await recordActivity(tx, {
       actor,
       centerId: target.centerId,
@@ -404,34 +408,42 @@ export async function updateAccount(
   });
 }
 
-export async function setAccountPermissions(
+/**
+ * Gives a staff account another set (R11: changed, never cleared). Needs `staff.edit` and
+ * `canManage` on the stored account, judged on its current set's cells (§12.6); the new set
+ * must be valid for the account's branch and givable by the actor.
+ */
+export async function setAccountPermissionSet(
   db: Db,
   actor: Actor,
   scope: CenterScope,
   id: string,
-  perms: unknown,
+  setId: unknown,
 ): Promise<void> {
-  const { target, row, permissions: existing } = await loadManageable(db, actor, scope, id);
-  if (target.role !== "staff") throw new ValidationError("permissionsStaffOnly");
-  const next = parseInput(z.object({ perms: permissionList }), { perms }).perms;
-
-  const added = next.filter((p) => !existing.includes(p));
-  if (grantableBy(actor, added).length !== added.length) throw new ForbiddenError("cannotGrant");
+  const { target, row } = await loadManageable(db, actor, scope, id);
+  if (target.role !== "staff" || target.centerId === null) {
+    throw new ValidationError("permissionsStaffOnly");
+  }
+  if (isAbsent(setId)) throw setRequired();
+  const centerId = target.centerId;
 
   await db.transaction(async (tx) => {
-    await tx.delete(userPermissions).where(eq(userPermissions.userId, target.id));
-    if (next.length > 0) {
-      await tx
-        .insert(userPermissions)
-        .values(next.map((permission) => ({ userId: target.id, permission })));
-    }
+    // `canManage` judged the set the account held when loaded; refuse if it changed since.
+    const [locked] = await tx
+      .select({ role: user.role, setId: user.permissionSetId })
+      .from(user)
+      .where(eq(user.id, target.id))
+      .for("update");
+    if (!locked || locked.role !== "staff" || locked.setId !== row.setId) throw new ForbiddenError();
+    const set = await lockGivableSet(tx, actor, centerId, setId);
+    await tx.update(user).set({ permissionSetId: set.id }).where(eq(user.id, target.id));
     await recordActivity(tx, {
       actor,
-      centerId: target.centerId,
-      action: "account.permissions",
+      centerId,
+      action: "account.permission_set",
       entity: "account",
       entityId: target.id,
-      details: { username: row.username, count: next.length },
+      details: { username: row.username, set: set.name },
     });
   });
 }

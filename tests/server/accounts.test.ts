@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
-import { activityLog, session, user, userPermissions } from "@/db/schema";
+import { activityLog, session, user } from "@/db/schema";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import type { Actor } from "@/server/actor";
 import { loadActor } from "@/server/actor";
@@ -10,10 +10,10 @@ import {
   listAccounts,
   resetAccountPassword,
   setAccountActive,
-  setAccountPermissions,
+  setAccountPermissionSet,
   updateAccount,
 } from "@/server/accounts";
-import { createFixture, makeActor, type Fixture } from "../helpers/fixtures";
+import { createFixture, makeActor, makePermissionSet, type Fixture } from "../helpers/fixtures";
 import { testScope } from "../helpers/scope";
 
 let fx: Fixture;
@@ -23,6 +23,29 @@ let miamiStaff: Actor;
 let seoufStaff: Actor;
 let staffManager: Actor;
 let heavyStaff: Actor;
+let roomsStaff: Actor;
+let viewerStaff: Actor;
+/** Miami {attendance.add}: within staffManager's cells. */
+let attendanceSet: string;
+/** Miami {payments.add}: beyond staffManager's cells. */
+let paymentsSet: string;
+/** Seouf {attendance.add}. */
+let seoufSet: string;
+
+/** The error's code, or `<code>:<field code>` when it names a field `permissionSetId`. */
+async function setCodeOf(p: Promise<unknown>): Promise<string> {
+  try {
+    await p;
+  } catch (e) {
+    if (e instanceof ValidationError && e.fieldErrors?.permissionSetId) {
+      return `${e.payload.code}:${e.fieldErrors.permissionSetId.code}`;
+    }
+    if (e instanceof ForbiddenError || e instanceof ValidationError) return e.payload.code;
+    if (e instanceof NotFoundError) return "notFound";
+    throw e;
+  }
+  return "ok";
+}
 
 async function codeOf(p: Promise<unknown>): Promise<string> {
   try {
@@ -65,14 +88,31 @@ beforeAll(async () => {
     username: "staff.heavy",
     permissions: ["payments.add"],
   });
-  // Until Task 4, accounts.ts still reads a target's ticks from user_permissions, while
-  // makeActor now grants through a permission set: mirror the targets' grants there.
-  for (const a of [miamiStaff, staffManager, heavyStaff]) {
-    await fx.db
-      .insert(userPermissions)
-      .values([...a.permissions].map((permission) => ({ userId: a.userId, permission })));
-  }
+  roomsStaff = await makeActor(fx, {
+    role: "staff",
+    center: "miami",
+    username: "staff.rooms",
+    permissions: ["rooms.view", "rooms.delete"],
+  });
+  viewerStaff = await makeActor(fx, {
+    role: "staff",
+    center: "miami",
+    username: "staff.viewer",
+    permissions: ["staff.view"],
+  });
+  attendanceSet = await makePermissionSet(fx, {
+    center: "miami",
+    name: "attendance",
+    permissions: ["attendance.add"],
+  });
+  paymentsSet = await makePermissionSet(fx, { center: "miami", name: "payments", permissions: ["payments.add"] });
+  seoufSet = await makePermissionSet(fx, { center: "seouf", name: "seouf", permissions: ["attendance.add"] });
 });
+
+async function userRow(id: string) {
+  const [row] = await fx.db.select().from(user).where(eq(user.id, id));
+  return row;
+}
 
 describe("owner creation", () => {
   it("developer creates the owner in all scope; a second owner is refused", async () => {
@@ -152,11 +192,34 @@ describe("visibility", () => {
     expect(inactive).toEqual([]);
   });
 
-  it("getAccount returns the permissions", async () => {
+  it("getAccount returns the set and its cells", async () => {
     const miami = await testScope(fx, fx.miamiId);
     const a = await getAccount(fx.db, miamiManager, miami, miamiStaff.userId);
     expect(a.permissions).toEqual(["attendance.add"]);
+    expect(a.permissionSet).toMatchObject({ name: "set-staff.miami", nameEn: null });
     expect(a.manageable).toBe(true);
+  });
+
+  it("listAccounts rows carry the set's name; non-staff rows have none", async () => {
+    const miami = await testScope(fx, fx.miamiId);
+    const rows = await listAccounts(fx.db, miamiManager, miami, {});
+    expect(rows.find((r) => r.id === staffManager.userId)!.permissionSet?.name).toBe("set-staff.admin");
+    expect(rows.find((r) => r.id === miamiManager.userId)!.permissionSet).toBeNull();
+  });
+
+  it("staff with only staff.view can list and open, but not change", async () => {
+    const miami = await testScope(fx, fx.miamiId);
+    const rows = await listAccounts(fx.db, viewerStaff, miami, {});
+    expect(rows.some((r) => r.id === miamiStaff.userId)).toBe(true);
+    const a = await getAccount(fx.db, viewerStaff, miami, miamiStaff.userId);
+    expect(a.permissionSet?.name).toBe("set-staff.miami");
+    expect(a.manageable).toBe(false);
+    await expect(
+      updateAccount(fx.db, viewerStaff, miami, miamiStaff.userId, { name: "x" }),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(
+      setAccountPermissionSet(fx.db, viewerStaff, miami, miamiStaff.userId, attendanceSet),
+    ).rejects.toBeInstanceOf(ForbiddenError);
   });
 
   it("staff without staff.view can't list", async () => {
@@ -168,16 +231,16 @@ describe("visibility", () => {
 });
 
 describe("privilege escalation", () => {
-  it("staff with staff.add cannot grant a permission they lack", async () => {
+  it("staff with staff.add cannot give a set granting more than they hold", async () => {
     const miami = await testScope(fx, fx.miamiId);
     expect(
-      await codeOf(
+      await setCodeOf(
         createAccount(fx.db, fx.auth, staffManager, miami, {
           name: "n",
           username: "esc.one",
           password: "password-1",
           role: "staff",
-          permissions: ["payments.add"],
+          permissionSetId: paymentsSet,
         }),
       ),
     ).toBe("cannotGrant");
@@ -185,17 +248,36 @@ describe("privilege escalation", () => {
     expect(none).toBeUndefined();
   });
 
-  it("staff with staff.add can grant a permission they hold", async () => {
+  it("staff with staff.add can give a set within what they hold", async () => {
     const miami = await testScope(fx, fx.miamiId);
     const { id } = await createAccount(fx.db, fx.auth, staffManager, miami, {
       name: "n",
       username: "esc.two",
       password: "password-1",
       role: "staff",
-      permissions: ["attendance.add"],
+      permissionSetId: attendanceSet,
     });
-    const perms = await fx.db.select().from(userPermissions).where(eq(userPermissions.userId, id));
-    expect(perms.map((p) => p.permission)).toEqual(["attendance.add"]);
+    expect((await userRow(id)).permissionSetId).toBe(attendanceSet);
+    const a = await getAccount(fx.db, miamiManager, miami, id);
+    expect(a.permissionSet?.name).toBe("attendance");
+    expect(a.permissions).toEqual(["attendance.add"]);
+  });
+
+  it("a set of another branch is notInBranch, and no user is created", async () => {
+    const miami = await testScope(fx, fx.miamiId);
+    expect(
+      await setCodeOf(
+        createAccount(fx.db, fx.auth, miamiManager, miami, {
+          name: "n",
+          username: "esc.seouf",
+          password: "password-1",
+          role: "staff",
+          permissionSetId: seoufSet,
+        }),
+      ),
+    ).toBe("notInBranch:notInBranch");
+    const [none] = await fx.db.select().from(user).where(eq(user.username, "esc.seouf"));
+    expect(none).toBeUndefined();
   });
 
   it("cannot create a manager", async () => {
@@ -223,19 +305,29 @@ describe("privilege escalation", () => {
     ).rejects.toBeInstanceOf(ForbiddenError);
   });
 
-  it("cannot raise permissions on staff beyond their own", async () => {
+  it("cannot give a colleague a set beyond their own", async () => {
     const miami = await testScope(fx, fx.miamiId);
     expect(
-      await codeOf(
-        setAccountPermissions(fx.db, staffManager, miami, miamiStaff.userId, [
-          "attendance.add",
-          "payments.delete",
-        ]),
-      ),
+      await setCodeOf(setAccountPermissionSet(fx.db, staffManager, miami, miamiStaff.userId, paymentsSet)),
     ).toBe("cannotGrant");
     expect(
-      await codeOf(setAccountPermissions(fx.db, staffManager, miami, heavyStaff.userId, [])),
+      await setCodeOf(setAccountPermissionSet(fx.db, staffManager, miami, miamiStaff.userId, seoufSet)),
+    ).toBe("notInBranch:notInBranch");
+    expect(await setCodeOf(setAccountPermissionSet(fx.db, staffManager, miami, miamiStaff.userId, null))).toBe(
+      "required:required",
+    );
+    expect((await userRow(miamiStaff.userId)).permissionSetId).not.toBe(paymentsSet);
+  });
+
+  it("cannot reassign a colleague whose current set holds more, even to a smaller set", async () => {
+    const miami = await testScope(fx, fx.miamiId);
+    expect(
+      await setCodeOf(setAccountPermissionSet(fx.db, staffManager, miami, roomsStaff.userId, attendanceSet)),
     ).toBe("forbidden");
+    expect(
+      await setCodeOf(setAccountPermissionSet(fx.db, staffManager, miami, heavyStaff.userId, attendanceSet)),
+    ).toBe("forbidden");
+    expect((await userRow(roomsStaff.userId)).permissionSetId).not.toBe(attendanceSet);
   });
 
   it("cannot change a manager, deactivate a manager or edit themselves", async () => {
@@ -271,20 +363,26 @@ describe("privilege escalation", () => {
 });
 
 describe("validation", () => {
-  it("unknown permission is a ValidationError", async () => {
+  it("staff need a set", async () => {
     const miami = await testScope(fx, fx.miamiId);
-    await expect(
-      createAccount(fx.db, fx.auth, miamiManager, miami, {
-        name: "n",
-        username: "val.one",
-        password: "password-1",
-        role: "staff",
-        permissions: ["foo.bar"],
-      }),
-    ).rejects.toBeInstanceOf(ValidationError);
+    for (const permissionSetId of [undefined, null, ""]) {
+      expect(
+        await setCodeOf(
+          createAccount(fx.db, fx.auth, miamiManager, miami, {
+            name: "n",
+            username: "val.one",
+            password: "password-1",
+            role: "staff",
+            permissionSetId,
+          }),
+        ),
+      ).toBe("required:required");
+    }
+    const [none] = await fx.db.select().from(user).where(eq(user.username, "val.one"));
+    expect(none).toBeUndefined();
   });
 
-  it("permissions on a non-staff role", async () => {
+  it("a set on a non-staff role", async () => {
     const miami = await testScope(fx, fx.miamiId);
     expect(
       await codeOf(
@@ -293,7 +391,7 @@ describe("validation", () => {
           username: "val.two",
           password: "password-1",
           role: "manager",
-          permissions: ["attendance.add"],
+          permissionSetId: attendanceSet,
         }),
       ),
     ).toBe("permissionsStaffOnly");
@@ -307,6 +405,7 @@ describe("validation", () => {
         username: "val.three",
         password: "short",
         role: "staff",
+        permissionSetId: attendanceSet,
       }),
     ).rejects.toMatchObject({ fieldErrors: { password: { code: "passwordLength" } } });
     await expect(
@@ -315,6 +414,7 @@ describe("validation", () => {
         username: "no spaces!",
         password: "password-1",
         role: "staff",
+        permissionSetId: attendanceSet,
       }),
     ).rejects.toMatchObject({ fieldErrors: { username: { code: "usernameFormat" } } });
   });
@@ -328,6 +428,7 @@ describe("validation", () => {
           username: "val.four",
           password: "password-1",
           role: "staff",
+        permissionSetId: attendanceSet,
         }),
       ),
     ).toBe("chooseBranch");
@@ -340,6 +441,7 @@ describe("validation", () => {
       username: " New.User ",
       password: "password-1",
       role: "staff",
+        permissionSetId: attendanceSet,
       phone: "٠١٠١٢٣٤٥٦٧٨",
     });
     const [row] = await fx.db.select().from(user).where(eq(user.id, id));
@@ -352,6 +454,7 @@ describe("validation", () => {
           username: "NEW.user",
           password: "password-1",
           role: "staff",
+        permissionSetId: attendanceSet,
         }),
       ),
     ).toBe("usernameTaken");
@@ -374,6 +477,7 @@ describe("password reset", () => {
       username: "reset.me",
       password: "old-password-1",
       role: "staff",
+      permissionSetId: attendanceSet,
     });
     await signIn("reset.me", "old-password-1");
     expect(await sessionCount(id)).toBe(1);
@@ -469,29 +573,28 @@ describe("activate and deactivate", () => {
   });
 });
 
-describe("updates and permissions", () => {
-  it("staff to manager clears permissions; manager to staff starts with none", async () => {
+describe("updates and permission sets", () => {
+  it("staff to manager drops the set; manager to staff starts with none", async () => {
     const miami = await testScope(fx, fx.miamiId);
     const { id } = await createAccount(fx.db, fx.auth, owner, miami, {
       name: "Promote",
       username: "promote.me",
       password: "password-1",
       role: "staff",
-      permissions: ["attendance.add", "groups.view"],
+      permissionSetId: attendanceSet,
     });
+    expect((await userRow(id)).permissionSetId).toBe(attendanceSet);
     await updateAccount(fx.db, owner, miami, id, { name: "Promoted", role: "manager" });
-    const perms = await fx.db.select().from(userPermissions).where(eq(userPermissions.userId, id));
-    expect(perms).toHaveLength(0);
-    const [row] = await fx.db.select().from(user).where(eq(user.id, id));
+    const row = await userRow(id);
     expect(row.role).toBe("manager");
     expect(row.name).toBe("Promoted");
+    expect(row.permissionSetId).toBeNull();
 
     await updateAccount(fx.db, owner, miami, id, { name: "Promoted", role: "staff" });
-    const [demoted] = await fx.db.select().from(user).where(eq(user.id, id));
-    expect(demoted.role).toBe("staff");
-    expect(
-      await fx.db.select().from(userPermissions).where(eq(userPermissions.userId, id)),
-    ).toHaveLength(0);
+    expect((await userRow(id)).role).toBe("staff");
+    const a = await getAccount(fx.db, owner, miami, id);
+    expect(a.permissionSet).toBeNull();
+    expect(a.permissions).toEqual([]);
   });
 
   it("only manager and staff change role", async () => {
@@ -513,19 +616,35 @@ describe("updates and permissions", () => {
     expect(row.role).toBe("staff");
   });
 
-  it("setAccountPermissions replaces the set; only staff", async () => {
+  it("a manager reassigns a set the staff giver couldn't, and it's logged", async () => {
     const miami = await testScope(fx, fx.miamiId);
-    await setAccountPermissions(fx.db, miamiManager, miami, miamiStaff.userId, [
-      "groups.view",
-      "students.view",
-    ]);
-    const a = await getAccount(fx.db, miamiManager, miami, miamiStaff.userId);
-    expect([...a.permissions].sort()).toEqual(["groups.view", "students.view"]);
+    await setAccountPermissionSet(fx.db, miamiManager, miami, roomsStaff.userId, attendanceSet);
+    expect((await userRow(roomsStaff.userId)).permissionSetId).toBe(attendanceSet);
+    const a = await getAccount(fx.db, miamiManager, miami, roomsStaff.userId);
+    expect(a.permissionSet?.name).toBe("attendance");
+    expect(a.permissions).toEqual(["attendance.add"]);
+    const logs = await fx.db
+      .select()
+      .from(activityLog)
+      .where(eq(activityLog.action, "account.permission_set"));
+    const log = logs.find((l) => l.entityId === roomsStaff.userId)!;
+    expect(log.details).toEqual({ username: "staff.rooms", set: "attendance" });
+    expect(log.centerId).toBe(fx.miamiId);
+  });
+
+  it("a staff giver reassigns a colleague within their own cells", async () => {
+    const miami = await testScope(fx, fx.miamiId);
+    await setAccountPermissionSet(fx.db, staffManager, miami, miamiStaff.userId, attendanceSet);
+    expect((await userRow(miamiStaff.userId)).permissionSetId).toBe(attendanceSet);
+  });
+
+  it("only staff hold a set; an unknown id is notInBranch", async () => {
+    const miami = await testScope(fx, fx.miamiId);
     expect(
-      await codeOf(setAccountPermissions(fx.db, owner, miami, miamiManager.userId, ["groups.view"])),
+      await codeOf(setAccountPermissionSet(fx.db, owner, miami, miamiManager.userId, attendanceSet)),
     ).toBe("permissionsStaffOnly");
-    await expect(
-      setAccountPermissions(fx.db, miamiManager, miami, miamiStaff.userId, ["nope"]),
-    ).rejects.toBeInstanceOf(ValidationError);
+    expect(
+      await setCodeOf(setAccountPermissionSet(fx.db, miamiManager, miami, miamiStaff.userId, "nope")),
+    ).toBe("notInBranch:notInBranch");
   });
 });

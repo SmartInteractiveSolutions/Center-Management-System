@@ -7,7 +7,10 @@ import { migrationsFolder } from "../helpers/test-db";
 
 type SetRow = { id: string; center_id: string | null; name: string; permissions: string[] };
 
-/** Migration 0006: today's per-user ticks become one set per staff member (spec §8, R8). */
+/**
+ * Migration 0006: today's per-user ticks become one set per staff member (spec §8, R8).
+ * The run goes on through 0007, which drops `user_permissions`.
+ */
 describe("migration 0006 permission_sets data move", () => {
   let client: PGlite;
   let miami: string;
@@ -128,11 +131,11 @@ describe("migration 0006 permission_sets data move", () => {
     expect((await userSet("newfmt"))!.permissions).toEqual(["rooms.delete", "rooms.view"]);
   });
 
-  it("drops its temp tables and leaves user_permissions in place", async () => {
+  it("drops its temp tables, and 0007 drops user_permissions", async () => {
     const { rows } = await client.query<{ t: string | null; m: string | null; up: string | null }>(
       `select to_regclass('_perm_map')::text as t, to_regclass('_moved')::text as m,
               to_regclass('public.user_permissions')::text as up`,
     );
-    expect(rows[0]).toEqual({ t: null, m: null, up: "user_permissions" });
+    expect(rows[0]).toEqual({ t: null, m: null, up: null });
   });
 });

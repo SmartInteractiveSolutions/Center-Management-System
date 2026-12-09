@@ -6,40 +6,36 @@ import { createAccountAction } from "@/app/[lang]/(admin)/admin/staff/actions";
 import { FormField, selectClass } from "@/components/forms/FormField";
 import { SubmitButton } from "@/components/forms/SubmitButton";
 import { useResultToast } from "@/components/forms/useResultToast";
-import { PermissionsChecklist } from "@/components/staff/PermissionsChecklist";
+import { PermissionSetSelect, type SetOption } from "@/components/staff/PermissionSetSelect";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { localizePath } from "@/i18n/config";
 import { useI18n } from "@/i18n/I18nProvider";
 import type { ActionResult } from "@/lib/action-result";
-import type { Permission } from "@/lib/permissions";
 import type { Role } from "@/lib/roles";
 
 /**
- * Creates an account. Success redirects on the server to the new account's page. The
- * password input is uncontrolled and never leaves the form except in the submission.
+ * Creates an account. Interim until Task 7: success stays on this page and shows the toast.
+ * The password input is uncontrolled and never leaves the form except in the submission.
  */
-export function AccountForm({
-  roles,
-  grantable,
-  permissionLabels,
-}: {
-  roles: Role[];
-  grantable: Permission[];
-  permissionLabels: Record<Permission, string>;
-}) {
+export function AccountForm({ roles, sets }: { roles: Role[]; sets: SetOption[] }) {
   const { t, locale } = useI18n();
   const s = t.staff;
   const uid = useId();
   const [state, formAction] = useActionState<ActionResult<unknown> | null, FormData>(
-    createAccountAction.bind(null, locale),
+    createAccountAction,
     null,
   );
   useResultToast(state);
 
   // Controlled, so a failed save keeps what was typed (the password is the exception).
-  const [values, setValues] = useState({ name: "", username: "", phone: "", role: roles[0] ?? "" });
-  const [perms, setPerms] = useState<Permission[]>([]);
+  const [values, setValues] = useState({
+    name: "",
+    username: "",
+    phone: "",
+    role: roles[0] ?? "",
+    permissionSetId: sets[0]?.id ?? "",
+  });
   const set = (k: keyof typeof values) => (v: string) => setValues((p) => ({ ...p, [k]: v }));
 
   return (
@@ -132,14 +128,16 @@ export function AccountForm({
         </FormField>
       </div>
 
-      {values.role === "staff" && grantable.length > 0 && (
-        <PermissionsChecklist
-          options={grantable}
-          labels={permissionLabels}
-          value={perms}
-          onChange={setPerms}
-          result={state}
-        />
+      {values.role === "staff" && (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <PermissionSetSelect
+            id={`${uid}-set`}
+            sets={sets}
+            value={values.permissionSetId}
+            onChange={set("permissionSetId")}
+            result={state}
+          />
+        </div>
       )}
 
       <div className="flex flex-wrap justify-end gap-2">

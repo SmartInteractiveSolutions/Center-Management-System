@@ -138,12 +138,15 @@
       "passwordMismatch": "The passwords don't match.",
       "currentPasswordWrong": "Your current password is wrong.",
       "ownerExists": "There's already an owner.",
-      "permissionsStaffOnly": "Only staff accounts have permissions.",
-      "cannotGrant": "You can't grant permissions you don't have.",
+      "permissionsStaffOnly": "Only staff accounts get a permission set.",
+      "cannotGrant": "You can't give a permission set that allows more than you have.",
       "photoType": "Use a PNG, JPEG or WebP image.",
       "photoSize": "The image is larger than 2 MB.",
       "confirmName": "That doesn't match the branch's name.",
-      "undoExpired": "The undo window has ended."
+      "undoExpired": "The undo window has ended.",
+      "setNameTaken": "That name is already used.",
+      "setInUse": "{count} accounts use this permission set. Give them another one first.",
+      "setHeldElsewhere": "{count} accounts in other branches use this permission set."
     },
     "forms": {
       "saving": "Saving…",

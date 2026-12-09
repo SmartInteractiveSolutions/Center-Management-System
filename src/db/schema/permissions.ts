@@ -1,8 +1,6 @@
 import { sql } from "drizzle-orm";
-import { check, index, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { check, index, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { centers } from "./centers";
-// Only for `userPermissions`, which migration 0007 (Task 4) drops; the import goes with it.
-import { user } from "./auth";
 
 /**
  * A named set of access cells (spec §6, R1). `centerId` null means all branches;
@@ -37,15 +35,4 @@ export const permissionSets = pgTable(
     uniqueIndex("permission_sets_global_name_unique").on(t.name).where(sql`center_id IS NULL`),
     index("permission_sets_center_idx").on(t.centerId),
   ],
-);
-
-export const userPermissions = pgTable(
-  "user_permissions",
-  {
-    userId: text("user_id")
-      .notNull()
-      .references(() => user.id, { onDelete: "cascade" }),
-    permission: text("permission").notNull(),
-  },
-  (table) => [primaryKey({ columns: [table.userId, table.permission] })],
 );

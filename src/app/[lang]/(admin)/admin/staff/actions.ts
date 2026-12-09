@@ -1,15 +1,13 @@
 "use server";
 
-import { redirect } from "next/navigation";
 import { db } from "@/db/client";
 import type { ActionResult } from "@/lib/action-result";
-import { isLocale, localizePath } from "@/i18n/config";
 import { auth } from "@/server/auth";
 import {
   createAccount,
   resetAccountPassword,
   setAccountActive,
-  setAccountPermissions,
+  setAccountPermissionSet,
   updateAccount,
 } from "@/server/accounts";
 import { authorize, parseUserId, runAction } from "@/server/guard";
@@ -20,21 +18,12 @@ function text(form: FormData, name: string): string | undefined {
   return typeof v === "string" ? v : undefined;
 }
 
-function permissionValues(form: FormData): string[] {
-  return form.getAll("permissions").filter((v): v is string => typeof v === "string");
-}
-
-/**
- * `locale` is bound by the page and checked here; the new account's page opens only after
- * the save succeeded. Only the new id comes back, never the password.
- */
+/** Only the new id comes back, never the password. The caller decides what opens next. */
 export async function createAccountAction(
-  locale: string,
   _prev: ActionResult<unknown> | null,
   form: FormData,
 ): Promise<ActionResult<{ id: string }>> {
-  if (!isLocale(locale)) return { ok: false, error: { code: "unknown" } };
-  const result = await runAction(async () => {
+  return runAction(async () => {
     const { actor, scope } = await authorize("staff.add");
     return createAccount(db, auth, actor, scope, {
       name: text(form, "name"),
@@ -42,11 +31,9 @@ export async function createAccountAction(
       password: text(form, "password"),
       role: text(form, "role"),
       phone: text(form, "phone"),
-      permissions: permissionValues(form),
+      permissionSetId: text(form, "permissionSetId"),
     });
   });
-  if (result.ok) redirect(localizePath(locale, `/admin/staff/${result.data.id}`));
-  return result;
 }
 
 export async function updateAccountAction(
@@ -64,14 +51,14 @@ export async function updateAccountAction(
   });
 }
 
-export async function setAccountPermissionsAction(
+export async function setAccountPermissionSetAction(
   id: string,
   _prev: ActionResult<unknown> | null,
   form: FormData,
 ): Promise<ActionResult> {
   return runAction(async () => {
     const { actor, scope } = await authorize("staff.edit");
-    await setAccountPermissions(db, actor, scope, parseUserId(id), permissionValues(form));
+    await setAccountPermissionSet(db, actor, scope, parseUserId(id), text(form, "permissionSetId"));
   });
 }
 

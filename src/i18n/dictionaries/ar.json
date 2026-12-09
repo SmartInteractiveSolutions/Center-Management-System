@@ -138,12 +138,15 @@
       "passwordMismatch": "كلمتا المرور غير متطابقتين",
       "currentPasswordWrong": "كلمة المرور الحالية غير صحيحة",
       "ownerExists": "يوجد مالك بالفعل",
-      "permissionsStaffOnly": "الصلاحيات للموظفين فقط",
-      "cannotGrant": "لا يمكنك منح صلاحيات لا تملكها",
+      "permissionsStaffOnly": "الصلاحيات للموظفين بس.",
+      "cannotGrant": "مينفعش تدّي صلاحية فيها حاجات انت مش عندك.",
       "photoType": "الصورة لازم تكون PNG أو JPEG أو WebP",
       "photoSize": "حجم الصورة أكبر من 2 ميجابايت",
       "confirmName": "الاسم المكتوب لا يطابق اسم الفرع",
-      "undoExpired": "انتهت مهلة التراجع"
+      "undoExpired": "انتهت مهلة التراجع",
+      "setNameTaken": "الاسم ده مستخدم قبل كده.",
+      "setInUse": "فيه {count} حساب بيستخدموا الصلاحية دي. ادّيهم صلاحية تانية الأول.",
+      "setHeldElsewhere": "فيه {count} حساب في فروع تانية بيستخدموا الصلاحية دي."
     },
     "forms": {
       "saving": "جارٍ الحفظ…",
