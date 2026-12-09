@@ -112,7 +112,7 @@ async function Group({ params }: Pick<Props, "params">) {
         )}
       </section>
 
-      <PausesPanel groupId={group.id} pauses={group.pauses} canManage={canEdit} />
+      <PausesPanel groupId={group.id} pauses={group.pauses} canEdit={canEdit} />
 
       <p className="rounded-xl bg-muted p-4 text-sm text-muted-foreground">{s.soon}</p>
     </>

@@ -5,6 +5,7 @@ import { TeachersManager } from "@/components/teachers/TeachersManager";
 import { db } from "@/db/client";
 import { DEFAULT_LOCALE, isLocale } from "@/i18n/config";
 import { getDictionary } from "@/i18n/get-dictionary";
+import { areaRights } from "@/lib/permissions";
 import { guardPage } from "@/server/guard";
 import { listSubjects } from "@/server/setup/subjects";
 import { listTeachers } from "@/server/setup/teachers";
@@ -41,6 +42,7 @@ async function Teachers() {
       subjects={subjects.map((s) => ({ id: s.id, centerId: s.centerId, name: s.name, nameEn: s.nameEn }))}
       canAdd={guard.scope.kind === "one"}
       addCenterId={guard.scope.kind === "one" ? guard.scope.centerId : null}
+      rights={areaRights(guard.actor, "teachers")}
     />
   );
 }

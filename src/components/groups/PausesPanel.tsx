@@ -93,11 +93,11 @@ function AddPauseForm({ groupId }: { groupId: string }) {
 export function PausesPanel({
   groupId,
   pauses,
-  canManage,
+  canEdit,
 }: {
   groupId: string;
   pauses: PauseRow[];
-  canManage: boolean;
+  canEdit: boolean;
 }) {
   const { t, locale } = useI18n();
   const s = t.groups;
@@ -134,7 +134,7 @@ export function PausesPanel({
                   </p>
                 )}
               </div>
-              {canManage && (
+              {canEdit && (
                 <ConfirmDialog
                   title={s.pauseDeleteTitle}
                   body={
@@ -158,7 +158,7 @@ export function PausesPanel({
         </ul>
       )}
 
-      {canManage && <AddPauseForm groupId={groupId} />}
+      {canEdit && <AddPauseForm groupId={groupId} />}
     </section>
   );
 }

@@ -28,6 +28,7 @@ import { Label } from "@/components/ui/label";
 import { useI18n } from "@/i18n/I18nProvider";
 import { localName } from "@/i18n/local-name";
 import type { ActionResult } from "@/lib/action-result";
+import type { AreaRights } from "@/lib/permissions";
 import type { LevelRow } from "@/server/setup/levels";
 import type { SubjectRow } from "@/server/setup/subjects";
 
@@ -158,10 +159,12 @@ export function NamedItemsManager({
   kind,
   items,
   canAdd,
+  rights,
 }: {
   kind: Kind;
   items: Item[];
   canAdd: boolean;
+  rights: AreaRights;
 }) {
   const { t, locale } = useI18n();
   const s = t.settings;
@@ -184,14 +187,15 @@ export function NamedItemsManager({
         {copy.title}
       </h2>
 
-      {canAdd ? (
-        <div className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
-          <h3 className="mb-3 font-bold">{copy.addTitle}</h3>
-          <ItemForm key={addKey} kind={kind} item={null} onDone={resetAdd} inline />
-        </div>
-      ) : (
-        <p className="rounded-xl bg-muted p-4 text-sm text-muted-foreground">{s.chooseBranch}</p>
-      )}
+      {rights.add &&
+        (canAdd ? (
+          <div className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+            <h3 className="mb-3 font-bold">{copy.addTitle}</h3>
+            <ItemForm key={addKey} kind={kind} item={null} onDone={resetAdd} inline />
+          </div>
+        ) : (
+          <p className="rounded-xl bg-muted p-4 text-sm text-muted-foreground">{s.chooseBranch}</p>
+        ))}
 
       {items.length === 0 ? (
         <p className="text-sm text-muted-foreground">{copy.empty}</p>
@@ -217,14 +221,17 @@ export function NamedItemsManager({
                   )}
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    aria-label={`${s.edit}: ${label}`}
-                    onClick={() => setEditing(item)}
-                  >
-                    {s.edit}
-                  </Button>
+                  {rights.edit && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      aria-label={`${s.edit}: ${label}`}
+                      onClick={() => setEditing(item)}
+                    >
+                      {s.edit}
+                    </Button>
+                  )}
+                  {rights.delete && (
                   <ConfirmDialog
                     title={copy.deleteTitle}
                     body={
@@ -247,6 +254,7 @@ export function NamedItemsManager({
                       {s.delete}
                     </Button>
                   </ConfirmDialog>
+                  )}
                 </div>
               </li>
             );
@@ -254,7 +262,7 @@ export function NamedItemsManager({
         </ul>
       )}
 
-      <Dialog open={editing !== null} onOpenChange={(open) => !open && closeEdit()}>
+      <Dialog open={rights.edit && editing !== null} onOpenChange={(open) => !open && closeEdit()}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{copy.editTitle}</DialogTitle>

@@ -5,6 +5,7 @@ import { RoomsManager } from "@/components/rooms/RoomsManager";
 import { db } from "@/db/client";
 import { DEFAULT_LOCALE, isLocale } from "@/i18n/config";
 import { getDictionary } from "@/i18n/get-dictionary";
+import { areaRights } from "@/lib/permissions";
 import { guardPage } from "@/server/guard";
 import { listRooms } from "@/server/setup/rooms";
 
@@ -31,5 +32,5 @@ async function Rooms() {
   const guard = await guardPage("rooms.view");
   if (!guard) return <AdminNotFound />;
   const rooms = await listRooms(db, guard.actor, guard.scope);
-  return <RoomsManager rooms={rooms} canAdd={guard.scope.kind === "one"} />;
+  return <RoomsManager rooms={rooms} canAdd={guard.scope.kind === "one"} rights={areaRights(guard.actor, "rooms")} />;
 }

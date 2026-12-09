@@ -17,6 +17,7 @@ import {
 import { useI18n } from "@/i18n/I18nProvider";
 import { localName } from "@/i18n/local-name";
 import type { ActionResult } from "@/lib/action-result";
+import type { AreaRights } from "@/lib/permissions";
 import type { TeacherRow } from "@/server/setup/teachers";
 
 /** Up to two initials from the first letters of the first two words. */
@@ -58,11 +59,13 @@ export function TeachersManager({
   subjects,
   canAdd,
   addCenterId,
+  rights,
 }: {
   teachers: TeacherRow[];
   subjects: SubjectOption[];
   canAdd: boolean;
   addCenterId: string | null;
+  rights: AreaRights;
 }) {
   const { t, locale } = useI18n();
   const s = t.teachers;
@@ -86,10 +89,10 @@ export function TeachersManager({
         <h1 id="teachers-heading" className="text-2xl font-black">
           {s.title}
         </h1>
-        {canAdd && <Button onClick={() => setAdding(true)}>{s.add}</Button>}
+        {canAdd && rights.add && <Button onClick={() => setAdding(true)}>{s.add}</Button>}
       </div>
 
-      {!canAdd && <p className="rounded-xl bg-muted p-4 text-sm text-muted-foreground">{s.chooseBranch}</p>}
+      {!canAdd && rights.add && <p className="rounded-xl bg-muted p-4 text-sm text-muted-foreground">{s.chooseBranch}</p>}
 
       {teachers.length === 0 ? (
         <p className="text-sm text-muted-foreground">{s.empty}</p>
@@ -138,23 +141,28 @@ export function TeachersManager({
                 </div>
 
                 <div className="flex flex-wrap gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    aria-label={`${s.edit}: ${name}`}
-                    onClick={() => setEditing(teacher)}
-                  >
-                    {s.edit}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={pending}
-                    aria-label={`${teacher.active ? s.deactivate : s.activate}: ${name}`}
-                    onClick={() => toggleActive(teacher)}
-                  >
-                    {teacher.active ? s.deactivate : s.activate}
-                  </Button>
+                  {rights.edit && (
+                    <>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-label={`${s.edit}: ${name}`}
+                        onClick={() => setEditing(teacher)}
+                      >
+                        {s.edit}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={pending}
+                        aria-label={`${teacher.active ? s.deactivate : s.activate}: ${name}`}
+                        onClick={() => toggleActive(teacher)}
+                      >
+                        {teacher.active ? s.deactivate : s.activate}
+                      </Button>
+                    </>
+                  )}
+                  {rights.delete && (
                   <ConfirmDialog
                     title={s.deleteTitle}
                     body={
@@ -172,6 +180,7 @@ export function TeachersManager({
                       {s.delete}
                     </Button>
                   </ConfirmDialog>
+                  )}
                 </div>
               </li>
             );
@@ -179,7 +188,7 @@ export function TeachersManager({
         </ul>
       )}
 
-      <Dialog open={adding} onOpenChange={(open) => !open && closeAdd()}>
+      <Dialog open={rights.add && adding} onOpenChange={(open) => !open && closeAdd()}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{s.addTitle}</DialogTitle>
@@ -189,7 +198,7 @@ export function TeachersManager({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={editing !== null} onOpenChange={(open) => !open && closeEdit()}>
+      <Dialog open={rights.edit && editing !== null} onOpenChange={(open) => !open && closeEdit()}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{s.editTitle}</DialogTitle>

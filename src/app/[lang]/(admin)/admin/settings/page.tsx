@@ -6,6 +6,7 @@ import { db } from "@/db/client";
 import { currentLocale } from "@/i18n/current-locale";
 import { DEFAULT_LOCALE, isLocale } from "@/i18n/config";
 import { getDictionary } from "@/i18n/get-dictionary";
+import { areaRights } from "@/lib/permissions";
 import { guardPage } from "@/server/guard";
 import { listLevels } from "@/server/setup/levels";
 import { listSubjects } from "@/server/setup/subjects";
@@ -39,11 +40,12 @@ async function Settings() {
   ]);
   const dict = await getDictionary(await currentLocale());
   const canAdd = scope.kind === "one";
+  const rights = areaRights(actor, "levels");
   return (
     <>
       <h1 className="text-2xl font-black">{dict.client.settings.title}</h1>
-      <NamedItemsManager kind="levels" items={levels} canAdd={canAdd} />
-      <NamedItemsManager kind="subjects" items={subjects} canAdd={canAdd} />
+      <NamedItemsManager kind="levels" items={levels} canAdd={canAdd} rights={rights} />
+      <NamedItemsManager kind="subjects" items={subjects} canAdd={canAdd} rights={rights} />
     </>
   );
 }

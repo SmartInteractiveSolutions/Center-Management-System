@@ -21,6 +21,7 @@ import { Label } from "@/components/ui/label";
 import { useI18n } from "@/i18n/I18nProvider";
 import { localName } from "@/i18n/local-name";
 import type { ActionResult } from "@/lib/action-result";
+import type { AreaRights } from "@/lib/permissions";
 import type { RoomRow } from "@/server/setup/rooms";
 
 type Values = { name: string; capacity: string };
@@ -129,7 +130,7 @@ function usedByText(s: ReturnType<typeof useI18n>["t"]["rooms"], count: number) 
 }
 
 /** The rooms of the chosen branch (or all branches): list, inline add, edit dialog, delete confirm. */
-export function RoomsManager({ rooms, canAdd }: { rooms: RoomRow[]; canAdd: boolean }) {
+export function RoomsManager({ rooms, canAdd, rights }: { rooms: RoomRow[]; canAdd: boolean; rights: AreaRights }) {
   const { t, locale } = useI18n();
   const s = t.rooms;
   const [editing, setEditing] = useState<RoomRow | null>(null);
@@ -150,14 +151,15 @@ export function RoomsManager({ rooms, canAdd }: { rooms: RoomRow[]; canAdd: bool
         {s.title}
       </h1>
 
-      {canAdd ? (
-        <div className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
-          <h2 className="mb-3 font-bold">{s.addTitle}</h2>
-          <RoomForm key={addKey} room={null} onDone={resetAdd} inline />
-        </div>
-      ) : (
-        <p className="rounded-xl bg-muted p-4 text-sm text-muted-foreground">{s.chooseBranch}</p>
-      )}
+      {rights.add &&
+        (canAdd ? (
+          <div className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+            <h2 className="mb-3 font-bold">{s.addTitle}</h2>
+            <RoomForm key={addKey} room={null} onDone={resetAdd} inline />
+          </div>
+        ) : (
+          <p className="rounded-xl bg-muted p-4 text-sm text-muted-foreground">{s.chooseBranch}</p>
+        ))}
 
       {rooms.length === 0 ? (
         <p className="text-sm text-muted-foreground">{s.empty}</p>
@@ -183,15 +185,17 @@ export function RoomsManager({ rooms, canAdd }: { rooms: RoomRow[]; canAdd: bool
                 {room.groupCount > 0 && <p className="text-xs text-muted-foreground">{s.deleteBlocked}</p>}
               </div>
               <div className="flex flex-wrap gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  aria-label={`${s.edit}: ${room.name}`}
-                  onClick={() => setEditing(room)}
-                >
-                  {s.edit}
-                </Button>
-                {room.groupCount > 0 ? (
+                {rights.edit && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={`${s.edit}: ${room.name}`}
+                    onClick={() => setEditing(room)}
+                  >
+                    {s.edit}
+                  </Button>
+                )}
+                {!rights.delete ? null : room.groupCount > 0 ? (
                   <span title={s.deleteBlocked}>
                     <Button variant="destructive" size="sm" disabled aria-label={`${s.delete}: ${room.name}`}>
                       {s.delete}
@@ -222,7 +226,7 @@ export function RoomsManager({ rooms, canAdd }: { rooms: RoomRow[]; canAdd: bool
         </ul>
       )}
 
-      <Dialog open={editing !== null} onOpenChange={(open) => !open && closeEdit()}>
+      <Dialog open={rights.edit && editing !== null} onOpenChange={(open) => !open && closeEdit()}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{s.editTitle}</DialogTitle>

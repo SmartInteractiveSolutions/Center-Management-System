@@ -60,13 +60,13 @@ async function NewGroup() {
 
   // The branch comes from the server-side scope, never from the URL or the form.
   const options = await groupFormOptions(db, guard.actor, requireWriteCenter(guard.scope));
-  // Each link needs its page's view cell; without it the link would only lead to not-found.
+  // A link is offered only to someone who can add what is missing; otherwise it is plain text.
   const missing = [
-    options.levels.length === 0 && { text: s.needLevel, href: "/admin/settings", canFollow: can(guard.actor, "levels.view") },
-    options.subjects.length === 0 && { text: s.needSubject, href: "/admin/settings", canFollow: can(guard.actor, "levels.view") },
-    options.teachers.length === 0 && { text: s.needTeacher, href: "/admin/teachers", canFollow: can(guard.actor, "teachers.view") },
-    options.rooms.length === 0 && { text: s.needRoom, href: "/admin/rooms", canFollow: can(guard.actor, "rooms.view") },
-  ].filter((m): m is { text: string; href: string; canFollow: boolean } => !!m);
+    options.levels.length === 0 && { text: s.needLevel, href: "/admin/settings", linked: can(guard.actor, "levels.add") },
+    options.subjects.length === 0 && { text: s.needSubject, href: "/admin/settings", linked: can(guard.actor, "levels.add") },
+    options.teachers.length === 0 && { text: s.needTeacher, href: "/admin/teachers", linked: can(guard.actor, "teachers.add") },
+    options.rooms.length === 0 && { text: s.needRoom, href: "/admin/rooms", linked: can(guard.actor, "rooms.add") },
+  ].filter((m): m is { text: string; href: string; linked: boolean } => !!m);
 
   return (
     <>
@@ -81,7 +81,7 @@ async function NewGroup() {
           <ul className="list-disc ps-5">
             {missing.map((m) => (
               <li key={m.text}>
-                {m.canFollow ? (
+                {m.linked ? (
                   <Link href={localizePath(locale, m.href)} className="font-medium underline underline-offset-4">
                     {m.text}
                   </Link>
