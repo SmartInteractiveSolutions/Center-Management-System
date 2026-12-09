@@ -1,0 +1,82 @@
+"use server";
+
+import { db } from "@/db/client";
+import type { ActionResult } from "@/lib/action-result";
+import { authorize, parseId, runAction } from "@/server/guard";
+import { refreshSite } from "@/server/site/cached";
+import { checkTeacherPhoto, removeTeacherPhoto, setTeacherPhoto } from "@/server/setup/teacher-photos";
+import { createTeacher, deleteTeacher, setTeacherActive, updateTeacher } from "@/server/setup/teachers";
+
+/** A text field of the form, or undefined when it is missing or not text. */
+function text(form: FormData, name: string): string | undefined {
+  const v = form.get(name);
+  return typeof v === "string" ? v : undefined;
+}
+
+function teacherFields(form: FormData) {
+  return {
+    name: text(form, "name"),
+    nameEn: text(form, "nameEn"),
+    phone: text(form, "phone"),
+    bio: text(form, "bio"),
+    bioEn: text(form, "bioEn"),
+    showOnWebsite: text(form, "showOnWebsite") === "true",
+    subjectIds: form.getAll("subjectIds").filter((v): v is string => typeof v === "string"),
+  };
+}
+
+/** The chosen photo as bytes, or null when none (or an empty file) was sent: "no change". */
+async function chosenPhoto(form: FormData): Promise<{ bytes: Uint8Array; size: number } | null> {
+  const file = form.get("photo");
+  if (!(file instanceof File) || file.size === 0) return null;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  return { bytes, size: bytes.byteLength };
+}
+
+export async function createTeacherAction(
+  _prev: ActionResult<unknown> | null,
+  form: FormData,
+): Promise<ActionResult<{ id: string }>> {
+  return runAction(async () => {
+    const { actor, scope } = await authorize("settings.manage");
+    const photo = await chosenPhoto(form);
+    if (photo) checkTeacherPhoto(photo); // fail before anything is created
+    const created = await createTeacher(db, actor, scope, teacherFields(form));
+    if (photo) await setTeacherPhoto(db, actor, scope, created.id, photo);
+    refreshSite();
+    return created;
+  });
+}
+
+export async function updateTeacherAction(
+  id: string,
+  _prev: ActionResult<unknown> | null,
+  form: FormData,
+): Promise<ActionResult> {
+  return runAction(async () => {
+    const { actor, scope } = await authorize("settings.manage");
+    const teacherId = parseId(id);
+    const photo = await chosenPhoto(form);
+    if (photo) checkTeacherPhoto(photo);
+    await updateTeacher(db, actor, scope, teacherId, teacherFields(form));
+    if (photo) await setTeacherPhoto(db, actor, scope, teacherId, photo);
+    else if (text(form, "removePhoto") === "true") await removeTeacherPhoto(db, actor, scope, teacherId);
+    refreshSite();
+  });
+}
+
+export async function setTeacherActiveAction(id: string, active: boolean): Promise<ActionResult> {
+  return runAction(async () => {
+    const { actor, scope } = await authorize("settings.manage");
+    await setTeacherActive(db, actor, scope, parseId(id), active === true);
+    refreshSite();
+  });
+}
+
+export async function deleteTeacherAction(id: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { actor, scope } = await authorize("settings.manage");
+    await deleteTeacher(db, actor, scope, parseId(id));
+    refreshSite();
+  });
+}

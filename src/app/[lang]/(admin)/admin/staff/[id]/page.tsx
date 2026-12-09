@@ -1,0 +1,131 @@
+import type { Metadata } from "next";
+import { ArrowLeft } from "lucide-react";
+import Link from "next/link";
+import { Suspense } from "react";
+import { AdminNotFound } from "@/components/AdminNotFound";
+import { AccountEditor } from "@/components/staff/AccountEditor";
+import { Badge } from "@/components/ui/badge";
+import { db } from "@/db/client";
+import { DEFAULT_LOCALE, isLocale, localizePath } from "@/i18n/config";
+import { currentLocale } from "@/i18n/current-locale";
+import { getDictionary } from "@/i18n/get-dictionary";
+import { localName } from "@/i18n/local-name";
+import { creatableRoles } from "@/lib/accounts";
+import { PERMISSIONS, grantableBy } from "@/lib/permissions";
+import { getAccount } from "@/server/accounts";
+import { guardPage, loadOrNull, parseUserId } from "@/server/guard";
+
+type Props = PageProps<"/[lang]/admin/staff/[id]">;
+
+export async function generateMetadata({ params }: Pick<Props, "params">): Promise<Metadata> {
+  const { lang } = await params;
+  const dict = await getDictionary(isLocale(lang) ? lang : DEFAULT_LOCALE);
+  return { title: dict.meta.titles.staff };
+}
+
+/** One account. The shell is static; the id is read under Suspense (see layout). */
+export default function StaffAccountPage({ params }: Pick<Props, "params">) {
+  return (
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-5 md:px-8 md:py-8">
+      <Suspense fallback={<div aria-hidden className="min-h-64" />}>
+        <StaffAccount params={params} />
+      </Suspense>
+    </div>
+  );
+}
+
+async function StaffAccount({ params }: Pick<Props, "params">) {
+  const guard = await guardPage("accounts.manage");
+  if (!guard) return <AdminNotFound />;
+  const { actor, scope } = guard;
+  const { id } = await params;
+  const account = await loadOrNull(() => getAccount(db, actor, scope, parseUserId(id)));
+  if (!account) return <AdminNotFound />;
+
+  const locale = await currentLocale();
+  const dict = await getDictionary(locale);
+  const s = dict.client.staff;
+  const roles = dict.client.roles;
+
+  const grantable = grantableBy(actor, [...PERMISSIONS]);
+  const roleOptions = (account.role === "manager" || account.role === "staff"
+    ? creatableRoles(actor, true).filter((r) => r === "manager" || r === "staff")
+    : []);
+
+  return (
+    <>
+      <Link
+        href={localizePath(locale, "/admin/staff")}
+        className="inline-flex w-fit items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+      >
+        <ArrowLeft aria-hidden className="size-4 rtl:rotate-180" />
+        {s.back}
+      </Link>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <h1 className="me-auto text-2xl font-black">
+          <bdi>{account.name}</bdi>
+        </h1>
+        <Badge variant="outline">{roles[account.role]}</Badge>
+      </div>
+
+      {account.manageable ? (
+        <AccountEditor
+          key={`${account.id}:${account.role}`}
+          account={{
+            id: account.id,
+            name: account.name,
+            username: account.username,
+            phone: account.phone,
+            role: account.role,
+            active: account.active,
+            permissions: account.permissions,
+          }}
+          roleOptions={roleOptions}
+          grantable={grantable}
+          permissionLabels={dict.permissions}
+        />
+      ) : (
+        <section className="flex flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+          <p className="text-sm text-muted-foreground">{s.readOnlyNote}</p>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+            <dt className="text-muted-foreground">{s.username}</dt>
+            <dd dir="ltr" className="text-start">
+              {account.username}
+            </dd>
+            <dt className="text-muted-foreground">{s.role}</dt>
+            <dd>{roles[account.role]}</dd>
+            <dt className="text-muted-foreground">{s.branch}</dt>
+            <dd>
+              {account.centerName ? (
+                <bdi>{localName({ name: account.centerName, nameEn: account.centerNameEn }, locale)}</bdi>
+              ) : (
+                s.allBranches
+              )}
+            </dd>
+            {account.phone && (
+              <>
+                <dt className="text-muted-foreground">{s.phone}</dt>
+                <dd dir="ltr" className="text-start">
+                  {account.phone}
+                </dd>
+              </>
+            )}
+            <dt className="text-muted-foreground">{s.status}</dt>
+            <dd>{account.active ? s.active : s.inactive}</dd>
+            {account.role === "staff" && (
+              <>
+                <dt className="text-muted-foreground">{s.permissionsTitle}</dt>
+                <dd>
+                  {account.permissions.length === 0
+                    ? s.noPermissions
+                    : account.permissions.map((p) => dict.permissions[p]).join(" · ")}
+                </dd>
+              </>
+            )}
+          </dl>
+        </section>
+      )}
+    </>
+  );
+}
