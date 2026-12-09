@@ -1,11 +1,25 @@
-import { and, asc, eq, isNull, or, type SQL } from "drizzle-orm";
-import { permissionSets } from "@/db/schema";
+import { and, asc, count, eq, isNotNull, isNull, ne, or, sql, type SQL } from "drizzle-orm";
+import { z } from "zod";
+import { centers, permissionSets, user } from "@/db/schema";
 import type { Db, Executor } from "@/db/types";
-import { ForbiddenError, ValidationError } from "@/lib/errors";
-import { PERMISSIONS, canAny, grantsWithin, type Permission } from "@/lib/permissions";
+import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
+import {
+  PERMISSIONS,
+  canAny,
+  canEditPermissionSet,
+  canManagePermissionSets,
+  grantsWithin,
+  normalizeGrants,
+  type Permission,
+} from "@/lib/permissions";
 import { isAllCentersRole } from "@/lib/roles";
 import { isUuid } from "@/lib/uuid";
+import { recordActivity, type ActivityAction } from "./activity";
 import type { Actor } from "./actor";
+import { translateDbError } from "./db-errors";
+import { assertInScope, centerFilter, requireWriteCenter, type CenterScope } from "./scope";
+import { NAME_MAX, nameFields } from "./setup/named-items";
+import { parseInput } from "./validate";
 
 /** A set as offered when giving one to an account. `centerId` null means all branches. */
 export type AssignableSet = {
@@ -84,4 +98,229 @@ export async function lockGivableSet(
   const set = toAssignable(row);
   if (!grantsWithin(actor, set.permissions)) throw new ForbiddenError("cannotGrant");
   return set;
+}
+
+/* ------------------------------------------------------------------ */
+/* The «صلاحيات» page: list, create, edit and delete sets (spec §6).   */
+/* ------------------------------------------------------------------ */
+
+/** A set as listed on the «صلاحيات» page. `holders` counts accounts in the scope's branches only (R7). */
+export type PermissionSetRow = {
+  id: string;
+  centerId: string | null;
+  centerName: string | null;
+  centerNameEn: string | null;
+  name: string;
+  nameEn: string | null;
+  permissions: Permission[];
+  holders: number;
+  editable: boolean;
+};
+
+const setSchema = z.object({
+  ...nameFields,
+  scope: z.enum(["all", "branch"], "invalid"),
+  permissions: z.array(z.enum(PERMISSIONS, "invalid"), "invalid").transform(normalizeGrants),
+});
+
+type SetInput = z.infer<typeof setSchema>;
+
+/** R3: both partial unique indexes read as a taken name. */
+const SET_ERRORS = {
+  permission_sets_center_name_unique: { code: "setNameTaken", field: "name" },
+  permission_sets_global_name_unique: { code: "setNameTaken", field: "name" },
+} as const;
+
+/** The developer, the owner and managers; never staff, whatever they hold. */
+function requireSetManager(actor: Actor): void {
+  if (!canManagePermissionSets(actor)) throw new ForbiddenError();
+}
+
+/** Sets the scope shows: every all-branches set plus the scope's own branch sets. */
+function visibleIn(scope: CenterScope): SQL {
+  return or(isNull(permissionSets.centerId), centerFilter(permissionSets.centerId, scope)) as SQL;
+}
+
+function parseSet(input: unknown): SetInput {
+  return parseInput(setSchema, input, { maxLengths: NAME_MAX });
+}
+
+async function logSet(
+  ex: Executor,
+  actor: Actor,
+  verb: "create" | "update" | "delete",
+  set: { id: string; centerId: string | null; name: string; permissions: readonly string[] },
+  logCenterId: string | null = set.centerId,
+): Promise<void> {
+  await recordActivity(ex, {
+    actor,
+    centerId: logCenterId,
+    action: `permission_set.${verb}` as ActivityAction,
+    entity: "permission_set",
+    entityId: set.id,
+    details: {
+      name: set.name,
+      scope: set.centerId === null ? "all" : "branch",
+      count: set.permissions.length,
+    },
+  });
+}
+
+/** Accounts holding `setId` that also match `where` (`centers` is left-joined on the account's branch). */
+async function countHolders(ex: Executor, setId: string, where: SQL): Promise<number> {
+  const [row] = await ex
+    .select({ n: count() })
+    .from(user)
+    .leftJoin(centers, eq(user.centerId, centers.id))
+    .where(and(eq(user.permissionSetId, setId), where));
+  return row?.n ?? 0;
+}
+
+/**
+ * Inside a tx: the set the actor may edit, locked `FOR UPDATE` (which also holds off a
+ * concurrent `lockGivableSet`). Out of scope or unknown is `NotFoundError`; visible but
+ * not editable (a manager and an all-branches set) is `ForbiddenError`.
+ */
+async function lockEditableSet(tx: Executor, actor: Actor, scope: CenterScope, id: string): Promise<SetRow> {
+  const [row] = await tx
+    .select(SET_COLUMNS)
+    .from(permissionSets)
+    .where(and(eq(permissionSets.id, id), visibleIn(scope)))
+    .for("update");
+  if (!row) throw new NotFoundError();
+  if (row.centerId !== null) assertInScope(scope, row.centerId);
+  if (!canEditPermissionSet(actor, row)) throw new ForbiddenError();
+  return row;
+}
+
+/** All-branches sets first, then by branch name, then by name; holders counted in the scope's branches. */
+export async function listPermissionSets(db: Db, actor: Actor, scope: CenterScope): Promise<PermissionSetRow[]> {
+  requireSetManager(actor);
+  const rows = await db
+    .select({ ...SET_COLUMNS, centerName: centers.name, centerNameEn: centers.nameEn })
+    .from(permissionSets)
+    .leftJoin(centers, eq(permissionSets.centerId, centers.id))
+    .where(visibleIn(scope))
+    .orderBy(
+      sql`${permissionSets.centerId} IS NOT NULL`,
+      asc(centers.name),
+      asc(permissionSets.name),
+      asc(permissionSets.id),
+    );
+  // Scopes never hold a deleted branch, so its accounts are never counted (R7).
+  const counts = await db
+    .select({ setId: user.permissionSetId, n: count() })
+    .from(user)
+    .where(and(isNotNull(user.permissionSetId), centerFilter(user.centerId, scope)))
+    .groupBy(user.permissionSetId);
+  const holders = new Map(counts.map((c) => [c.setId, c.n]));
+  return rows.map((row) => ({
+    id: row.id,
+    centerId: row.centerId,
+    centerName: row.centerName,
+    centerNameEn: row.centerNameEn,
+    name: row.name,
+    nameEn: row.nameEn,
+    permissions: knownCells(row.permissions),
+    holders: holders.get(row.id) ?? 0,
+    editable: canEditPermissionSet(actor, row),
+  }));
+}
+
+/** `scope: "all"` needs the owner or the developer; `"branch"` goes to the scope's branch (`requireWriteCenter`). */
+export async function createPermissionSet(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  input: unknown,
+): Promise<{ id: string }> {
+  requireSetManager(actor);
+  const data = parseSet(input);
+  let centerId: string | null = null;
+  if (data.scope === "all") {
+    if (!isAllCentersRole(actor.role)) throw new ForbiddenError();
+  } else {
+    centerId = requireWriteCenter(scope);
+  }
+  if (!canEditPermissionSet(actor, { centerId })) throw new ForbiddenError();
+  try {
+    return await db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(permissionSets)
+        .values({ centerId, name: data.name, nameEn: data.nameEn, permissions: data.permissions })
+        .returning({ id: permissionSets.id });
+      await logSet(tx, actor, "create", { id: row.id, centerId, name: data.name, permissions: data.permissions });
+      return row;
+    });
+  } catch (err) {
+    return translateDbError(err, SET_ERRORS);
+  }
+}
+
+/**
+ * Renames, re-ticks or re-scopes a set; holders see the change on their next request.
+ * A one-branch set keeps its branch or widens to all branches (owner or developer only).
+ * An all-branches set narrows to the scope's branch only if nobody outside it holds it.
+ */
+export async function updatePermissionSet(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  id: string,
+  input: unknown,
+): Promise<void> {
+  requireSetManager(actor);
+  if (!isUuid(id)) throw new NotFoundError();
+  const data = parseSet(input);
+  try {
+    await db.transaction(async (tx) => {
+      const row = await lockEditableSet(tx, actor, scope, id);
+      let centerId: string | null;
+      if (data.scope === "all") {
+        if (row.centerId !== null && !isAllCentersRole(actor.role)) throw new ForbiddenError();
+        centerId = null;
+      } else if (row.centerId !== null) {
+        // Sets never move between branches.
+        centerId = row.centerId;
+      } else {
+        const target = requireWriteCenter(scope);
+        // Every account outside the target, deleted branches included: none may keep a set of another branch.
+        const elsewhere = await countHolders(tx, row.id, or(isNull(user.centerId), ne(user.centerId, target)) as SQL);
+        if (elsewhere > 0) {
+          throw new ValidationError({ code: "setHeldElsewhere", params: { count: elsewhere } });
+        }
+        centerId = target;
+      }
+      await tx
+        .update(permissionSets)
+        .set({ centerId, name: data.name, nameEn: data.nameEn, permissions: data.permissions })
+        .where(eq(permissionSets.id, row.id));
+      // Logged under the branch involved, before or after, so a widened set stays in its branch's log.
+      await logSet(
+        tx,
+        actor,
+        "update",
+        { id: row.id, centerId, name: data.name, permissions: data.permissions },
+        centerId ?? row.centerId,
+      );
+    });
+  } catch (err) {
+    return translateDbError(err, SET_ERRORS);
+  }
+}
+
+/**
+ * Deletes a set nobody in a live branch holds (`setInUse` with the count otherwise). Holders
+ * in a deleted branch's undo window lose the link (ON DELETE SET NULL, R2 and R7).
+ */
+export async function deletePermissionSet(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<void> {
+  requireSetManager(actor);
+  if (!isUuid(id)) throw new NotFoundError();
+  await db.transaction(async (tx) => {
+    const row = await lockEditableSet(tx, actor, scope, id);
+    const inUse = await countHolders(tx, row.id, isNull(centers.deletedAt));
+    if (inUse > 0) throw new ValidationError({ code: "setInUse", params: { count: inUse } });
+    await tx.delete(permissionSets).where(eq(permissionSets.id, row.id));
+    await logSet(tx, actor, "delete", { ...row, permissions: knownCells(row.permissions) });
+  });
 }
