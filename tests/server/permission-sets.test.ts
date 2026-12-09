@@ -288,6 +288,31 @@ describe("scope change", () => {
     expect((await setRow(setG3)).centerId).toBe(fx.miamiId);
   });
 
+  it("all → Miami succeeds when it's held only in a deleted branch, and clears that link (R7)", async () => {
+    const setG6 = await makePermissionSet(fx, { center: null, name: "G6", permissions: ["groups.view"] });
+    const { id: branchId } = await createBranch(fx.db, owner, { name: "فرع قديم", code: "old-branch", codePrefix: "OB" });
+    const member = await holder(branchId, setG6);
+    await deleteBranch(fx.db, owner, branchId, { confirmName: "فرع قديم" });
+    await updatePermissionSet(fx.db, owner, miami, setG6, input("G6", "branch"));
+    expect((await setRow(setG6)).centerId).toBe(fx.miamiId);
+    const [row] = await fx.db.select().from(user).where(eq(user.id, member));
+    expect(row.permissionSetId).toBeNull();
+  });
+
+  it("a live Seouf holder still blocks the narrowing with count 1, deleted-branch holders aside", async () => {
+    const setG7 = await makePermissionSet(fx, { center: null, name: "G7", permissions: ["groups.view"] });
+    const { id: branchId } = await createBranch(fx.db, owner, { name: "فرع مقفول", code: "closed-branch", codePrefix: "CB" });
+    const member = await holder(branchId, setG7);
+    await deleteBranch(fx.db, owner, branchId, { confirmName: "فرع مقفول" });
+    await holder(fx.seoufId, setG7);
+    const err = await errorOf(updatePermissionSet(fx.db, owner, miami, setG7, input("G7", "branch")));
+    expect((err as ValidationError).payload).toEqual({ code: "setHeldElsewhere", params: { count: 1 } });
+    expect((await setRow(setG7)).centerId).toBeNull();
+    // Blocked, so nothing was written: the deleted branch's holder keeps the link.
+    const [row] = await fx.db.select().from(user).where(eq(user.id, member));
+    expect(row.permissionSetId).toBe(setG7);
+  });
+
   it("all → one branch needs a branch picked", async () => {
     const setG5 = await makePermissionSet(fx, { center: null, name: "G5", permissions: ["groups.view"] });
     const err = await errorOf(updatePermissionSet(fx.db, owner, all, setG5, input("G5", "branch")));

@@ -1,4 +1,4 @@
-import { and, asc, count, eq, isNotNull, isNull, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { centers, permissionSets, user } from "@/db/schema";
 import type { Db, Executor } from "@/db/types";
@@ -260,7 +260,8 @@ export async function createPermissionSet(
 /**
  * Renames, re-ticks or re-scopes a set; holders see the change on their next request.
  * A one-branch set keeps its branch or widens to all branches (owner or developer only).
- * An all-branches set narrows to the scope's branch only if nobody outside it holds it.
+ * An all-branches set narrows to the scope's branch only if nobody in another live branch holds it;
+ * holders in a deleted branch lose the link (R7).
  */
 export async function updatePermissionSet(
   db: Db,
@@ -284,11 +285,23 @@ export async function updatePermissionSet(
         centerId = row.centerId;
       } else {
         const target = requireWriteCenter(scope);
-        // Every account outside the target, deleted branches included: none may keep a set of another branch.
-        const elsewhere = await countHolders(tx, row.id, or(isNull(user.centerId), ne(user.centerId, target)) as SQL);
+        const outside = or(isNull(user.centerId), ne(user.centerId, target)) as SQL;
+        // Holders in live branches other than the target block it (R7); none may keep another branch's set.
+        const elsewhere = await countHolders(tx, row.id, and(outside, isNull(centers.deletedAt)) as SQL);
         if (elsewhere > 0) {
           throw new ValidationError({ code: "setHeldElsewhere", params: { count: elsewhere } });
         }
+        // Holders in a deleted branch's undo window lose the link, as a delete would leave them (R2, R7).
+        await tx
+          .update(user)
+          .set({ permissionSetId: null })
+          .where(
+            and(
+              eq(user.permissionSetId, row.id),
+              outside,
+              inArray(user.centerId, tx.select({ id: centers.id }).from(centers).where(isNotNull(centers.deletedAt))),
+            ),
+          );
         centerId = target;
       }
       await tx
