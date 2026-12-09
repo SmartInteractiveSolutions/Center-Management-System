@@ -6,8 +6,8 @@ const noStore = { "Cache-Control": "no-store" };
 
 /**
  * A teacher's photo for the public website. No session: only teachers shown on the website (active,
- * switch on, active non-deleted branch) are served; anything else is a plain 404. The short max-age
- * lets a photo drop out within minutes after a teacher is hidden.
+ * switch on, active non-deleted branch) are served; anything else is a plain 404. The short max-age and
+ * s-maxage (the CDN honours only the latter) let a photo drop out within minutes after a teacher is hidden.
  */
 export async function GET(_request: Request, ctx: RouteContext<"/api/site/teacher-photos/[id]">): Promise<Response> {
   const { id } = await ctx.params;
@@ -18,7 +18,7 @@ export async function GET(_request: Request, ctx: RouteContext<"/api/site/teache
       headers: {
         "Content-Type": photo.contentType,
         "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "public, max-age=300",
+        "Cache-Control": "public, max-age=300, s-maxage=300",
         "Content-Disposition": "inline",
       },
     });

@@ -6,25 +6,27 @@ import type { SiteBranch, SiteGroup, SiteTeacher } from "./types";
 /** Every cached public read carries this tag; an admin save refreshes them all. */
 export const SITE_CACHE_TAG = "site";
 
-// "minutes" bounds staleness to about a minute even if a save's refresh were missed.
+// Hard cap: nothing is served for more than 5 minutes (expire), even if a tag invalidation missed an
+// instance. An expire of 5 minutes keeps the reads in the prerender (only shorter ones become dynamic holes).
+const SITE_LIFE = { stale: 300, revalidate: 60, expire: 300 };
 
 export async function getSiteBranches(): Promise<SiteBranch[]> {
   "use cache";
-  cacheLife("minutes");
+  cacheLife(SITE_LIFE);
   cacheTag(SITE_CACHE_TAG);
   return listSiteBranches(db);
 }
 
 export async function getSiteTeachers(): Promise<SiteTeacher[]> {
   "use cache";
-  cacheLife("minutes");
+  cacheLife(SITE_LIFE);
   cacheTag(SITE_CACHE_TAG);
   return listSiteTeachers(db);
 }
 
 export async function getSiteTimetable(branchId: string): Promise<SiteGroup[]> {
   "use cache";
-  cacheLife("minutes");
+  cacheLife(SITE_LIFE);
   cacheTag(SITE_CACHE_TAG);
   return listSiteTimetable(db, branchId, new Date());
 }

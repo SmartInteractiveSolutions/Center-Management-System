@@ -57,7 +57,7 @@ describe("GET /api/site/teacher-photos/[id]", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toBe("image/png");
     expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(res.headers.get("Cache-Control")).toBe("public, max-age=300");
+    expect(res.headers.get("Cache-Control")).toBe("public, max-age=300, s-maxage=300");
     expect(res.headers.get("Content-Disposition")).toBe("inline");
     expect((await res.arrayBuffer()).byteLength).toBe(png().bytes.byteLength);
   });

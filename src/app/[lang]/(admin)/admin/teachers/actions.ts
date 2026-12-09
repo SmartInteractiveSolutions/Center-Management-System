@@ -42,8 +42,11 @@ export async function createTeacherAction(
     const photo = await chosenPhoto(form);
     if (photo) checkTeacherPhoto(photo); // fail before anything is created
     const created = await createTeacher(db, actor, scope, teacherFields(form));
-    if (photo) await setTeacherPhoto(db, actor, scope, created.id, photo);
-    refreshSite();
+    try {
+      if (photo) await setTeacherPhoto(db, actor, scope, created.id, photo);
+    } finally {
+      refreshSite(); // the teacher row is written even if the photo step failed
+    }
     return created;
   });
 }
@@ -59,9 +62,12 @@ export async function updateTeacherAction(
     const photo = await chosenPhoto(form);
     if (photo) checkTeacherPhoto(photo);
     await updateTeacher(db, actor, scope, teacherId, teacherFields(form));
-    if (photo) await setTeacherPhoto(db, actor, scope, teacherId, photo);
-    else if (text(form, "removePhoto") === "true") await removeTeacherPhoto(db, actor, scope, teacherId);
-    refreshSite();
+    try {
+      if (photo) await setTeacherPhoto(db, actor, scope, teacherId, photo);
+      else if (text(form, "removePhoto") === "true") await removeTeacherPhoto(db, actor, scope, teacherId);
+    } finally {
+      refreshSite(); // the teacher row is written even if the photo step failed
+    }
   });
 }
 

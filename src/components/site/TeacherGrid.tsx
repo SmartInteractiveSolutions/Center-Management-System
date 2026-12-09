@@ -78,7 +78,7 @@ function TeacherCard({
         // eslint-disable-next-line @next/next/no-img-element
         <img
           src={photo}
-          alt={name}
+          alt=""
           width={320}
           height={400}
           loading="lazy"

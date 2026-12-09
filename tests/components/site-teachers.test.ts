@@ -75,11 +75,11 @@ describe("TeacherGrid", () => {
     }
   });
 
-  it("shows the photo from the public photo route, lazily, with the name as its alt", () => {
+  it("shows the photo from the public photo route, lazily, with empty alt (decorative)", () => {
     const html = render([teacher()], "en");
     const img = /<img\b[^>]*>/.exec(html)?.[0] ?? "";
     expect(img).toMatch(/src="\/api\/site\/teacher-photos\/t1\?v=1765000000000"/);
-    expect(img).toContain('alt="Ahmed Samir"');
+    expect(img).toContain('alt=""');
     expect(img).toContain('loading="lazy"');
     expect(img).toMatch(/width="\d+"/);
     expect(img).toMatch(/height="\d+"/);
