@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
-import { beforeAll, describe, expect, it } from "vitest";
-import { activityLog, session, user } from "@/db/schema";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { activityLog, permissionSets, session, user } from "@/db/schema";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import type { Actor } from "@/server/actor";
 import { loadActor } from "@/server/actor";
@@ -466,6 +466,10 @@ describe("validation", () => {
     expect(JSON.stringify(rows)).not.toContain("password-1");
     expect(rows[0].details).toHaveProperty("role");
     expect(rows[0].details).toHaveProperty("username");
+    const staffRow = rows.find((r) => (r.details as { username?: string }).username === "esc.two")!;
+    expect(staffRow.details).toEqual({ role: "staff", username: "esc.two", set: "attendance" });
+    const ownerRow = rows.find((r) => (r.details as { role?: string }).role === "owner")!;
+    expect(ownerRow.details).not.toHaveProperty("set");
   });
 });
 
@@ -646,5 +650,39 @@ describe("updates and permission sets", () => {
     expect(
       await setCodeOf(setAccountPermissionSet(fx.db, miamiManager, miami, miamiStaff.userId, "nope")),
     ).toBe("notInBranch:notInBranch");
+  });
+
+  it("refuses the reassign when the colleague's current set gains a cell after the check", async () => {
+    const miami = await testScope(fx, fx.miamiId);
+    const raceSet = await makePermissionSet(fx, {
+      center: "miami",
+      name: "race",
+      permissions: ["attendance.add"],
+    });
+    const colleague = await makeActor(fx, {
+      role: "staff",
+      center: "miami",
+      username: "staff.race",
+      permissionSetId: raceSet,
+    });
+    // `loadManageable` has judged the colleague on {attendance.add}; a manager then adds a
+    // cell the giver lacks, just before the write transaction starts.
+    const realTransaction = fx.db.transaction.bind(fx.db);
+    const spy = vi.spyOn(fx.db, "transaction").mockImplementationOnce((async (...args: Parameters<typeof realTransaction>) => {
+      await fx.db
+        .update(permissionSets)
+        .set({ permissions: ["attendance.add", "payments.add"] })
+        .where(eq(permissionSets.id, raceSet));
+      return realTransaction(...args);
+    }) as typeof fx.db.transaction);
+    try {
+      expect(
+        await setCodeOf(setAccountPermissionSet(fx.db, staffManager, miami, colleague.userId, attendanceSet)),
+      ).toBe("forbidden");
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await userRow(colleague.userId)).permissionSetId).toBe(raceSet);
   });
 });

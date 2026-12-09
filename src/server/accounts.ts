@@ -345,9 +345,11 @@ export async function createAccount(
 
   try {
     await db.transaction(async (tx) => {
+      let setName: string | null = null;
       if (setCenterId !== null) {
         const set = await lockGivableSet(tx, actor, setCenterId, setId);
         await tx.update(user).set({ permissionSetId: set.id }).where(eq(user.id, id));
+        setName = set.name;
       }
       await recordActivity(tx, {
         actor,
@@ -355,7 +357,7 @@ export async function createAccount(
         action: "account.create",
         entity: "account",
         entityId: id,
-        details: { role: data.role, username: data.username },
+        details: { role: data.role, username: data.username, ...(setName !== null ? { set: setName } : {}) },
       });
     });
   } catch (err) {
@@ -435,6 +437,20 @@ export async function setAccountPermissionSet(
       .where(eq(user.id, target.id))
       .for("update");
     if (!locked || locked.role !== "staff" || locked.setId !== row.setId) throw new ForbiddenError();
+    // Re-judge on the current set's cells as they are now, share-locked so a manager can't
+    // add a cell between this check and the commit (§12.6).
+    let current: { centerId: string | null; permissions: string[] } | null = null;
+    if (locked.setId !== null) {
+      const [held] = await tx
+        .select({ centerId: permissionSets.centerId, permissions: permissionSets.permissions })
+        .from(permissionSets)
+        .where(eq(permissionSets.id, locked.setId))
+        .for("share");
+      current = held ?? null;
+    }
+    if (!canManage(actor, { ...target, permissions: staffGrants(centerId, current) })) {
+      throw new ForbiddenError();
+    }
     const set = await lockGivableSet(tx, actor, centerId, setId);
     await tx.update(user).set({ permissionSetId: set.id }).where(eq(user.id, target.id));
     await recordActivity(tx, {
