@@ -141,9 +141,11 @@ ALTER TABLE "term_cleanups" ADD CONSTRAINT "term_cleanups_undone_by_user_id_fk" 
 CREATE INDEX "code_prefixes_center_idx" ON "code_prefixes" USING btree ("center_id");--> statement-breakpoint
 CREATE INDEX "card_batches_center_idx" ON "card_batches" USING btree ("center_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "enrollments_one_open" ON "enrollments" USING btree ("student_id","group_id") WHERE end_date IS NULL;--> statement-breakpoint
+CREATE INDEX "enrollments_student_idx" ON "enrollments" USING btree ("student_id");--> statement-breakpoint
 CREATE INDEX "enrollments_group_idx" ON "enrollments" USING btree ("group_id");--> statement-breakpoint
 CREATE INDEX "enrollments_center_idx" ON "enrollments" USING btree ("center_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "parents_center_phone_unique" ON "parents" USING btree ("center_id","phone") WHERE deleted_at IS NULL AND cleanup_id IS NULL;--> statement-breakpoint
+CREATE INDEX "parents_center_idx" ON "parents" USING btree ("center_id");--> statement-breakpoint
 CREATE INDEX "parents_cleanup_idx" ON "parents" USING btree ("cleanup_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "student_cards_one_active" ON "student_cards" USING btree ("student_id") WHERE status = 'active';--> statement-breakpoint
 CREATE INDEX "student_cards_batch_idx" ON "student_cards" USING btree ("batch_id");--> statement-breakpoint

@@ -185,6 +185,10 @@ describe("test fixtures for students", () => {
     const next = await makeBatch(fx, "seouf", 1);
     expect(next.firstNumber).toBe(501);
   });
+
+  it("makeBatch refuses a count other than 1 together with a fixed number", async () => {
+    await expect(makeBatch(fx, "miami", 3, { number: 900 })).rejects.toThrow(/count must be 1/);
+  });
 });
 
 describe("migration 0008", () => {

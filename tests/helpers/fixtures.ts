@@ -115,8 +115,9 @@ export type MadeBatch = { id: string; firstNumber: number; lastNumber: number; c
  * A batch of `count` blank cards, numbered like `createCardBatch`: under a lock on the
  * branch letter's `code_prefixes` row, from `last_number + 1`, which is then bumped. So
  * fixture cards never collide with service-made batches. `number`, when given, makes a
- * one-card batch for exactly that number instead (used by `makeStudent({ code })`); the
- * letter's `last_number` is raised to it if lower, so later batches continue after it.
+ * one-card batch for exactly that number instead (`count` must then be 1; used by
+ * `makeStudent({ code })`); the letter's `last_number` is raised to it if lower, so later
+ * batches continue after it.
  */
 export async function makeBatch(
   fx: Fixture,
@@ -124,6 +125,9 @@ export async function makeBatch(
   count: number,
   opts: { number?: number } = {},
 ): Promise<MadeBatch> {
+  if (opts.number !== undefined && count !== 1) {
+    throw new Error(`makeBatch: { number } makes a one-card batch; count must be 1, not ${count}`);
+  }
   const { centerId, prefix } = await branchPrefix(fx, center);
   return fx.db.transaction(async (tx) => {
     const [letter] = await tx

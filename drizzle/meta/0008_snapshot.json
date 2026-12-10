@@ -1,5 +1,5 @@
 {
-  "id": "e614a89a-d524-4b83-baa4-35da5038bdb7",
+  "id": "6edf4377-5565-4c62-bc67-e0fde2488d41",
   "prevId": "2a13eb79-d57b-4237-b685-feef4ea25736",
   "version": "7",
   "dialect": "postgresql",
@@ -2176,6 +2176,21 @@
           "method": "btree",
           "with": {}
         },
+        "enrollments_student_idx": {
+          "name": "enrollments_student_idx",
+          "columns": [
+            {
+              "expression": "student_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "enrollments_group_idx": {
           "name": "enrollments_group_idx",
           "columns": [
@@ -2360,6 +2375,21 @@
           ],
           "isUnique": true,
           "where": "deleted_at IS NULL AND cleanup_id IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "parents_center_idx": {
+          "name": "parents_center_idx",
+          "columns": [
+            {
+              "expression": "center_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}

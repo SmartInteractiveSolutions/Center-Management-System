@@ -97,6 +97,7 @@ export const parents = pgTable(
     uniqueIndex("parents_center_phone_unique")
       .on(t.centerId, t.phone)
       .where(sql`deleted_at IS NULL AND cleanup_id IS NULL`),
+    index("parents_center_idx").on(t.centerId),
     index("parents_cleanup_idx").on(t.cleanupId),
   ],
 );
@@ -190,6 +191,7 @@ export const studentCards = pgTable(
       "student_cards_retired_check",
       sql`(${t.status} = 'retired') = (${t.retiredReason} IS NOT NULL) AND (${t.status} = 'retired') = (${t.retiredAt} IS NOT NULL)`,
     ),
+    // Retire a student's active card before hard-deleting them: the SET NULL FK would violate this.
     check("student_cards_active_check", sql`${t.status} <> 'active' OR ${t.studentId} IS NOT NULL`),
     index("student_cards_batch_idx").on(t.batchId),
     index("student_cards_student_idx").on(t.studentId),
@@ -228,6 +230,8 @@ export const enrollments = pgTable(
       sql`${t.monthlyFeeOverride} IS NULL OR ${t.monthlyFeeOverride} >= 0`,
     ),
     uniqueIndex("enrollments_one_open").on(t.studentId, t.groupId).where(sql`end_date IS NULL`),
+    // Full index: the partial enrollments_one_open can't serve the CASCADE lookup or ended enrolments.
+    index("enrollments_student_idx").on(t.studentId),
     index("enrollments_group_idx").on(t.groupId),
     index("enrollments_center_idx").on(t.centerId),
   ],
