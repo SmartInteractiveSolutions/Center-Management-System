@@ -1,6 +1,6 @@
 import { ilike, or, sql, type SQL } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
-import { normalizeForSearch } from "@/components/shell/page-search";
+import { DIACRITICS_AND_TATWEEL_CLASS, FOLD_FROM, FOLD_TO, normalizeForSearch } from "@/lib/search-text";
 import { toWesternDigits } from "@/lib/digits";
 import { normalizeParentPhone } from "@/lib/parent-phone";
 
@@ -8,20 +8,11 @@ import { normalizeParentPhone } from "@/lib/parent-phone";
 // done on both sides: the query in JS, the column in SQL, so «اسماء» finds «أسماء» and
 // «فاطمه» finds «فاطمة» (and the other way round) with no stored, folded copy of the name.
 
-// Built from code points so no Arabic text lives outside the dictionaries.
-const ch = (code: number) => String.fromCharCode(code);
-/** Fathatan (U+064B) through sukun (U+0652), and tatweel (U+0640), as a regex class. */
-const DIACRITICS_AND_TATWEEL = `[${ch(0x064b)}-${ch(0x0652)}${ch(0x0640)}]`;
-/** Alif with hamza above, hamza below, madda; taa marbuta; alif maqsura … */
-const FOLD_FROM = ch(0x0623) + ch(0x0625) + ch(0x0622) + ch(0x0629) + ch(0x0649);
-/** … become bare alif (three times), haa and yaa, as in `normalizeForSearch`. */
-const FOLD_TO = ch(0x0627) + ch(0x0627) + ch(0x0627) + ch(0x0647) + ch(0x064a);
-
 export const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 /** `column` folded like `normalizeForSearch` (lowercase, no diacritics, hamza and taa marbuta folded). */
 function foldedColumn(column: PgColumn): SQL {
-  return sql`translate(regexp_replace(lower(${column}), ${DIACRITICS_AND_TATWEEL}, '', 'g'), ${FOLD_FROM}, ${FOLD_TO})`;
+  return sql`translate(regexp_replace(lower(${column}), ${DIACRITICS_AND_TATWEEL_CLASS}, '', 'g'), ${FOLD_FROM}, ${FOLD_TO})`;
 }
 
 /** The folded `column` contains the folded query; null for a query that folds to nothing. */

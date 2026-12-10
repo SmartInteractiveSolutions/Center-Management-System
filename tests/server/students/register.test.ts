@@ -1,6 +1,6 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
-import { activityLog, enrollments, levels, parents, studentCards, students } from "@/db/schema";
+import { activityLog, enrollments, levels, parents, studentCards, students, termCleanups } from "@/db/schema";
 import { cairoDate } from "@/lib/cairo-today";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import type { Actor } from "@/server/actor";
@@ -253,6 +253,26 @@ describe("registerStudent", () => {
     expect((await cardOf(cards[5])).status).toBe("blank");
   });
 
+  it("linking a deleted or hidden parent → NotFoundError, nothing written", async () => {
+    const deleted = await makeParent(fx, "miami", { name: "محذوف", phone: "01031320001" });
+    await fx.db.update(parents).set({ deletedAt: new Date() }).where(eq(parents.id, deleted.id));
+    const hidden = await makeParent(fx, "miami", { name: "مخفي", phone: "01031320002" });
+    const [cleanup] = await fx.db
+      .insert(termCleanups)
+      .values({ centerId: fx.miamiId, purgeAfter: new Date(Date.now() + 864e5) })
+      .returning();
+    await fx.db.update(parents).set({ cleanupId: cleanup.id }).where(eq(parents.id, hidden.id));
+    const before = await studentCount();
+    for (const parentId of [deleted.id, hidden.id]) {
+      const err = await failure(
+        registerStudent(fx.db, owner, miami, input({ code: cards[9], parent: { mode: "link", parentId } })),
+      );
+      expect(err, parentId).toBeInstanceOf(NotFoundError);
+    }
+    expect(await studentCount()).toBe(before);
+    expect((await cardOf(cards[9])).status).toBe("blank");
+  });
+
   it("refuses bad fields with field errors before touching the card", async () => {
     const err = await failure(
       registerStudent(fx.db, owner, miami, {
@@ -269,8 +289,8 @@ describe("registerStudent", () => {
     const f = (err as ValidationError).fieldErrors!;
     expect(f.fullName?.code).toBe("required");
     expect(f.parentName?.code).toBe("required");
-    expect(f.parentPhone?.code).toBe("phoneInvalid");
-    expect(f.phone?.code).toBe("phoneInvalid");
+    expect(f.parentPhone?.code).toBe("phoneDigitsRange");
+    expect(f.phone?.code).toBe("phoneDigitsRange");
     expect(f.groups?.code).toBe("invalidAmount");
     expect(f.gender?.code).toBe("invalid");
     expect((await cardOf(cards[6])).status).toBe("blank");

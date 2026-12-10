@@ -50,6 +50,7 @@ export type ActivityAction =
   | "student.restore"
   | "parent.create"
   | "parent.update"
+  | "parent.restore"
   | "parent.delete";
 
 export type ActivityEntry = {

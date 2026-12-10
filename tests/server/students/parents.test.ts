@@ -100,7 +100,7 @@ describe("createParent and updateParent", () => {
     expect((err as ValidationError).payload).toEqual({ code: "parentPhoneTaken", params: { parentId: id } });
     expect((err as ValidationError).fieldErrors?.phone?.code).toBe("parentPhoneTaken");
     const bad = await failure(createParent(fx.db, parentStaff, miami, { name: "", phone: "12" }));
-    expect((bad as ValidationError).fieldErrors).toMatchObject({ name: { code: "required" }, phone: { code: "phoneInvalid" } });
+    expect((bad as ValidationError).fieldErrors).toMatchObject({ name: { code: "required" }, phone: { code: "phoneDigitsRange" } });
     expect(await failure(createParent(fx.db, adder, miami, { name: "س", phone: "01122220000" }))).toBeInstanceOf(
       ForbiddenError,
     );

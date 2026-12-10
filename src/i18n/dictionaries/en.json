@@ -159,7 +159,7 @@
       "cardOtherBranch": "This card isn't from this branch.",
       "parentPhoneTaken": "Another parent in this branch has this phone number.",
       "parentHasStudents": "This parent has students, so they can't be deleted.",
-      "phoneInvalid": "Enter a phone number of 8 to 15 digits."
+      "phoneDigitsRange": "Enter a phone number of 8 to 15 digits."
     },
     "forms": {
       "saving": "Saving…",

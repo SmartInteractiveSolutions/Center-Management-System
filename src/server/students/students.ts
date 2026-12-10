@@ -1,264 +1,35 @@
-import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
-import { z } from "zod";
-import {
-  centers,
-  enrollments,
-  groups,
-  levels,
-  parents,
-  studentCards,
-  students,
-  subjects,
-  teachers,
-  user,
-} from "@/db/schema";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { enrollments, groups, levels, parents, studentCards, students } from "@/db/schema";
 import type { Db, Executor } from "@/db/types";
 import { cairoDate } from "@/lib/cairo-today";
-import { NotFoundError, ValidationError, type ErrorPayload } from "@/lib/errors";
-import { parseMoneyToPiasters } from "@/lib/money";
+import { NotFoundError, ValidationError } from "@/lib/errors";
 import { requirePermission } from "@/lib/permissions";
-import { formatStudentCode, parseScannedCode } from "@/lib/student-code";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
-import { translateDbError } from "../db-errors";
-import { hhmm } from "../setup/groups";
+import { pgErrorInfo, translateDbError } from "../db-errors";
 import { assertInScope, centerFilter, isUuid, requireWriteCenter, type CenterScope } from "../scope";
-import { parseInput } from "../validate";
 import { readScannedCode } from "./cards";
 import { liftDeletedParentBan, syncStudentLoginBan } from "./login-bans";
-import { nameMatches, phoneMatches } from "./name-search";
-import {
-  LIST_LIMIT,
-  PARENT_DB_ERRORS,
-  optionalPhone,
-  parseParentChoice,
-  phoneOwner,
-  resolveParentChoice,
-  type LoginSummary,
-  type ParentChoice,
-} from "./parents";
-import { notHiddenStudent, visibleStudent } from "./visible";
+import { PARENT_DB_ERRORS, phoneOwner, phoneTaken, resolveParentChoice } from "./parents";
+import { parseRegistration, parseStudentUpdate } from "./student-input";
+import { notHiddenStudent } from "./visible";
 
 // Students (spec §6): registered by scanning a blank card, edited, deactivated, soft-deleted
 // and restored. The student's ID is the code of the card they registered with, and never changes.
+// The form's input lives in ./student-input and the reads in ./student-reads; both are
+// re-exported here so callers import every student service from one place.
 
-export const STUDENT_TEXT_MAX = { fullName: 80, school: 80, address: 160, notes: 500 } as const;
-
-type Named = { name: string; nameEn: string | null };
-
-/** What `groupDisplayName` (src/lib/group-name.ts) needs; the client builds the name in its language. */
-export type GroupNameParts = {
-  level: Named;
-  subject: Named;
-  teacher: Named;
-  startTime: string;
-  weekdays: number[];
-};
-
-export type EnrollmentRow = {
-  id: string;
-  groupId: string;
-  group: GroupNameParts;
-  /** `YYYY-MM-DD` */
-  startDate: string;
-  endDate: string | null;
-  /** Piasters; null means the group's fee. */
-  monthlyFeeOverride: number | null;
-  /** The group's monthly fee, in piasters. */
-  groupFee: number;
-};
-
-export type StudentCardRow = {
-  code: string;
-  status: "blank" | "active" | "retired";
-  retiredReason: "lost" | "term" | null;
-  assignedAt: Date | null;
-  retiredAt: Date | null;
-};
-
-export type StudentDetail = {
-  id: string;
-  centerId: string;
-  centerName: string;
-  centerNameEn: string | null;
-  code: string;
-  fullName: string;
-  levelId: string;
-  levelName: string;
-  levelNameEn: string | null;
-  gender: "male" | "female" | null;
-  phone: string | null;
-  school: string | null;
-  address: string | null;
-  notes: string | null;
-  status: "active" | "inactive";
-  deleted: boolean;
-  createdAt: Date;
-  parent: {
-    id: string;
-    name: string;
-    phone: string;
-    phone2: string | null;
-    /** The parent's other visible students. */
-    siblings: { id: string; fullName: string; code: string }[];
-  };
-  /** Every card the student has held, oldest first. */
-  cards: StudentCardRow[];
-  /** Every enrolment, open and ended, newest start first. */
-  enrollments: EnrollmentRow[];
-  login: LoginSummary | null;
-  parentLogin: LoginSummary | null;
-};
-
-export type StudentRow = {
-  id: string;
-  code: string;
-  fullName: string;
-  levelName: string;
-  levelNameEn: string | null;
-  status: "active" | "inactive";
-  deleted: boolean;
-  parentPhone: string;
-  /** The groups of the open enrolments. */
-  groups: GroupNameParts[];
-  centerName: string;
-  centerNameEn: string | null;
-};
-
-export type StudentFilter = {
-  q?: string;
-  levelId?: string;
-  groupId?: string;
-  /** No status: active and inactive, not deleted. `deleted`: only soft-deleted ones. */
-  status?: "active" | "inactive" | "deleted";
-};
-
-// ---- Input ----
-
-const optionalText = (max: number) =>
-  z
-    .string("invalid")
-    .trim()
-    .max(max, "tooLong")
-    .optional()
-    .nullable()
-    .transform((v) => (v ? v : null));
-
-/** The student's own fields, shared by registration and editing. `parent` is parsed on its own. */
-const studentFields = {
-  fullName: z.string("required").trim().min(1, "required").max(STUDENT_TEXT_MAX.fullName, "tooLong"),
-  levelId: z.string("required").min(1, "required"),
-  parent: z.unknown(),
-  gender: z.preprocess(
-    (v) => (v === "" ? null : v),
-    z.enum(["male", "female"], "invalid").optional().nullable(),
-  ),
-  phone: optionalPhone,
-  school: optionalText(STUDENT_TEXT_MAX.school),
-  address: optionalText(STUDENT_TEXT_MAX.address),
-  notes: optionalText(STUDENT_TEXT_MAX.notes),
-};
-
-/** Piasters, a whole number ≥ 0; null or absent means the group's fee. */
-const feeOverride = z
-  .number("invalidAmount")
-  .int("invalidAmount")
-  .min(0, "invalidAmount")
-  .max(999_999_999, "invalidAmount")
-  .optional()
-  .nullable()
-  .transform((v) => v ?? null);
-
-const updateSchema = z.object(studentFields);
-const registerSchema = z.object({
-  ...studentFields,
-  code: z.string("required").min(1, "required"),
-  groups: z
-    .array(z.object({ groupId: z.string("invalid"), monthlyFeeOverride: feeOverride }), "invalid")
-    .optional()
-    .transform((gs) => {
-      // One enrolment per group: a repeated group keeps its last fee.
-      const byId = new Map<string, number | null>();
-      for (const g of gs ?? []) byId.set(g.groupId, g.monthlyFeeOverride);
-      return [...byId].map(([groupId, monthlyFeeOverride]) => ({ groupId, monthlyFeeOverride }));
-    }),
-});
-
-/** Parses the student fields and the parent choice together, so the form gets every field's error at once. */
-function parseStudentForm<T>(schema: z.ZodType<T>, input: unknown): { data: T; parent: ParentChoice } {
-  const errors: Record<string, ErrorPayload> = {};
-  let data: T | undefined;
-  let parent: ParentChoice | undefined;
-  try {
-    data = parseInput(schema, input, { maxLengths: STUDENT_TEXT_MAX });
-  } catch (err) {
-    if (!(err instanceof ValidationError)) throw err;
-    Object.assign(errors, err.fieldErrors);
-  }
-  try {
-    parent = parseParentChoice(typeof input === "object" && input !== null ? (input as { parent?: unknown }).parent : undefined);
-  } catch (err) {
-    if (!(err instanceof ValidationError)) throw err;
-    Object.assign(errors, err.fieldErrors);
-  }
-  if (data === undefined || parent === undefined) throw new ValidationError("invalid", errors);
-  return { data, parent };
-}
-
-/** A text field of a form, or undefined when it is missing or not text. */
-function formText(form: FormData, name: string): string | undefined {
-  const v = form.get(name);
-  return typeof v === "string" ? v : undefined;
-}
-
-/**
- * The student form's fields as `updateStudent` takes them. Field names: `fullName`, `levelId`,
- * `gender` (`male` | `female` | empty), `phone`, `school`, `address`, `notes`, and the parent as
- * `parentMode` (`link` | `new`) with `parentId` (link) or `parentName`, `parentPhone`,
- * `parentPhone2` (new). Field errors come back under these same names.
- */
-export function studentInputFromForm(form: FormData) {
-  const mode = formText(form, "parentMode");
-  const parent =
-    mode === "link"
-      ? { mode, parentId: formText(form, "parentId") }
-      : mode === "new"
-        ? {
-            mode,
-            name: formText(form, "parentName"),
-            phone: formText(form, "parentPhone"),
-            phone2: formText(form, "parentPhone2"),
-          }
-        : { mode };
-  return {
-    fullName: formText(form, "fullName"),
-    levelId: formText(form, "levelId"),
-    parent,
-    gender: formText(form, "gender"),
-    phone: formText(form, "phone"),
-    school: formText(form, "school"),
-    address: formText(form, "address"),
-    notes: formText(form, "notes"),
-  };
-}
-
-/**
- * The «طالب جديد» form as `registerStudent` takes it: `studentInputFromForm`'s fields plus
- * `code` and the groups as repeated `groupId` values, each with an optional fee override in
- * pounds under `fee:<groupId>` (empty: the group's fee). A fee that isn't money becomes NaN,
- * which the service refuses as `invalidAmount` on `groups`.
- */
-export function registerInputFromForm(form: FormData) {
-  const groupIds = form.getAll("groupId").filter((v): v is string => typeof v === "string");
-  return {
-    code: formText(form, "code"),
-    ...studentInputFromForm(form),
-    groups: groupIds.map((groupId) => {
-      const fee = formText(form, `fee:${groupId}`)?.trim();
-      return { groupId, monthlyFeeOverride: fee ? (parseMoneyToPiasters(fee) ?? Number.NaN) : null };
-    }),
-  };
-}
+export { STUDENT_TEXT_MAX, registerInputFromForm, studentInputFromForm } from "./student-input";
+export {
+  getStudent,
+  listStudents,
+  type EnrollmentRow,
+  type GroupNameParts,
+  type StudentCardRow,
+  type StudentDetail,
+  type StudentFilter,
+  type StudentRow,
+} from "./student-reads";
 
 // ---- Shared checks ----
 
@@ -336,7 +107,7 @@ export async function registerStudent(
 ): Promise<{ id: string; code: string }> {
   requirePermission(actor, "students.add");
   const centerId = requireWriteCenter(scope);
-  const { data, parent } = parseStudentForm(registerSchema, input);
+  const { data, parent } = parseRegistration(input);
   try {
     return await db.transaction(async (tx) => {
       const scanned = await readScannedCode(tx, centerId, data.code);
@@ -421,7 +192,7 @@ export async function updateStudent(
   input: unknown,
 ): Promise<void> {
   requirePermission(actor, "students.edit");
-  const { data, parent } = parseStudentForm(updateSchema, input);
+  const { data, parent } = parseStudentUpdate(input);
   try {
     await db.transaction(async (tx) => {
       const s = await lockStudent(tx, scope, id);
@@ -469,6 +240,8 @@ export async function setStudentActive(
   await db.transaction(async (tx) => {
     const s = await lockStudent(tx, scope, id);
     const status = active ? "active" : "inactive";
+    // Already so: nothing to change, nothing to record.
+    if (s.status === status) return;
     await tx
       .update(students)
       .set({ status })
@@ -494,12 +267,12 @@ export async function deleteStudent(db: Db, actor: Actor, scope: CenterScope, id
   requirePermission(actor, "students.delete");
   await db.transaction(async (tx) => {
     const s = await lockStudent(tx, scope, id);
-    if (s.deletedAt === null) {
-      await tx
-        .update(students)
-        .set({ deletedAt: sql`now()` })
-        .where(and(eq(students.id, s.id), eq(students.centerId, s.centerId)));
-    }
+    // Already deleted: nothing to change, nothing to record.
+    if (s.deletedAt !== null) return;
+    await tx
+      .update(students)
+      .set({ deletedAt: sql`now()` })
+      .where(and(eq(students.id, s.id), eq(students.centerId, s.centerId)));
     await endOpenEnrollments(tx, s);
     await syncStudentLoginBan(tx, { userId: s.userId, status: s.status, deleted: true });
     await recordActivity(tx, {
@@ -521,9 +294,13 @@ export async function deleteStudent(db: Db, actor: Actor, scope: CenterScope, id
  */
 export async function restoreStudent(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<void> {
   requirePermission(actor, "students.delete");
+  // The family being brought back, kept for the unique-index race below.
+  let revived: { centerId: string; phone: string } | null = null;
   try {
     await db.transaction(async (tx) => {
       const s = await lockStudent(tx, scope, id);
+      // Not deleted: nothing to change, nothing to record.
+      if (s.deletedAt === null) return;
       const [parent] = await tx
         .select({ id: parents.id, phone: parents.phone, deletedAt: parents.deletedAt, userId: parents.userId })
         .from(parents)
@@ -531,15 +308,21 @@ export async function restoreStudent(db: Db, actor: Actor, scope: CenterScope, i
         .for("update");
       if (parent && parent.deletedAt !== null) {
         const owner = await phoneOwner(tx, s.centerId, parent.phone);
-        if (owner) {
-          const payload: ErrorPayload = { code: "parentPhoneTaken", params: { parentId: owner } };
-          throw new ValidationError(payload);
-        }
+        if (owner) throw phoneTaken(owner);
+        revived = { centerId: s.centerId, phone: parent.phone };
         await tx
           .update(parents)
           .set({ deletedAt: null })
           .where(and(eq(parents.id, parent.id), eq(parents.centerId, s.centerId)));
         await liftDeletedParentBan(tx, parent.userId);
+        await recordActivity(tx, {
+          actor,
+          centerId: s.centerId,
+          action: "parent.restore",
+          entity: "parent",
+          entityId: parent.id,
+          details: { student: s.code },
+        });
       }
       await tx
         .update(students)
@@ -556,270 +339,13 @@ export async function restoreStudent(db: Db, actor: Actor, scope: CenterScope, i
       });
     });
   } catch (err) {
-    return translateDbError(err, PARENT_DB_ERRORS("parentPhone"));
-  }
-}
-
-// ---- Reads ----
-
-const groupParts = {
-  levelName: levels.name,
-  levelNameEn: levels.nameEn,
-  subjectName: subjects.name,
-  subjectNameEn: subjects.nameEn,
-  teacherName: teachers.name,
-  teacherNameEn: teachers.nameEn,
-  startTime: groups.startTime,
-  weekdays: groups.weekdays,
-};
-
-function toGroupParts(r: {
-  levelName: string;
-  levelNameEn: string | null;
-  subjectName: string;
-  subjectNameEn: string | null;
-  teacherName: string;
-  teacherNameEn: string | null;
-  startTime: string;
-  weekdays: number[];
-}): GroupNameParts {
-  return {
-    level: { name: r.levelName, nameEn: r.levelNameEn },
-    subject: { name: r.subjectName, nameEn: r.subjectNameEn },
-    teacher: { name: r.teacherName, nameEn: r.teacherNameEn },
-    startTime: hhmm(r.startTime),
-    weekdays: r.weekdays,
-  };
-}
-
-/** Enrolments with their groups' names, filtered by `where`. */
-function enrollmentQuery(db: Db, where: SQL) {
-  return db
-    .select({
-      id: enrollments.id,
-      studentId: enrollments.studentId,
-      groupId: enrollments.groupId,
-      startDate: enrollments.startDate,
-      endDate: enrollments.endDate,
-      monthlyFeeOverride: enrollments.monthlyFeeOverride,
-      groupFee: groups.monthlyFee,
-      ...groupParts,
-    })
-    .from(enrollments)
-    .innerJoin(groups, and(eq(groups.id, enrollments.groupId), eq(groups.centerId, enrollments.centerId)))
-    .innerJoin(levels, and(eq(levels.id, groups.levelId), eq(levels.centerId, groups.centerId)))
-    .innerJoin(subjects, and(eq(subjects.id, groups.subjectId), eq(subjects.centerId, groups.centerId)))
-    .innerJoin(teachers, and(eq(teachers.id, groups.teacherId), eq(teachers.centerId, groups.centerId)))
-    .where(where);
-}
-
-const loginOf = (row: { id: string; username: string; banned: boolean | null } | undefined): LoginSummary | null =>
-  row ? { userId: row.id, username: row.username, banned: row.banned === true } : null;
-
-async function loadLogin(db: Db, userId: string | null): Promise<LoginSummary | null> {
-  if (!userId) return null;
-  const [row] = await db
-    .select({ id: user.id, username: user.username, banned: user.banned })
-    .from(user)
-    .where(eq(user.id, userId));
-  return loginOf(row);
-}
-
-/** One student of the scope with parent, siblings, cards, enrolments and logins. Hidden: not found. */
-export async function getStudent(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<StudentDetail> {
-  requirePermission(actor, "students.view");
-  if (!isUuid(id)) throw new NotFoundError();
-  const [row] = await db
-    .select({
-      student: students,
-      levelName: levels.name,
-      levelNameEn: levels.nameEn,
-      centerName: centers.name,
-      centerNameEn: centers.nameEn,
-      parent: {
-        id: parents.id,
-        name: parents.name,
-        phone: parents.phone,
-        phone2: parents.phone2,
-        userId: parents.userId,
-      },
-    })
-    .from(students)
-    .innerJoin(levels, and(eq(levels.id, students.levelId), eq(levels.centerId, students.centerId)))
-    .innerJoin(parents, and(eq(parents.id, students.parentId), eq(parents.centerId, students.centerId)))
-    .innerJoin(centers, eq(centers.id, students.centerId))
-    .where(and(eq(students.id, id), centerFilter(students.centerId, scope), notHiddenStudent()));
-  if (!row) throw new NotFoundError();
-  const s = row.student;
-  assertInScope(scope, s.centerId);
-
-  const [siblings, cards, enrolled, login, parentLogin] = await Promise.all([
-    db
-      .select({ id: students.id, fullName: students.fullName, code: students.code })
-      .from(students)
-      .where(
-        and(
-          eq(students.parentId, row.parent.id),
-          eq(students.centerId, s.centerId),
-          sql`${students.id} <> ${s.id}`,
-          visibleStudent(),
-        ),
-      )
-      .orderBy(asc(students.fullName), asc(students.id)),
-    db
-      .select({
-        code: studentCards.code,
-        status: studentCards.status,
-        retiredReason: studentCards.retiredReason,
-        assignedAt: studentCards.assignedAt,
-        retiredAt: studentCards.retiredAt,
-      })
-      .from(studentCards)
-      .where(and(eq(studentCards.studentId, s.id), eq(studentCards.centerId, s.centerId)))
-      .orderBy(asc(studentCards.assignedAt), asc(studentCards.number)),
-    enrollmentQuery(db, and(eq(enrollments.studentId, s.id), eq(enrollments.centerId, s.centerId))!).orderBy(
-      desc(enrollments.startDate),
-      desc(enrollments.createdAt),
-    ),
-    loadLogin(db, s.userId),
-    loadLogin(db, row.parent.userId),
-  ]);
-
-  return {
-    id: s.id,
-    centerId: s.centerId,
-    centerName: row.centerName,
-    centerNameEn: row.centerNameEn,
-    code: s.code,
-    fullName: s.fullName,
-    levelId: s.levelId,
-    levelName: row.levelName,
-    levelNameEn: row.levelNameEn,
-    gender: s.gender,
-    phone: s.phone,
-    school: s.school,
-    address: s.address,
-    notes: s.notes,
-    status: s.status,
-    deleted: s.deletedAt !== null,
-    createdAt: s.createdAt,
-    parent: {
-      id: row.parent.id,
-      name: row.parent.name,
-      phone: row.parent.phone,
-      phone2: row.parent.phone2,
-      siblings,
-    },
-    cards,
-    enrollments: enrolled.map((e) => ({
-      id: e.id,
-      groupId: e.groupId,
-      group: toGroupParts(e),
-      startDate: e.startDate,
-      endDate: e.endDate,
-      monthlyFeeOverride: e.monthlyFeeOverride,
-      groupFee: e.groupFee,
-    })),
-    login,
-    parentLogin,
-  };
-}
-
-/** `q` as a student code (any accepted form), matched against the ID and every card the student ever held. */
-function codeMatches(q: string): SQL | null {
-  const parsed = parseScannedCode(q);
-  if (!parsed) return null;
-  const code = formatStudentCode(parsed.prefix, parsed.number);
-  return or(
-    eq(students.code, code),
-    sql`exists (
-      select 1 from ${studentCards}
-      where ${studentCards.studentId} = ${students.id} and ${studentCards.centerId} = ${students.centerId}
-        and ${studentCards.code} = ${code}
-    )`,
-  )!;
-}
-
-/**
- * The scope's students by name, at most 200. Hidden students never appear; deleted ones only
- * under `status: "deleted"`. `q` matches the name (Arabic folded both ways), the ID or any
- * card code the student ever had (scanner forms accepted), and the student's or parent's phone.
- */
-export async function listStudents(
-  db: Db,
-  actor: Actor,
-  scope: CenterScope,
-  filter: StudentFilter = {},
-): Promise<StudentRow[]> {
-  requirePermission(actor, "students.view");
-  const conds: SQL[] = [centerFilter(students.centerId, scope), notHiddenStudent()];
-  if (filter.status === "deleted") {
-    conds.push(isNotNull(students.deletedAt));
-  } else {
-    conds.push(isNull(students.deletedAt));
-    if (filter.status === "active" || filter.status === "inactive") conds.push(eq(students.status, filter.status));
-  }
-  if (isUuid(filter.levelId)) conds.push(eq(students.levelId, filter.levelId));
-  if (isUuid(filter.groupId)) {
-    conds.push(sql`exists (
-      select 1 from ${enrollments}
-      where ${enrollments.studentId} = ${students.id} and ${enrollments.centerId} = ${students.centerId}
-        and ${enrollments.groupId} = ${filter.groupId} and ${enrollments.endDate} is null
-    )`);
-  }
-  const q = filter.q?.trim();
-  if (q) {
-    const matches = [
-      nameMatches(students.fullName, q),
-      codeMatches(q),
-      phoneMatches([students.phone, parents.phone, parents.phone2], q),
-    ].filter((m): m is SQL => m !== null);
-    conds.push(matches.length ? or(...matches)! : sql`false`);
-  }
-
-  const rows = await db
-    .select({
-      id: students.id,
-      code: students.code,
-      fullName: students.fullName,
-      levelName: levels.name,
-      levelNameEn: levels.nameEn,
-      status: students.status,
-      deletedAt: students.deletedAt,
-      parentPhone: parents.phone,
-      centerName: centers.name,
-      centerNameEn: centers.nameEn,
-    })
-    .from(students)
-    .innerJoin(levels, and(eq(levels.id, students.levelId), eq(levels.centerId, students.centerId)))
-    .innerJoin(parents, and(eq(parents.id, students.parentId), eq(parents.centerId, students.centerId)))
-    .innerJoin(centers, eq(centers.id, students.centerId))
-    .where(and(...conds))
-    .orderBy(asc(students.fullName), asc(students.code))
-    .limit(LIST_LIMIT);
-
-  const groupsOf = new Map<string, GroupNameParts[]>();
-  if (rows.length > 0) {
-    const open = await enrollmentQuery(
-      db,
-      and(
-        inArray(
-          enrollments.studentId,
-          rows.map((r) => r.id),
-        ),
-        isNull(enrollments.endDate),
-      )!,
-    ).orderBy(asc(groups.startTime), asc(enrollments.id));
-    for (const e of open) {
-      const list = groupsOf.get(e.studentId) ?? [];
-      list.push(toGroupParts(e));
-      groupsOf.set(e.studentId, list);
+    // Another desk gave the phone to a new family between the check and the update: the
+    // same answer as the check's, with that family's id (looked up after the rollback).
+    const info = pgErrorInfo(err);
+    if (revived && info?.code === "23505" && info.constraint === "parents_center_phone_unique") {
+      const { centerId, phone } = revived;
+      throw phoneTaken(await phoneOwner(db, centerId, phone));
     }
+    throw err;
   }
-
-  return rows.map(({ deletedAt, ...r }) => ({
-    ...r,
-    deleted: deletedAt !== null,
-    groups: groupsOf.get(r.id) ?? [],
-  }));
 }

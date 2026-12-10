@@ -49,17 +49,17 @@ export type ParentDetail = {
 
 export type FoundParent = { id: string; name: string; children: { id: string; fullName: string }[] };
 
-/** `raw` as stored (digits only; `+20 10…`, Arabic digits and dashes accepted), or a `phoneInvalid` issue. */
+/** `raw` as stored (digits only; `+20 10…`, Arabic digits and dashes accepted), or a `phoneDigitsRange` issue. */
 function phoneDigits(raw: string, ctx: z.RefinementCtx): string {
   const p = normalizeParentPhone(raw);
   if (!p) {
-    ctx.addIssue({ code: "custom", message: "phoneInvalid" });
+    ctx.addIssue({ code: "custom", message: "phoneDigitsRange" });
     return z.NEVER;
   }
   return p.digits;
 }
 
-/** A required phone: empty is `required`, anything not 8-15 digits is `phoneInvalid`. */
+/** A required phone: empty is `required`, anything not 8-15 digits is `phoneDigitsRange`. */
 export const requiredPhone = z
   .string("required")
   .trim()
@@ -68,7 +68,7 @@ export const requiredPhone = z
 
 /** An optional phone: empty is null. */
 export const optionalPhone = z
-  .string("phoneInvalid")
+  .string("phoneDigitsRange")
   .trim()
   .optional()
   .nullable()
@@ -117,12 +117,15 @@ export function parseParentChoice(raw: unknown): ParentChoice {
   }
 }
 
-/** `parentPhoneTaken` on `field`, carrying the family's id when known so the form can offer to link it. */
-function phoneTaken(parentId: string | null, field: string): ValidationError {
+/**
+ * `parentPhoneTaken`, carrying the family's id when known so the form can offer to link it;
+ * also on `field` when the error belongs to a form field.
+ */
+export function phoneTaken(parentId: string | null, field?: string): ValidationError {
   const payload: ErrorPayload = parentId
     ? { code: "parentPhoneTaken", params: { parentId } }
     : { code: "parentPhoneTaken" };
-  return new ValidationError(payload, { [field]: payload });
+  return new ValidationError(payload, field ? { [field]: payload } : undefined);
 }
 
 /** The race the pre-check can't see: two desks adding one phone at once hit the unique index. */

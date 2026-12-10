@@ -244,6 +244,27 @@ describe("getStudent", () => {
 });
 
 describe("updateStudent", () => {
+  it("linking a deleted or hidden parent is not found, and nothing changes", async () => {
+    const s = await makeStudent(fx, "miami");
+    const deleted = await makeParent(fx, "miami", { name: "محذوف", phone: "01031310001" });
+    await fx.db.update(parents).set({ deletedAt: new Date() }).where(eq(parents.id, deleted.id));
+    const hidden = await makeParent(fx, "miami", { name: "مخفي", phone: "01031310002" });
+    const [cleanup] = await fx.db
+      .insert(termCleanups)
+      .values({ centerId: fx.miamiId, purgeAfter: new Date(Date.now() + 864e5) })
+      .returning();
+    await fx.db.update(parents).set({ cleanupId: cleanup.id }).where(eq(parents.id, hidden.id));
+    for (const parentId of [deleted.id, hidden.id]) {
+      const err = await failure(
+        updateStudent(fx.db, editor, miami, s.id, { fullName: "x", levelId: s.levelId, parent: { mode: "link", parentId } }),
+      );
+      expect(err, parentId).toBeInstanceOf(NotFoundError);
+    }
+    const [row] = await fx.db.select().from(students).where(eq(students.id, s.id));
+    expect(row.parentId).toBe(s.parentId);
+    expect(await fx.db.select().from(activityLog).where(eq(activityLog.entityId, s.id))).toEqual([]);
+  });
+
   it("changes the fields and the parent link, never the code, and records one activity row", async () => {
     const s = await makeStudent(fx, "miami", { name: "قديم" });
     const other = await makeParent(fx, "miami", { name: "أب تاني", phone: "01044445555" });
@@ -352,9 +373,15 @@ describe("setStudentActive, deleteStudent, restoreStudent", () => {
     const g = await makeGroup(fx, "miami");
     const e = await enrol(s.id, g.id);
     const loginId = await makeLogin(fx, "miami", { studentId: s.id }, `m${s.code.slice(2)}`);
+    await fx.db
+      .insert(session)
+      .values({ id: "s-deleted", token: "t-deleted", userId: loginId, expiresAt: new Date(Date.now() + 864e5) });
 
     expect(await failure(deleteStudent(fx.db, editor, miami, s.id))).toBeInstanceOf(ForbiddenError);
+    expect(await fx.db.select().from(session).where(eq(session.userId, loginId))).toHaveLength(1);
     await deleteStudent(fx.db, deleter, miami, s.id);
+    // The login is signed out at once.
+    expect(await fx.db.select().from(session).where(eq(session.userId, loginId))).toEqual([]);
     const [row] = await fx.db.select().from(students).where(eq(students.id, s.id));
     expect(row.deletedAt).not.toBeNull();
     const today = cairoDate(new Date());
@@ -391,6 +418,8 @@ describe("setStudentActive, deleteStudent, restoreStudent", () => {
     await fx.db.update(parents).set({ deletedAt: new Date() }).where(eq(parents.id, parent.id));
     await restoreStudent(fx.db, owner, miami, s.id);
     expect((await fx.db.select().from(parents).where(eq(parents.id, parent.id)))[0].deletedAt).toBeNull();
+    const parentLog = await fx.db.select().from(activityLog).where(eq(activityLog.entityId, parent.id));
+    expect(parentLog.map((l) => [l.action, l.centerId, l.userId])).toEqual([["parent.restore", fx.miamiId, owner.userId]]);
 
     // Unless the phone now belongs to another family: then the restore is refused.
     const s2 = await makeStudent(fx, "miami", { parentId: parent.id });
@@ -401,6 +430,27 @@ describe("setStudentActive, deleteStudent, restoreStudent", () => {
     const err = await failure(restoreStudent(fx.db, owner, miami, s2.id));
     expect((err as ValidationError).payload).toEqual({ code: "parentPhoneTaken", params: { parentId: newcomer.id } });
     expect((await fx.db.select().from(students).where(eq(students.id, s2.id)))[0].deletedAt).not.toBeNull();
+  });
+
+  it("no-op calls change nothing and record nothing: same-state setStudentActive, deleting a deleted or restoring a live student", async () => {
+    const s = await makeStudent(fx, "miami");
+    const actions = async () =>
+      (await fx.db.select().from(activityLog).where(eq(activityLog.entityId, s.id))).map((l) => l.action);
+    const row = async () => (await fx.db.select().from(students).where(eq(students.id, s.id)))[0];
+
+    await setStudentActive(fx.db, owner, miami, s.id, true);
+    await restoreStudent(fx.db, owner, miami, s.id);
+    expect(await actions()).toEqual([]);
+
+    await setStudentActive(fx.db, owner, miami, s.id, false);
+    await setStudentActive(fx.db, owner, miami, s.id, false);
+    expect(await actions()).toEqual(["student.deactivate"]);
+
+    await deleteStudent(fx.db, owner, miami, s.id);
+    const deletedAt = (await row()).deletedAt;
+    await deleteStudent(fx.db, owner, miami, s.id);
+    expect((await row()).deletedAt).toEqual(deletedAt);
+    expect(await actions()).toEqual(["student.deactivate", "student.delete"]);
   });
 
   it("writes to another branch's or a hidden student are not found", async () => {
