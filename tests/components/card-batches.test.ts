@@ -117,9 +117,9 @@ describe("CardBatchesManager", () => {
     expect(hasButton(html, en.client.cards.proof)).toBe(true);
     expect(html).toContain('aria-label="Download a proof of the cards \u2068M-005001\u2069 to \u2068M-010000\u2069"');
     expect(hasButton(render({ canCreate: true }, "ar"), ar.client.cards.proof)).toBe(true);
-    // Nothing is being built, so no progress and no missing-phone note.
+    // Nothing has been built, so no missing-phone note and no file list.
     expect(html).not.toContain(en.client.cards.branchPhoneMissing);
-    expect(html).not.toContain(en.client.cards.severalDownloads);
+    expect(html).not.toContain('role="region"');
   });
 });
 

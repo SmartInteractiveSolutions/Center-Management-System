@@ -149,7 +149,7 @@ export function frontSvg(b: { branchName: string; text: CardArtworkText; assets:
 }
 
 /**
- * The back's static layer (A2): the dark panel with the QR's cream box and white square,
+ * The back's static layer (A2): the dark panel with the QR's white box,
  * «وجّه الكاميرا هنا», and the cream side with the name, «كارت الطالب · فرع …», the
  * barcode's white box and the two closing lines. The QR, the ID and the bars are left out.
  */
@@ -159,7 +159,7 @@ export function backStaticSvg(b: {
   text: CardArtworkText;
   assets: CardAssets;
 }): string {
-  const { panel, qrBox, qr, cameraHint, side, wordmark, branchLine: line, barcodeBox, notes } = BACK_SLOTS;
+  const { panel, qrBox, cameraHint, side, wordmark, branchLine: line, barcodeBox, notes } = BACK_SLOTS;
   const right = s(side.right);
   const wordmarkW = s(wordmark.width);
   const [beforePhone, afterPhone = ""] = b.text.ifFound.split("{phone}");
@@ -178,8 +178,7 @@ export function backStaticSvg(b: {
     bleedRect("#FFF6EA") +
     `<rect x="${-BLEED}" y="${-BLEED}" width="${num(BLEED + s(panel.width))}" height="${num(PAGE_H)}" fill="url(#panel)"/>` +
     `<rect x="${s(panel.width)}" y="${-BLEED}" width="${s(panel.stripe)}" height="${num(PAGE_H)}" fill="#F7941D"/>` +
-    `<rect x="${s(qrBox.x)}" y="${s(qrBox.y)}" width="${s(qrBox.size)}" height="${s(qrBox.size)}" rx="${s(qrBox.radius)}" fill="#FFF6EA"/>` +
-    `<rect x="${s(qr.x)}" y="${s(qr.y)}" width="${s(qr.size)}" height="${s(qr.size)}" fill="#FFFFFF"/>` +
+    `<rect x="${s(qrBox.x)}" y="${s(qrBox.y)}" width="${s(qrBox.size)}" height="${s(qrBox.size)}" rx="${s(qrBox.radius)}" fill="#FFFFFF"/>` +
     `<text x="${s(cameraHint.centerX)}" y="${s(cameraHint.baseline)}" font-size="${s(cameraHint.size)}" direction="rtl" ` +
     `text-anchor="middle" fill="#FFF6EA" fill-opacity=".75">${esc(b.text.pointCamera)}</text>` +
     `<image href="${esc(b.assets.wordmarkLight)}" x="${num(right - wordmarkW)}" y="${s(wordmark.top)}" ` +

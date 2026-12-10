@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { CARD_MM, idsCsv, pageSizePt, partRanges, rasterSizePx } from "@/lib/cards/layout";
+import { qrModules } from "@/lib/cards/codes";
+import { BACK_SLOTS, CARD_MM, idsCsv, pageSizePt, partRanges, rasterSizePx } from "@/lib/cards/layout";
 
 describe("card geometry", () => {
   it("is CR80 with 2 mm bleed: 89.6 × 58 mm in points", () => {
@@ -11,6 +12,19 @@ describe("card geometry", () => {
 
   it("rasterises the bleed page at 600 dpi", () => {
     expect(rasterSizePx()).toEqual({ width: 2117, height: 1370 });
+  });
+});
+
+describe("the QR's place on the back", () => {
+  it("is centred in its box with at least 2.5 modules of quiet zone, for the longest ID", () => {
+    const { qr, qrBox } = BACK_SLOTS;
+    const modules = qrModules("ABC-999999").length;
+    const margin = qr.x - qrBox.x;
+    expect(qr.y - qrBox.y).toBeCloseTo(margin, 6);
+    expect(qrBox.x + qrBox.size - (qr.x + qr.size)).toBeCloseTo(margin, 6);
+    expect(margin / (qr.size / modules)).toBeGreaterThanOrEqual(2.5);
+    // Still the big QR of design A2.
+    expect(qr.size).toBeGreaterThanOrEqual(96 / 5);
   });
 });
 

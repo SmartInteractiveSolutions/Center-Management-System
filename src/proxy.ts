@@ -23,5 +23,5 @@ export const config = {
   // Any other path, dotted or not, gets a locale. Adding a top-level entry to `public/`,
   // or a metadata file to `src/app` (manifest, icon, ...), means adding it here
   // (tests/proxy.test.ts fails until you do).
-  matcher: ["/((?!api/|api$|_next/|brand/|favicon\\.ico$|robots\\.txt$|sitemap\\.xml$).*)"],
+  matcher: ["/((?!api/|api$|_next/|brand/|fonts/|favicon\\.ico$|robots\\.txt$|sitemap\\.xml$).*)"],
 };

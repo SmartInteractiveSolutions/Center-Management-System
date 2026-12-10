@@ -1,6 +1,10 @@
+import fontkit from "@pdf-lib/fontkit";
 import {
+  PDFArray,
+  PDFDict,
   PDFDocument,
-  StandardFonts,
+  PDFName,
+  TextRenderingMode,
   appendBezierCurve,
   beginText,
   closePath,
@@ -18,6 +22,7 @@ import {
   setLineWidth,
   setStrokingRgbColor,
   setTextMatrix,
+  setTextRenderingMode,
   showText,
   stroke,
   type PDFFont,
@@ -32,7 +37,9 @@ import { BACK_SLOTS, CARD_MM, PT_PER_MM, SAFE_MM, cardToPagePt, pageSizePt } fro
  * The print-shop PDFs, assembled with pdf-lib (browser and node). Each page is the card plus
  * its bleed. The artwork arrives as one PNG per side, embedded once per file; on the backs,
  * each card's QR, ID and Code 128 are drawn over it as vectors, so they stay sharp at any
- * print resolution. The ID is ASCII, so it is set in the built-in Helvetica Bold.
+ * print resolution. The ID is set in Geist (OFL, `public/fonts`), embedded as a subset so a
+ * print shop's preflight finds every font in the file; it is filled and stroked in the
+ * same orange for a bold weight.
  */
 
 type Rgb = [number, number, number];
@@ -47,10 +54,14 @@ const SAFE_COLOR = hex("#00A3E0");
 
 const mm = (v: number) => v * PT_PER_MM;
 
+/** The ID's outline, in points: with the fill, it reads as bold. */
+const ID_STROKE_PT = 0.3;
+
 async function newDocument(): Promise<PDFDocument> {
   const doc = await PDFDocument.create();
   doc.setCreator("Saqr");
   doc.setProducer("Saqr");
+  doc.registerFontkit(fontkit);
   return doc;
 }
 
@@ -132,12 +143,12 @@ function barcodeOps(code: string): PDFOperator[] {
   ];
 }
 
-/** The ID, centred under the QR with the mockup's letter spacing; a long prefix shrinks to fit. */
+/** The ID, centred under the QR with the mockup's letter spacing; a long prefix shrinks to fit (outline included). */
 function idOps(page: PDFPage, font: PDFFont, code: string): PDFOperator[] {
   const { centerX, baseline, size, tracking, maxWidth } = BACK_SLOTS.id;
   const gaps = code.length - 1;
-  const natural = font.widthOfTextAtSize(code, mm(size)) + mm(tracking) * gaps;
-  const scale = Math.min(1, mm(maxWidth) / natural);
+  const natural = font.widthOfTextAtSize(code, mm(size)) + mm(tracking) * gaps + ID_STROKE_PT;
+  const scale = Math.min(1, (mm(maxWidth) - ID_STROKE_PT) / (natural - ID_STROKE_PT));
   const fontSize = mm(size) * scale;
   const spacing = mm(tracking) * scale;
   const width = font.widthOfTextAtSize(code, fontSize) + spacing * gaps;
@@ -146,6 +157,9 @@ function idOps(page: PDFPage, font: PDFFont, code: string): PDFOperator[] {
   return [
     beginText(),
     setFillingRgbColor(...ID_ORANGE),
+    setStrokingRgbColor(...ID_ORANGE),
+    setLineWidth(ID_STROKE_PT),
+    setTextRenderingMode(TextRenderingMode.FillAndOutline),
     setFontAndSize(key, fontSize),
     setCharacterSpacing(spacing),
     setTextMatrix(1, 0, 0, 1, origin.x - width / 2, origin.y),
@@ -164,15 +178,45 @@ function drawBack(page: PDFPage, font: PDFFont, code: string): void {
   );
 }
 
-async function addBacks(doc: PDFDocument, png: Uint8Array, codes: string[], proof: boolean): Promise<void> {
+type Backs = { codes: string[]; staticBackPng: Uint8Array; idFont: Uint8Array; proof?: boolean };
+
+/** Six capital letters from the text the subset holds, as the PDF spec names a font subset. */
+function subsetTag(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+  let tag = "";
+  for (let i = 0; i < 6; i++) {
+    tag += String.fromCharCode(65 + ((hash >>> 0) % 26));
+    hash = Math.imul(hash ^ i, 0x01000193);
+  }
+  return tag;
+}
+
+/**
+ * Writes the embedded subset out now and names it `ABCDEF+Geist-Regular` (pdf-lib's own
+ * `Geist-Regular-2000` lacks the subset tag that preflight checks expect).
+ */
+async function tagSubset(doc: PDFDocument, font: PDFFont, text: string): Promise<void> {
+  await doc.flush();
+  const type0 = doc.context.lookup(font.ref, PDFDict);
+  const base = type0.lookup(PDFName.of("BaseFont"), PDFName).decodeText().replace(/-\d+$/, "");
+  const name = PDFName.of(`${subsetTag(text)}+${base}`);
+  type0.set(PDFName.of("BaseFont"), name);
+  const cidFont = type0.lookup(PDFName.of("DescendantFonts"), PDFArray).lookup(0, PDFDict);
+  cidFont.set(PDFName.of("BaseFont"), name);
+  cidFont.lookup(PDFName.of("FontDescriptor"), PDFDict).set(PDFName.of("FontName"), name);
+}
+
+async function addBacks(doc: PDFDocument, { codes, staticBackPng, idFont, proof }: Backs): Promise<void> {
   if (codes.length === 0) throw new RangeError("no codes");
-  const art = await doc.embedPng(png);
-  const font = await doc.embedFont(StandardFonts.HelveticaBold);
+  const art = await doc.embedPng(staticBackPng);
+  const font = await doc.embedFont(idFont, { subset: true });
   for (const code of codes) {
     const page = addArtworkPage(doc, art);
     drawBack(page, font, code);
     if (proof) drawGuides(page);
   }
+  await tagSubset(doc, font, codes.join(","));
 }
 
 async function addFront(doc: PDFDocument, png: Uint8Array, proof: boolean): Promise<void> {
@@ -187,26 +231,17 @@ export async function buildFrontPdf(input: { staticFrontPng: Uint8Array; proof?:
   return doc.save();
 }
 
-/** A `back-….pdf` part: one page per code, in order, the static back embedded once. */
-export async function buildBackPdf(input: {
-  codes: string[];
-  staticBackPng: Uint8Array;
-  proof?: boolean;
-}): Promise<Uint8Array> {
+/** A `back-….pdf` part: one page per code, in order, the static back and the font embedded once. */
+export async function buildBackPdf(input: Backs): Promise<Uint8Array> {
   const doc = await newDocument();
-  await addBacks(doc, input.staticBackPng, input.codes, input.proof ?? false);
+  await addBacks(doc, input);
   return doc.save();
 }
 
 /** The front, then a back per code: `proof.pdf` (with guides) and a single card's reprint. */
-export async function buildCardPdf(input: {
-  staticFrontPng: Uint8Array;
-  staticBackPng: Uint8Array;
-  codes: string[];
-  proof?: boolean;
-}): Promise<Uint8Array> {
+export async function buildCardPdf(input: Backs & { staticFrontPng: Uint8Array }): Promise<Uint8Array> {
   const doc = await newDocument();
   await addFront(doc, input.staticFrontPng, input.proof ?? false);
-  await addBacks(doc, input.staticBackPng, input.codes, input.proof ?? false);
+  await addBacks(doc, input);
   return doc.save();
 }

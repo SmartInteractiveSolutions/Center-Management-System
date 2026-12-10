@@ -61,9 +61,9 @@ describe("qrModules", () => {
     expect(() => new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(qrBitmap(blank, 4, 4))))).toThrow();
   });
 
-  it("still decodes inside the card's cream box: 1.5 light modules, then the dark panel", () => {
-    // Back A2: the 106 px QR (21 modules, ~5 px each) sits 8 px inside the cream box.
-    const bitmap = new BinaryBitmap(new HybridBinarizer(qrBitmap(qrModules("ABC-999999"), 4, 1.5, 6)));
+  it("still decodes in the card's white box: 2.5 light modules, then the dark panel", () => {
+    // Back A2: the QR's white quiet zone is at least 2.5 modules (layout test), then the dark panel.
+    const bitmap = new BinaryBitmap(new HybridBinarizer(qrBitmap(qrModules("ABC-999999"), 4, 2.5, 6)));
     expect(new QRCodeReader().decode(bitmap).getText()).toBe("ABC-999999");
   });
 });

@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { DownloadIcon, FileCheckIcon, Loader2Icon, PrinterIcon } from "lucide-react";
+import { DownloadIcon, FileCheckIcon, FileDownIcon, Loader2Icon, PrinterIcon } from "lucide-react";
 import { toast } from "sonner";
 import { getBatchPrintDataAction } from "@/app/[lang]/(admin)/admin/cards/actions";
 import { Button } from "@/components/ui/button";
@@ -11,10 +11,94 @@ import { formatError } from "@/i18n/format-error";
 import { formatNumber } from "@/i18n/format";
 import { useI18n } from "@/i18n/I18nProvider";
 import { interpolate, isolate } from "@/i18n/interpolate";
-import type { PrintProgress } from "@/lib/cards/print-files";
+import type { ErrorPayload } from "@/lib/errors";
+import type { PrintFile, PrintProgress } from "@/lib/cards/print-files";
 
 /** The builder (pdf-lib, the codes, the artwork) loads only when a file is asked for. */
 const loadBuilder = () => import("@/lib/cards/print-files");
+
+export type PrintOutcome =
+  | { kind: "failed"; error: ErrorPayload }
+  | { kind: "phoneMissing" }
+  | { kind: "files"; files: PrintFile[] };
+
+/**
+ * Builds a batch's files: all of them (`front.pdf`, the `back-….pdf` parts, `ids.csv`, in
+ * that order), or only `proof.pdf`. A branch without a phone stops before the builder is
+ * even loaded. `load` is the builder's loader, replaceable in tests.
+ */
+export async function prepareBatchPrint(
+  batchId: string,
+  mode: "batch" | "proof",
+  onProgress: (p: PrintProgress) => void,
+  load: typeof loadBuilder = loadBuilder,
+): Promise<PrintOutcome> {
+  const res = await getBatchPrintDataAction(batchId);
+  if (!res.ok) return { kind: "failed", error: res.error };
+  const { branchPhone } = res.data;
+  if (!branchPhone) return { kind: "phoneMissing" };
+  const builder = await load();
+  const data = { ...res.data, branchPhone };
+  if (mode === "proof") return { kind: "files", files: [await builder.buildProofFile(batchId, data)] };
+  return { kind: "files", files: await builder.buildBatchFiles(batchId, data, onProgress) };
+}
+
+/** Saves one file straight away: a proof or a reprint is a single download. */
+function saveNow(file: PrintFile): void {
+  const url = URL.createObjectURL(file.blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = file.name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  // Revoked later: the download may still be reading it.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+export type FileLink = { name: string; url: string };
+
+/**
+ * The built files as links, one click per file: a click is a user gesture, so the browser
+ * never holds back a burst of downloads, and any file can be saved again.
+ */
+export function PrintFileList({ files, label, onClose }: { files: FileLink[]; label: string; onClose: () => void }) {
+  const { t } = useI18n();
+  return (
+    <div role="region" aria-label={label} className="flex w-full flex-col gap-2 rounded-lg bg-muted p-3">
+      <ol className="grid gap-1 text-sm">
+        {files.map((f) => (
+          <li key={f.name}>
+            <a
+              href={f.url}
+              download={f.name}
+              className="inline-flex items-center gap-2 font-bold underline underline-offset-4"
+            >
+              <FileDownIcon aria-hidden className="size-4" />
+              <bdi dir="ltr">{f.name}</bdi>
+            </a>
+          </li>
+        ))}
+      </ol>
+      <Button variant="ghost" size="sm" className="self-start" onClick={onClose}>
+        {t.cards.closeFiles}
+      </Button>
+    </div>
+  );
+}
+
+/** The branch has no phone, which goes on every back: nothing is built, and here is where to add one. */
+export function PhoneMissingNote() {
+  const { t, locale } = useI18n();
+  return (
+    <p role="alert" className="text-sm text-destructive">
+      {t.cards.branchPhoneMissing}{" "}
+      <Link href={localizePath(locale, "/admin/branches")} className="font-bold underline underline-offset-4">
+        {t.cards.branchPhoneLink}
+      </Link>
+    </p>
+  );
+}
 
 /** Runs one build at a time: busy state, a live progress line, and the missing-phone note. */
 function usePrintJob() {
@@ -39,27 +123,26 @@ function usePrintJob() {
   return { busy, status, setStatus, phoneMissing, setPhoneMissing, run };
 }
 
-/** The button, its progress line and, when the branch has no phone, the note with a link to Branches. */
+/** The button, its progress line, then whatever the last build left: the note or the file list. */
 function PrintShell({
   label,
   ariaLabel,
   icon,
   busy,
   status,
-  hint,
   phoneMissing,
   onClick,
+  children,
 }: {
   label: string;
   ariaLabel: string;
   icon: ReactNode;
   busy: boolean;
   status: string;
-  hint?: string;
   phoneMissing: boolean;
   onClick: () => void;
+  children?: ReactNode;
 }) {
-  const { t, locale } = useI18n();
   return (
     <div className="flex max-w-xs flex-col items-end gap-1">
       <Button variant="outline" size="sm" aria-label={ariaLabel} disabled={busy} onClick={onClick}>
@@ -69,23 +152,17 @@ function PrintShell({
       <p role="status" aria-live="polite" className="text-xs text-muted-foreground">
         {busy ? status : ""}
       </p>
-      {busy && hint && <p className="text-xs text-muted-foreground">{hint}</p>}
-      {phoneMissing && (
-        <p role="alert" className="text-sm text-destructive">
-          {t.cards.branchPhoneMissing}{" "}
-          <Link href={localizePath(locale, "/admin/branches")} className="font-bold underline underline-offset-4">
-            {t.cards.branchPhoneLink}
-          </Link>
-        </p>
-      )}
+      {phoneMissing && <PhoneMissingNote />}
+      {children}
     </div>
   );
 }
 
 /**
- * «نزّل ملفات الطباعة» for a batch: `front.pdf`, the backs in parts of 500, then `ids.csv`,
- * with «part 3 of 10» as it goes. `mode: "proof"` saves only `proof.pdf`: the front and the
- * first four backs, with cut guides. A branch without a phone builds nothing.
+ * «نزّل ملفات الطباعة» for a batch: builds `front.pdf`, the backs in parts of 500 and
+ * `ids.csv` («part 3 of 10» as it goes), then lists them to save one by one. `mode:
+ * "proof"` saves `proof.pdf` straight away: the front and the first four backs, with cut
+ * guides. A branch without a phone builds nothing.
  */
 export function PrintFilesButton({
   batchId,
@@ -102,6 +179,17 @@ export function PrintFilesButton({
   const s = t.cards;
   const job = usePrintJob();
   const range = { first: isolate(firstCode), last: isolate(lastCode) };
+  const [links, setLinks] = useState<FileLink[] | null>(null);
+
+  // The list's object URLs live until it closes, or the page leaves.
+  const shown = useRef<FileLink[] | null>(null);
+  const revoke = (list: FileLink[] | null) => list?.forEach((f) => URL.revokeObjectURL(f.url));
+  const showLinks = (next: FileLink[] | null) => {
+    revoke(shown.current);
+    shown.current = next;
+    setLinks(next);
+  };
+  useEffect(() => () => revoke(shown.current), []);
 
   const progressText = (p: PrintProgress) =>
     p.step === "front"
@@ -112,25 +200,23 @@ export function PrintFilesButton({
 
   const onClick = () =>
     job.run(async () => {
+      if (mode === "batch") showLinks(null);
       job.setStatus(mode === "proof" ? s.progressProof : s.progressFront);
-      const res = await getBatchPrintDataAction(batchId);
-      if (!res.ok) {
-        toast.error(formatError(t.errors, locale, res.error));
+      const outcome = await prepareBatchPrint(batchId, mode, (p) => job.setStatus(progressText(p)));
+      if (outcome.kind === "failed") {
+        toast.error(formatError(t.errors, locale, outcome.error));
         return null;
       }
-      const { branchPhone } = res.data;
-      if (!branchPhone) {
+      if (outcome.kind === "phoneMissing") {
         job.setPhoneMissing(true);
         return null;
       }
-      const builder = await loadBuilder();
-      const data = { ...res.data, branchPhone };
       if (mode === "proof") {
-        await builder.downloadProof(data);
+        saveNow(outcome.files[0]);
         return s.proofDownloaded;
       }
-      await builder.downloadBatchFiles(data, (p) => job.setStatus(progressText(p)));
-      return s.downloaded;
+      showLinks(outcome.files.map((f) => ({ name: f.name, url: URL.createObjectURL(f.blob) })));
+      return interpolate(s.filesReady, { count: formatNumber(outcome.files.length, locale) });
     });
 
   return (
@@ -140,10 +226,13 @@ export function PrintFilesButton({
       icon={mode === "proof" ? <FileCheckIcon aria-hidden /> : <DownloadIcon aria-hidden />}
       busy={job.busy}
       status={job.status}
-      hint={mode === "batch" ? s.severalDownloads : undefined}
       phoneMissing={job.phoneMissing}
       onClick={onClick}
-    />
+    >
+      {links && (
+        <PrintFileList files={links} label={interpolate(s.filesListLabel, range)} onClose={() => showLinks(null)} />
+      )}
+    </PrintShell>
   );
 }
 
@@ -169,7 +258,7 @@ export function PrintSingleCardButton({
       }
       job.setStatus(s.progressFront);
       const builder = await loadBuilder();
-      await builder.downloadSingleCard({ code, branchName, branchPhone });
+      saveNow(await builder.buildSingleCardFile({ code, branchName, branchPhone }));
       return s.cardDownloaded;
     });
 

@@ -57,10 +57,13 @@ export function cardToPagePt(xMm: number, yMm: number): { x: number; y: number }
 export const BACK_SLOTS = {
   /** The dark panel on the left, and the orange line on its edge. */
   panel: { width: px(170), stripe: px(4) },
-  /** The cream box in the dark panel, holding the QR on white. */
+  /** The white box in the dark panel (the mockup's 122 px box), holding the QR. */
   qrBox: { x: px(24), y: px(28), size: px(122), radius: px(12) },
-  /** The QR itself: its modules fill this square edge to edge (the box's padding is the quiet zone). */
-  qr: { x: px(32), y: px(36), size: px(106) },
+  /**
+   * The QR itself, its modules edge to edge, centred in the box: 96 px rather than the
+   * mockup's 106, so the white around it is a quiet zone of 13 px, 2.8 modules (ruling R11).
+   */
+  qr: { x: px(37), y: px(41), size: px(96) },
   /** The ID under the QR, centred, in Helvetica Bold; shrunk if a long prefix would overflow. */
   id: { centerX: px(85), baseline: px(176.5), size: px(19), tracking: px(2), maxWidth: px(118) },
   /** «وجّه الكاميرا هنا», centred under the ID. */

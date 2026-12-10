@@ -1,9 +1,10 @@
 import { CARD_FONT_FAMILY, type CardAssets } from "./artwork";
 
 /**
- * Browser only: turns the card's SVG artwork into PNGs, and gathers what the SVG must carry
- * inline. An SVG drawn to a canvas is an isolated image: it can't load files or see the
- * page's fonts, so the brand files and the page's own Cairo are inlined as data: URLs.
+ * Browser only: turns the card's SVG artwork into PNGs, and loads what the SVG must carry
+ * inline, plus the PDF's ID font. An SVG drawn to a canvas is an isolated image: it can't
+ * load files or see the page's fonts, so the brand files and the page's own Cairo are
+ * inlined as data: URLs.
  */
 
 const ASSETS = {
@@ -11,6 +12,7 @@ const ASSETS = {
   wordmarkDark: "/brand/card/saqr-wordmark-nobranch-dark.svg",
   wordmarkLight: "/brand/card/saqr-wordmark-nobranch-light.svg",
 } as const;
+const ID_FONT = "/fonts/Geist-Regular.ttf";
 
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -56,14 +58,35 @@ function fontFaceRules(): { rule: CSSFontFaceRule; base: string }[] {
 }
 
 /**
+ * Whether a CSS `unicode-range` covers a code point (`U+600-6FF`, `U+6??`, `U+0-FF`, …).
+ * An empty range covers everything, as in CSS.
+ */
+export function coversCodePoint(range: string, cp: number): boolean {
+  if (!range.trim()) return true;
+  return range.split(",").some((token) => {
+    const m = /^\s*U\+([0-9A-F?]+)(?:-([0-9A-F]+))?\s*$/i.exec(token);
+    if (!m) return false;
+    const low = parseInt(m[1].replace(/\?/g, "0"), 16);
+    const high = parseInt(m[2] ?? m[1].replace(/\?/g, "F"), 16);
+    return cp >= low && cp <= high;
+  });
+}
+
+/** Characters the card can't do without: an Arabic letter (kaf) and a digit. */
+const MUST_COVER = [0x0643, 0x0030];
+
+/**
  * The page's Cairo (loaded by `next/font` as `--font-cairo`) as `@font-face` rules with the
  * files inlined, under `CARD_FONT_FAMILY`. Each file is one variable font, so it is declared
- * once with the span of weights the page uses it for. Empty when Cairo can't be found or
- * read: the artwork then falls back to the system's Arabic face.
+ * once with the span of weights the page uses it for.
+ *
+ * Throws when Cairo can't be found, fetched or read, or doesn't cover Arabic and digits:
+ * a card must never be printed in whatever fallback face the admin's computer has. Each
+ * file is also loaded as a `FontFace` here, which proves it parses before any render.
  */
 export async function inlineCairoCss(): Promise<string> {
   const family = unquote(getComputedStyle(document.documentElement).getPropertyValue("--font-cairo").split(",")[0] ?? "");
-  if (!family) return "";
+  if (!family) throw new Error("the page has no Cairo");
   const files = new Map<string, { weights: number[]; range: string; style: string }>();
   for (const { rule, base } of fontFaceRules()) {
     if (unquote(rule.style.getPropertyValue("font-family")) !== family) continue;
@@ -78,22 +101,24 @@ export async function inlineCairoCss(): Promise<string> {
     file.weights.push(...weightsOf(rule.style.getPropertyValue("font-weight") || "400"));
     files.set(url, file);
   }
-  try {
-    const faces = await Promise.all(
-      [...files].map(async ([url, { weights, range, style }]) => {
-        const min = Math.min(...weights);
-        const max = Math.max(...weights);
-        const weight = min === max ? `${min}` : `${min} ${max}`;
-        return (
-          `@font-face{font-family:${CARD_FONT_FAMILY};font-style:${style};font-weight:${weight};` +
-          `src:url(${await fetchDataUrl(url)});${range ? `unicode-range:${range};` : ""}}`
-        );
-      }),
-    );
-    return faces.join("");
-  } catch {
-    return "";
+  const ranges = [...files.values()].map((f) => f.range);
+  if (!MUST_COVER.every((cp) => ranges.some((range) => coversCodePoint(range, cp)))) {
+    throw new Error("Cairo's files don't cover the card's text");
   }
+  const faces = await Promise.all(
+    [...files].map(async ([url, { weights, range, style }]) => {
+      const data = await fetchDataUrl(url);
+      await new FontFace(`${CARD_FONT_FAMILY}-check`, `url(${data})`).load();
+      const min = Math.min(...weights);
+      const max = Math.max(...weights);
+      const weight = min === max ? `${min}` : `${min} ${max}`;
+      return (
+        `@font-face{font-family:${CARD_FONT_FAMILY};font-style:${style};font-weight:${weight};` +
+        `src:url(${data});${range ? `unicode-range:${range};` : ""}}`
+      );
+    }),
+  );
+  return faces.join("");
 }
 
 /** The brand files and the font, inline, for `frontSvg` and `backStaticSvg`. */
@@ -107,6 +132,13 @@ export async function loadCardAssets(): Promise<CardAssets> {
   return { emblem, wordmarkDark, wordmarkLight, fontCss };
 }
 
+/** The ID's font file (Geist, OFL), embedded into each PDF as a subset. */
+export async function loadIdFont(): Promise<Uint8Array> {
+  const res = await fetch(ID_FONT);
+  if (!res.ok) throw new Error(`could not load ${ID_FONT}`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
 /** A timer, not an animation frame: frames stop while the tab is in the background. */
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -116,13 +148,27 @@ function hasGaps(ctx: CanvasRenderingContext2D, w: number, h: number): boolean {
   return points.some(([x, y]) => ctx.getImageData(Math.floor(x), Math.floor(y), 1, 1).data[3] < 255);
 }
 
+/** A 32-bit FNV-1a hash of every pixel, to tell whether two draws came out the same. */
+export function pixelHash(pixels: Uint8ClampedArray): number {
+  const words = new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.byteLength >> 2);
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < words.length; i++) hash = Math.imul(hash ^ words[i], 0x01000193);
+  return hash >>> 0;
+}
+
+/** Draws between two stability checks, and how many draws before giving up. */
+const SETTLE_MS = 150;
+const MAX_DRAWS = 10;
+
 /**
  * The SVG drawn to a canvas `widthPx` wide (the height follows its viewBox), as PNG bytes.
  * The SVG's own size is set to the raster's first, so it is drawn sharp, not scaled up.
  *
- * The card artwork covers its whole page, so a transparent pixel means the browser drew the
- * image before it had painted it (seen once, on a first, cold render): it is drawn again after
- * a pause, and a file is never built from a blank side.
+ * An SVG image can paint before everything inside it has: a missing emblem, text still in
+ * its font's invisible loading period, or nothing at all (seen once, on a cold render). So
+ * it is drawn until two draws 150 ms apart give identical pixels and the page is fully
+ * opaque (the artwork covers it all); after 10 draws without that, it throws, and no file
+ * is built from a half-painted side.
  */
 export async function renderArtworkPng(svg: string, widthPx: number): Promise<Uint8Array> {
   const box = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(svg);
@@ -139,14 +185,15 @@ export async function renderArtworkPng(svg: string, widthPx: number): Promise<Ui
     canvas.height = heightPx;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) throw new Error("no 2D canvas");
-    // Inline fonts can settle a moment after the image decodes.
-    await wait(50);
-    for (let attempt = 0; ; attempt++) {
+    let previous: number | null = null;
+    for (let draw = 1; ; draw++) {
       ctx.clearRect(0, 0, widthPx, heightPx);
       ctx.drawImage(img, 0, 0, widthPx, heightPx);
-      if (!hasGaps(ctx, widthPx, heightPx)) break;
-      if (attempt === 10) throw new Error("the artwork did not paint");
-      await wait(150);
+      const hash = hasGaps(ctx, widthPx, heightPx) ? null : pixelHash(ctx.getImageData(0, 0, widthPx, heightPx).data);
+      if (hash !== null && hash === previous) break;
+      if (draw === MAX_DRAWS) throw new Error("the artwork did not settle");
+      previous = hash;
+      await wait(SETTLE_MS);
     }
     const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
     if (!png) throw new Error("the canvas gave no PNG");

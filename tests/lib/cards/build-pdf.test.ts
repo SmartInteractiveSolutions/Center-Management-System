@@ -6,35 +6,12 @@ import {
   QRCodeReader,
   RGBLuminanceSource,
 } from "@zxing/library";
-import { crc32, deflateSync } from "node:zlib";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { PDFDocument, PDFName, PDFRawStream, decodePDFRawStream, type PDFPage } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import { buildBackPdf, buildCardPdf, buildFrontPdf } from "@/lib/cards/build-pdf";
-
-/** A 1×1 opaque RGB PNG, built by hand so the test needs no image file. */
-function tinyPng(rgb: [number, number, number] = [255, 246, 234]): Uint8Array {
-  const chunk = (type: string, data: Buffer) => {
-    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
-    const len = Buffer.alloc(4);
-    len.writeUInt32BE(data.length);
-    const crc = Buffer.alloc(4);
-    crc.writeUInt32BE(crc32(body));
-    return Buffer.concat([len, body, crc]);
-  };
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(1, 0);
-  ihdr.writeUInt32BE(1, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // RGB
-  return new Uint8Array(
-    Buffer.concat([
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-      chunk("IHDR", ihdr),
-      chunk("IDAT", deflateSync(Buffer.from([0, ...rgb]))),
-      chunk("IEND", Buffer.alloc(0)),
-    ]),
-  );
-}
+import { tinyPng } from "../../helpers/png";
 
 /** Every image XObject in the file (an SMask would count too). */
 function imageCount(doc: PDFDocument): number {
@@ -59,9 +36,19 @@ function contentOf(page: PDFPage): string {
 
 const PAGE = { width: 254, height: 164.4 };
 
+/** The ID's font, as the browser fetches it from /fonts. */
+const idFont = new Uint8Array(readFileSync(join(process.cwd(), "public/fonts/Geist-Regular.ttf")));
+
+type Dict = { get: (n: PDFName) => unknown };
+const dicts = (doc: PDFDocument) =>
+  doc.context
+    .enumerateIndirectObjects()
+    .map(([, obj]) => (obj instanceof PDFRawStream ? obj.dict : obj))
+    .filter((obj): obj is typeof obj & Dict => "get" in obj && typeof (obj as Dict).get === "function");
+
 describe("buildBackPdf", () => {
   it("makes one CR80+bleed page per code and embeds the static back once", async () => {
-    const bytes = await buildBackPdf({ codes: ["M-000001", "M-000002", "M-000003"], staticBackPng: tinyPng() });
+    const bytes = await buildBackPdf({ codes: ["M-000001", "M-000002", "M-000003"], staticBackPng: tinyPng(), idFont });
     const doc = await PDFDocument.load(bytes);
     expect(doc.getPageCount()).toBe(3);
     for (const page of doc.getPages()) {
@@ -72,23 +59,28 @@ describe("buildBackPdf", () => {
     expect(imageCount(doc)).toBe(1);
   });
 
-  it("draws vector QR modules, bars and the ID in Helvetica Bold over the artwork", async () => {
-    const doc = await PDFDocument.load(await buildBackPdf({ codes: ["M-000123"], staticBackPng: tinyPng() }));
+  it("draws vector QR modules, bars and the ID in an embedded subset of Geist, filled and stroked", async () => {
+    const doc = await PDFDocument.load(await buildBackPdf({ codes: ["M-000123"], staticBackPng: tinyPng(), idFont }));
     const ops = contentOf(doc.getPage(0));
     expect(ops).toMatch(/ Do\b/); // the artwork
     expect((ops.match(/ re\b/g) ?? []).length).toBeGreaterThan(40); // QR runs + bars
     expect(ops).toMatch(/ Tj\b|TJ\b/); // the ID
-    const fonts = doc.context
-      .enumerateIndirectObjects()
-      .filter(([, obj]) => "get" in obj && (obj as { get: (n: PDFName) => unknown }).get(PDFName.of("Type")) === PDFName.of("Font"));
-    expect(fonts).toHaveLength(1);
-    expect(String((fonts[0][1] as unknown as { get: (n: PDFName) => unknown }).get(PDFName.of("BaseFont")))).toBe(
-      "/Helvetica-Bold",
-    );
+    expect(ops).toMatch(/\b2 Tr\b/); // fill and stroke, for weight
+    const all = dicts(doc);
+    const type0 = all.filter((d) => d.get(PDFName.of("Subtype")) === PDFName.of("Type0"));
+    expect(type0).toHaveLength(1);
+    // A subset is named ABCDEF+Geist-Regular.
+    expect(String(type0[0].get(PDFName.of("BaseFont")))).toMatch(/^\/[A-Z]{6}\+Geist/);
+    // Embedded, not just referenced: the descriptor carries the font file.
+    const descriptors = all.filter((d) => d.get(PDFName.of("Type")) === PDFName.of("FontDescriptor"));
+    expect(descriptors).toHaveLength(1);
+    expect(descriptors[0].get(PDFName.of("FontFile2"))).toBeDefined();
+    // No unembedded standard font is left anywhere.
+    expect(all.some((d) => d.get(PDFName.of("Subtype")) === PDFName.of("Type1"))).toBe(false);
   });
 
   it("the vector QR and bars, as placed on the page, scan back to the ID", async () => {
-    const doc = await PDFDocument.load(await buildBackPdf({ codes: ["M-000123"], staticBackPng: tinyPng() }));
+    const doc = await PDFDocument.load(await buildBackPdf({ codes: ["M-000123"], staticBackPng: tinyPng(), idFont }));
     const page = doc.getPage(0);
     // Each filled group of `re` rectangles: the QR first, then the bars.
     const groups = contentOf(page)
@@ -131,17 +123,24 @@ describe("buildBackPdf", () => {
   });
 
   it("adds the cut and safe-zone lines only to a proof", async () => {
-    const plain = contentOf((await PDFDocument.load(await buildBackPdf({ codes: ["M-000001"], staticBackPng: tinyPng() }))).getPage(0));
+    const plain = contentOf((await PDFDocument.load(await buildBackPdf({ codes: ["M-000001"], staticBackPng: tinyPng(), idFont }))).getPage(0));
     const proof = contentOf(
-      (await PDFDocument.load(await buildBackPdf({ codes: ["M-000001"], staticBackPng: tinyPng(), proof: true }))).getPage(0),
+      (await PDFDocument.load(await buildBackPdf({ codes: ["M-000001"], staticBackPng: tinyPng(), idFont, proof: true }))).getPage(0),
     );
     expect(plain).not.toMatch(/\bS\b/); // no strokes
     expect((proof.match(/\bS\b/g) ?? []).length).toBe(2);
     expect(proof).toMatch(/\] \d+(\.\d+)? d\b/); // the dashed safe zone
   });
 
+  it("a long prefix still fits under the QR", async () => {
+    const doc = await PDFDocument.load(await buildBackPdf({ codes: ["ABC-999999"], staticBackPng: tinyPng(), idFont }));
+    const size = Number(/\/\S+ ([\d.]+) Tf/.exec(contentOf(doc.getPage(0)))?.[1]);
+    const plain = await PDFDocument.load(await buildBackPdf({ codes: ["M-000001"], staticBackPng: tinyPng(), idFont }));
+    expect(size).toBeLessThan(Number(/\/\S+ ([\d.]+) Tf/.exec(contentOf(plain.getPage(0)))?.[1]));
+  });
+
   it("refuses an empty list", async () => {
-    await expect(buildBackPdf({ codes: [], staticBackPng: tinyPng() })).rejects.toThrow();
+    await expect(buildBackPdf({ codes: [], staticBackPng: tinyPng(), idFont })).rejects.toThrow();
   });
 });
 
@@ -158,6 +157,7 @@ describe("buildFrontPdf and buildCardPdf", () => {
       await buildCardPdf({
         staticFrontPng: tinyPng([27, 15, 8]),
         staticBackPng: tinyPng(),
+        idFont,
         codes: ["M-000001", "M-000002", "M-000003", "M-000004"],
         proof: true,
       }),
