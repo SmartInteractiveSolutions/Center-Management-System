@@ -19,6 +19,7 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { interpolate } from "@/i18n/interpolate";
 import { localName } from "@/i18n/local-name";
 import { groupDisplayName } from "@/lib/group-name";
+import { createLatest } from "@/lib/latest-request";
 import { parseScannedCode } from "@/lib/student-code";
 import type { GroupOption, LevelOption, StudentRow } from "@/server/students/student-reads";
 import { NewStudentDialog, type BlankCard } from "./NewStudentDialog";
@@ -37,13 +38,16 @@ export type SearchScan =
   | { kind: "register"; lookup: BlankCard }
   | { kind: "open"; studentId: string }
   | { kind: "deleted"; studentId: string; name: string; code: string }
-  | { kind: "filter"; q: string };
+  | { kind: "filter"; q: string }
+  /** The look-up didn't answer (offline, say). */
+  | { kind: "failed" };
 
 /**
  * What Enter in the search box does. Anything shaped like a card code is looked up in the
  * branch: a blank card registers, a student's card (active or retired) opens them, a deleted
  * student's card says so. Everything else, and every code in "All branches" (a card is read
- * against one branch), filters the list by the text. Null for an empty box.
+ * against one branch), filters the list by the text. A look-up that throws (offline) is
+ * `failed`. Null for an empty box.
  */
 export async function resolveSearchScan(raw: string, branchChosen: boolean): Promise<SearchScan | null> {
   const q = raw.trim().slice(0, 80);
@@ -51,7 +55,12 @@ export async function resolveSearchScan(raw: string, branchChosen: boolean): Pro
   const filter = { kind: "filter", q } as const;
   // Only a code-shaped entry costs a round trip; names and phones go straight to the list.
   if (!branchChosen || !parseScannedCode(q)) return filter;
-  const res = await lookupCardAction(raw);
+  let res;
+  try {
+    res = await lookupCardAction(raw);
+  } catch {
+    return { kind: "failed" };
+  }
   if (!res.ok) return filter;
   const card = res.data;
   if (card.kind === "blank") return { kind: "register", lookup: card };
@@ -202,6 +211,8 @@ export function StudentsList({
     initialScan?.kind === "deleted" ? initialScan : null,
   );
   const [searching, startSearch] = useTransition();
+  // Two scans in a row: only the newer answer counts, however the replies arrive.
+  const [latest] = useState(createLatest);
 
   const pathWith = (over: Partial<StudentFilters>) => {
     const f = { ...filters, ...over };
@@ -217,9 +228,11 @@ export function StudentsList({
   const onCode = (raw: string) =>
     startSearch(async () => {
       setDeleted(null);
-      const scan = await resolveSearchScan(raw, branchChosen);
-      if (!scan) return;
-      if (scan.kind === "register" && canAdd) {
+      const { current, value: scan } = await latest(() => resolveSearchScan(raw, branchChosen));
+      if (!current || !scan) return;
+      if (scan.kind === "failed") {
+        toast.error(formatError(t.errors, locale, { code: "unknown" }));
+      } else if (scan.kind === "register" && canAdd) {
         setDialog((d) => ({ open: true, n: d.n + 1, checked: scan.lookup }));
       } else if (scan.kind === "register") {
         router.push(pathWith({ q: scan.lookup.code }));

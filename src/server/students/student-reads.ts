@@ -379,7 +379,8 @@ export type LevelOption = { id: string; name: string; nameEn: string | null };
 export type GroupOption = { id: string; levelId: string; active: boolean; group: GroupNameParts };
 
 /**
- * The scope's one branch's levels and groups for the Students page filters and the «طالب
+ * The scope's one branch's levels (in the branch's sort order) and groups (by level, then
+ * subject and time) for the Students page filters and the «طالب
  * جديد» popup. Needs `students.view` or `students.add`, not `levels.view` or `groups.view`: the
  * front desk registers students without managing the timetable. "All branches" is `chooseBranch`.
  */
@@ -395,7 +396,7 @@ export async function studentFormOptions(
       .select({ id: levels.id, name: levels.name, nameEn: levels.nameEn })
       .from(levels)
       .where(eq(levels.centerId, centerId))
-      .orderBy(asc(levels.name), asc(levels.id)),
+      .orderBy(asc(levels.sortOrder), asc(levels.name), asc(levels.id)),
     db
       .select({ id: groups.id, levelId: groups.levelId, active: groups.active, ...groupParts })
       .from(groups)
@@ -403,7 +404,7 @@ export async function studentFormOptions(
       .innerJoin(subjects, and(eq(subjects.id, groups.subjectId), eq(subjects.centerId, groups.centerId)))
       .innerJoin(teachers, and(eq(teachers.id, groups.teacherId), eq(teachers.centerId, groups.centerId)))
       .where(eq(groups.centerId, centerId))
-      .orderBy(asc(levels.name), asc(subjects.name), asc(groups.startTime), asc(groups.id)),
+      .orderBy(asc(levels.sortOrder), asc(levels.name), asc(subjects.name), asc(groups.startTime), asc(groups.id)),
   ]);
   return {
     levels: lv,

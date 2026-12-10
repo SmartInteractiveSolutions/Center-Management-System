@@ -1,12 +1,15 @@
 "use client";
 
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { CheckIcon, Loader2Icon, LinkIcon } from "lucide-react";
 import { findParentByPhoneAction } from "@/app/[lang]/(admin)/admin/students/actions";
 import { FormField } from "@/components/forms/FormField";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import type { Locale } from "@/i18n/config";
 import { fill } from "@/i18n/fill";
+import { formatNumber } from "@/i18n/format";
+import type { ClientDictionary } from "@/i18n/get-dictionary";
 import { useI18n } from "@/i18n/I18nProvider";
 import { interpolate } from "@/i18n/interpolate";
 import type { ActionResult } from "@/lib/action-result";
@@ -64,6 +67,26 @@ export function useParentLookup(phone: string): ParentLookup {
   return answer?.phone === phone ? answer.lookup : { kind: "looking" };
 }
 
+/**
+ * «أحمد علي — عنده 2 أبناء هنا (مريم، عمر)»: the family's name, how many children it has
+ * here, and their names, each in `<bdi>`. None, one and two have their own wording.
+ */
+function foundLine(s: ClientDictionary["students"], parent: FoundParent, locale: Locale): ReactNode {
+  const n = parent.children.length;
+  const template =
+    n === 0 ? s.foundParentNone : n === 1 ? s.foundParentOne : n === 2 ? s.foundParentTwo : s.foundParentMany;
+  return fill(template, {
+    name: <bdi>{parent.name}</bdi>,
+    count: formatNumber(n, locale),
+    names: parent.children.map((c, i) => (
+      <Fragment key={c.id}>
+        {i > 0 && s.listSeparator}
+        <bdi>{c.fullName}</bdi>
+      </Fragment>
+    )),
+  });
+}
+
 /** The family id a refused save names (`parentPhoneTaken` on `parentPhone`), to offer «اربط». */
 function takenParentId(result: ActionResult<unknown> | null): string | null {
   if (!result || result.ok) return null;
@@ -97,7 +120,7 @@ export function ParentPhoneLookup({
   onParentNameChange: (name: string) => void;
   result: ActionResult<unknown> | null;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const s = t.students;
   const taken = takenParentId(result);
   const nameRefused = !!result && !result.ok && !!result.fieldErrors?.parentName;
@@ -147,19 +170,7 @@ export function ParentPhoneLookup({
         {lookup.kind === "found" && (
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/50 bg-primary/10 px-3 py-2 text-sm">
             <div className="me-auto min-w-0">
-              <p className="font-bold">{fill(s.foundParent, { name: <bdi>{lookup.parent.name}</bdi> })}</p>
-              <p className="text-muted-foreground">
-                {lookup.parent.children.length > 0
-                  ? fill(s.foundChildren, {
-                      names: lookup.parent.children.map((c, i) => (
-                        <Fragment key={c.id}>
-                          {i > 0 && s.listSeparator}
-                          <bdi>{c.fullName}</bdi>
-                        </Fragment>
-                      )),
-                    })
-                  : s.foundNoChildren}
-              </p>
+              <p className="font-bold">{foundLine(s, lookup.parent, locale)}</p>
               {linkedId === lookup.parent.id && (
                 <p className="flex items-center gap-1 text-foreground">
                   <CheckIcon aria-hidden className="size-4 text-primary" />

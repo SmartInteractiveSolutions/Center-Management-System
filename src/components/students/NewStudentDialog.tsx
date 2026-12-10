@@ -32,6 +32,7 @@ import { interpolate } from "@/i18n/interpolate";
 import { localName } from "@/i18n/local-name";
 import type { ActionResult } from "@/lib/action-result";
 import { groupDisplayName } from "@/lib/group-name";
+import { createLatest, settledAction } from "@/lib/latest-request";
 import type { CardLookup } from "@/server/students/cards";
 import type { GroupOption, LevelOption } from "@/server/students/student-reads";
 import { ParentPhoneLookup, useParentLookup } from "./ParentPhoneLookup";
@@ -218,9 +219,12 @@ function NewStudentForm({
   // Step 1: the card.
   const [lookup, setLookup] = useState<CardLookup | null>(checked ?? null);
   const [looking, startLookup] = useTransition();
+  // Two scans in a row: only the newer answer counts, however the replies arrive.
+  const [latest] = useState(createLatest);
   const scan = (raw: string) =>
     startLookup(async () => {
-      const res = await lookupCardAction(raw);
+      const { current, value: res } = await latest(() => settledAction(() => lookupCardAction(raw)));
+      if (!current) return;
       if (res.ok) setLookup(res.data);
       else toast.error(formatError(t.errors, locale, res.error));
     });

@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
+import { levels } from "@/db/schema";
 import { ForbiddenError } from "@/lib/errors";
 import type { Actor } from "@/server/actor";
 import type { CenterScope } from "@/server/scope";
@@ -48,6 +49,26 @@ describe("studentFormOptions", () => {
       expect(a.group.subject.name).toBeTruthy();
       expect(opts.groups.find((g) => g.id === stopped.id)!.active).toBe(false);
     }
+  });
+
+  it("orders levels, and groups by their level, by the branch's sort order before the name", async () => {
+    // Alphabetically "Alpha" comes first; the branch put "Beta" first.
+    const [alpha] = await fx.db
+      .insert(levels)
+      .values({ centerId: fx.miamiId, name: "Alpha", sortOrder: 9 })
+      .returning({ id: levels.id });
+    const [beta] = await fx.db
+      .insert(levels)
+      .values({ centerId: fx.miamiId, name: "Beta", sortOrder: 8 })
+      .returning({ id: levels.id });
+    const ga = await makeGroup(fx, "miami", { levelId: alpha.id });
+    const gb = await makeGroup(fx, "miami", { levelId: beta.id });
+
+    const opts = await studentFormOptions(fx.db, desk, miami);
+    const levelIds = opts.levels.map((l) => l.id).filter((id) => id === alpha.id || id === beta.id);
+    expect(levelIds).toEqual([beta.id, alpha.id]);
+    const groupIds = opts.groups.map((g) => g.id).filter((id) => id === ga.id || id === gb.id);
+    expect(groupIds).toEqual([gb.id, ga.id]);
   });
 
   it("needs students.view or students.add, and one branch", async () => {

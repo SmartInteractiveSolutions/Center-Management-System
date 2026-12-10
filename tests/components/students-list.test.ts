@@ -139,6 +139,12 @@ describe("StudentsList search", () => {
     lookup.mockResolvedValue({ ok: false, error: { code: "unknown" } });
     expect(await resolveSearchScan("M-000001", true)).toEqual({ kind: "filter", q: "M-000001" });
 
+    // Offline: the look-up throws; the page says so instead of crashing.
+    lookup.mockReset().mockImplementationOnce(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    expect(await resolveSearchScan("M-000001", true)).toEqual({ kind: "failed" });
+
     lookup.mockClear();
     // A name or a phone is never a card: no lookup, straight to the list.
     expect(await resolveSearchScan("  سلمى ", true)).toEqual({ kind: "filter", q: "سلمى" });

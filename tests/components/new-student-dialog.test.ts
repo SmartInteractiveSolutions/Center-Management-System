@@ -197,9 +197,13 @@ describe.each(["ar", "en"] as const)("NewStudentDialog (%s)", (locale) => {
       createElement(ParentPhoneLookup, { ...base, lookup: { kind: "found", parent }, linkedId: null }),
       locale,
     );
-    expect(found).toContain("<bdi>أحمد علي</bdi>");
-    expect(found).toContain("<bdi>مريم</bdi>");
-    expect(found).toContain("<bdi>عمر</bdi>");
+    // «أحمد علي — عنده ابنين هنا (مريم، عمر)», as the wireframe has it.
+    expect(found).toContain(
+      interpolate(s.foundParentTwo, {
+        name: "<bdi>أحمد علي</bdi>",
+        names: `<bdi>مريم</bdi>${s.listSeparator}<bdi>عمر</bdi>`,
+      }),
+    );
     expect(found).toMatch(new RegExp(`>${s.link}</button>`));
     // Not linked yet: no family is chosen, and no new-parent name either.
     expect(found).not.toContain('name="parentName"');
@@ -212,6 +216,25 @@ describe.each(["ar", "en"] as const)("NewStudentDialog (%s)", (locale) => {
     expect(linked).toContain('name="parentMode" value="link"');
     expect(linked).toContain('name="parentId" value="p1"');
     expect(linked).toContain(`>${s.unlink}</button>`);
+
+    const one = { ...parent, children: [parent.children[0]] };
+    expect(
+      render(createElement(ParentPhoneLookup, { ...base, lookup: { kind: "found", parent: one }, linkedId: null }), locale),
+    ).toContain(interpolate(s.foundParentOne, { name: "<bdi>أحمد علي</bdi>", names: "<bdi>مريم</bdi>" }));
+    const three = { ...parent, children: [...parent.children, { id: "s3", fullName: "ليلى" }] };
+    expect(
+      render(createElement(ParentPhoneLookup, { ...base, lookup: { kind: "found", parent: three }, linkedId: null }), locale),
+    ).toContain(
+      interpolate(s.foundParentMany, {
+        name: "<bdi>أحمد علي</bdi>",
+        count: "3",
+        names: ["مريم", "عمر", "ليلى"].map((n) => `<bdi>${n}</bdi>`).join(s.listSeparator),
+      }),
+    );
+    const childless = { ...parent, children: [] };
+    expect(
+      render(createElement(ParentPhoneLookup, { ...base, lookup: { kind: "found", parent: childless }, linkedId: null }), locale),
+    ).toContain(interpolate(s.foundParentNone, { name: "<bdi>أحمد علي</bdi>" }));
 
     const none = render(createElement(ParentPhoneLookup, { ...base, lookup: { kind: "none" }, linkedId: null }), locale);
     expect(none).toContain('name="parentMode" value="new"');
