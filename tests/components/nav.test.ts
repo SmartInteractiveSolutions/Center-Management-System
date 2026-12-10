@@ -19,7 +19,7 @@ const keys = (groups: ReturnType<typeof visibleNav>) =>
   groups.flatMap((g) => g.items.map((i) => i.key));
 
 describe("visibleNav with the real NAV_GROUPS", () => {
-  it("developer and owner see all 18 items; exactly the ten built ones plus the dashboard have soon: false", () => {
+  it("developer and owner see all 19 items; exactly the eleven built ones plus the dashboard have soon: false", () => {
     const built = [
       "dashboard",
       "students",
@@ -31,19 +31,27 @@ describe("visibleNav with the real NAV_GROUPS", () => {
       "branches",
       "permissionSets",
       "cards",
+      "newTerm",
       "settings",
     ];
     for (const role of ["developer", "owner"] as const) {
       const items = visibleNav(holder(role)).flatMap((g) => g.items);
-      expect(items).toHaveLength(18);
+      expect(items).toHaveLength(19);
       for (const i of items) expect(i.soon, i.key).toBe(!built.includes(i.key));
-      expect(items.filter((i) => !i.soon)).toHaveLength(11);
+      expect(items.filter((i) => !i.soon)).toHaveLength(12);
     }
   });
 
-  it("the admin group is branches, permission sets, cards, settings, then the activity log", () => {
+  it("the admin group is branches, permission sets, cards, new term, settings, then the activity log", () => {
     const admin = NAV_GROUPS.find((g) => g.key === "admin")!;
-    expect(admin.items.map((i) => i.key)).toEqual(["branches", "permissionSets", "cards", "settings", "activityLog"]);
+    expect(admin.items.map((i) => i.key)).toEqual([
+      "branches",
+      "permissionSets",
+      "cards",
+      "newTerm",
+      "settings",
+      "activityLog",
+    ]);
   });
 
   it("staff holding all 42 keys don't see permission sets", () => {
@@ -55,6 +63,13 @@ describe("visibleNav with the real NAV_GROUPS", () => {
     expect(keys(visibleNav(holder("staff", [...PERMISSIONS]), allBuilt))).not.toContain("cards");
     for (const role of ["developer", "owner", "manager"] as const) {
       expect(keys(visibleNav(holder(role))), role).toContain("cards");
+    }
+  });
+
+  it("staff holding all 42 keys don't see new term; the developer, the owner and managers do", () => {
+    expect(keys(visibleNav(holder("staff", [...PERMISSIONS]), allBuilt))).not.toContain("newTerm");
+    for (const role of ["developer", "owner", "manager"] as const) {
+      expect(keys(visibleNav(holder(role))), role).toContain("newTerm");
     }
   });
 
@@ -73,10 +88,11 @@ describe("visibleNav with the real NAV_GROUPS", () => {
     expect(pick("branches")).toEqual(["/admin/branches", "Building2", true]);
     expect(pick("permissionSets")).toEqual(["/admin/permission-sets", "ShieldCheck", true]);
     expect(pick("cards")).toEqual(["/admin/cards", "CreditCard", true]);
+    expect(pick("newTerm")).toEqual(["/admin/new-term", "CalendarSync", true]);
     expect(pick("settings")).toEqual(["/admin/settings", "Settings", true]);
   });
 
-  it("a manager sees dashboard, students, parents, teachers, staff, groups, rooms, permission sets, cards and settings, and not branches", () => {
+  it("a manager sees dashboard, students, parents, teachers, staff, groups, rooms, permission sets, cards, new term and settings, and not branches", () => {
     expect(keys(visibleNav(holder("manager")))).toEqual([
       "dashboard",
       "students",
@@ -87,6 +103,7 @@ describe("visibleNav with the real NAV_GROUPS", () => {
       "rooms",
       "permissionSets",
       "cards",
+      "newTerm",
       "settings",
     ]);
   });
@@ -115,9 +132,9 @@ describe("visibleNav with the real NAV_GROUPS", () => {
 });
 
 describe("visibleNav with every item built", () => {
-  it("a manager sees 17 items (everything but branches)", () => {
+  it("a manager sees 18 items (everything but branches)", () => {
     const k = keys(visibleNav(holder("manager"), allBuilt));
-    expect(k).toHaveLength(17);
+    expect(k).toHaveLength(18);
     expect(k).not.toContain("branches");
   });
 

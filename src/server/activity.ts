@@ -60,7 +60,10 @@ export type ActivityAction =
   | "login.create"
   | "login.password_reset"
   | "login.activate"
-  | "login.deactivate";
+  | "login.deactivate"
+  | "term_cleanup.start"
+  | "term_cleanup.undo"
+  | "term_cleanup.purge";
 
 export type ActivityEntry = {
   actor: Actor | null;

@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, type SQLWrapper } from "drizzle-orm";
 import { session, user } from "@/db/schema";
 import type { Executor } from "@/db/types";
 import { DEACTIVATED_REASON } from "../accounts";
@@ -6,6 +6,10 @@ import { DEACTIVATED_REASON } from "../accounts";
 // Student and parent logins follow their record: an inactive or deleted student, or a deleted
 // parent, can't sign in. Each ban carries its own reason, and only that reason is ever lifted,
 // so a ban set elsewhere (a deactivated account, a deleted branch, a clean-up) is never undone here.
+//
+// A new-term clean-up (R21) bans, as `term-cleanup`, only the logins that aren't banned at all:
+// a login already banned for any reason keeps that reason, and the clean-up's undo lifts only
+// `term-cleanup`, so it can never lift a staff deactivation or an inactive or deleted record's ban.
 //
 // Staff can also deactivate a login on its own (R15), stored as the `deactivated` reason. It
 // outranks the record's own reasons: deactivating replaces a `student-*` or `parent-deleted`
@@ -16,6 +20,7 @@ import { DEACTIVATED_REASON } from "../accounts";
 export const STUDENT_INACTIVE_REASON = "student-inactive";
 export const STUDENT_DELETED_REASON = "student-deleted";
 export const PARENT_DELETED_REASON = "parent-deleted";
+export const TERM_CLEANUP_REASON = "term-cleanup";
 
 export const STUDENT_REASONS = [STUDENT_INACTIVE_REASON, STUDENT_DELETED_REASON] as const;
 export const PARENT_REASONS = [PARENT_DELETED_REASON] as const;
@@ -100,4 +105,25 @@ export async function reactivateLogin(ex: Executor, userId: string): Promise<boo
     .where(and(eq(user.id, userId), eq(user.banReason, DEACTIVATED_REASON)))
     .returning({ id: user.id });
   return changed.length > 0;
+}
+
+/**
+ * A clean-up's ban (R21): every login in `userIds` (a subquery of user ids) that is not banned
+ * at all becomes banned as `term-cleanup`; a login banned for any other reason keeps it. Every
+ * one of them is signed out, banned before or not.
+ */
+export async function banTermCleanupLogins(ex: Executor, userIds: SQLWrapper): Promise<void> {
+  await ex
+    .update(user)
+    .set({ banned: true, banReason: TERM_CLEANUP_REASON, banExpires: null })
+    .where(and(inArray(user.id, userIds), or(isNull(user.banned), eq(user.banned, false))));
+  await ex.delete(session).where(inArray(session.userId, userIds));
+}
+
+/** A clean-up's undo: lifts the `term-cleanup` bans of `userIds` (a subquery), and no other ban. */
+export async function liftTermCleanupBans(ex: Executor, userIds: SQLWrapper): Promise<void> {
+  await ex
+    .update(user)
+    .set({ banned: false, banReason: null, banExpires: null })
+    .where(and(inArray(user.id, userIds), eq(user.banReason, TERM_CLEANUP_REASON)));
 }

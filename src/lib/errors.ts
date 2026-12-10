@@ -11,7 +11,8 @@ export type ErrorParam =
   | number
   | { weekday: number }
   | { time: string }
-  | { names: NamedParam[] };
+  | { names: NamedParam[] }
+  | { list: string[] };
 
 export type ErrorPayload = { code: ErrorCode; params?: Record<string, ErrorParam> };
 

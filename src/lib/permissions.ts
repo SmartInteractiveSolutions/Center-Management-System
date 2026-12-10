@@ -139,6 +139,11 @@ export function canManageCards(who: { role: Role }): boolean {
   return hasAllPermissions(who.role);
 }
 
+/** The new-term clean-up and its Excel export (spec §9, §10): the developer, the owner and managers; never staff. */
+export function canRunTermCleanup(who: { role: Role }): boolean {
+  return hasAllPermissions(who.role);
+}
+
 /** The owner and the developer edit every set; a manager only their own branch's. */
 export function canEditPermissionSet(
   who: { role: Role; centerId: string | null },

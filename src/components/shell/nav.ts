@@ -3,6 +3,7 @@ import {
   can,
   canManageCards,
   canManagePermissionSets,
+  canRunTermCleanup,
   type Permission,
   type PermissionHolder,
 } from "@/lib/permissions";
@@ -25,6 +26,7 @@ export type NavKey =
   | "branches"
   | "permissionSets"
   | "cards"
+  | "newTerm"
   | "settings"
   | "activityLog";
 
@@ -43,6 +45,8 @@ export interface NavItem {
   setManagersOnly?: boolean;
   /** Visible only to roles that manage card batches (never staff, whatever they hold). */
   cardManagersOnly?: boolean;
+  /** Visible only to roles that run the new-term clean-up (never staff, whatever they hold). */
+  cleanupRunnersOnly?: boolean;
   /** False while the page does not exist yet. */
   built: boolean;
 }
@@ -104,6 +108,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
       { key: "branches", href: "/admin/branches", icon: "Building2", allCentersOnly: true, built: true },
       { key: "permissionSets", href: "/admin/permission-sets", icon: "ShieldCheck", setManagersOnly: true, built: true },
       { key: "cards", href: "/admin/cards", icon: "CreditCard", cardManagersOnly: true, built: true },
+      { key: "newTerm", href: "/admin/new-term", icon: "CalendarSync", cleanupRunnersOnly: true, built: true },
       { key: "settings", href: "/admin/settings", icon: "Settings", anyOf: ["levels.view"], built: true },
       { key: "activityLog", href: "/admin/activity", icon: "History", anyOf: ["activityLog.view"], built: false },
     ],
@@ -122,6 +127,7 @@ function isVisible(who: PermissionHolder, item: NavItem): boolean {
   if (item.allCentersOnly && !isAllCentersRole(who.role)) return false;
   if (item.setManagersOnly && !canManagePermissionSets(who)) return false;
   if (item.cardManagersOnly && !canManageCards(who)) return false;
+  if (item.cleanupRunnersOnly && !canRunTermCleanup(who)) return false;
   if (item.anyOf && !item.anyOf.some((p) => can(who, p))) return false;
   if (!item.built && !showsSoon(who.role)) return false;
   return true;

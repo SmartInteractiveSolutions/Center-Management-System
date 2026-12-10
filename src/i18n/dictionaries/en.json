@@ -19,7 +19,8 @@
       "siteTeachers": "Teachers",
       "siteTimetable": "Timetable",
       "students": "Students",
-      "parents": "Parents"
+      "parents": "Parents",
+      "newTerm": "New term"
     },
     "descriptions": {
       "home": "Saqr Educational Center: great teachers, clear schedules, and a branch near you.",
@@ -176,7 +177,9 @@
       "enrollmentEnded": "This enrolment has already ended.",
       "invalidDate": "Enter a valid date.",
       "loginExists": "This already has a login.",
-      "noLogin": "There's no login yet."
+      "noLogin": "There's no login yet.",
+      "cleanupPending": "This branch already has a new-term clean-up waiting. Undo it, or wait until it's erased.",
+      "cleanupClashes": "Can't undo yet. These phone numbers were registered again for a new parent: {phones}. Change or delete each new parent first, then undo again."
     },
     "forms": {
       "saving": "Saving…",
@@ -623,6 +626,44 @@
       "printCardLabel": "Print card {code}",
       "reprintNotRecorded": "The card downloaded, but the reprint wasn't recorded."
     },
+    "newTerm": {
+      "title": "New term",
+      "intro": "At the start of a new term, hide all of this branch's students and parents at once, so the term starts clean. They're erased for good after 7 days; until then you can undo.",
+      "chooseBranch": "Choose a branch at the top to start a new term.",
+      "branchValue": "Branch: {branch}",
+      "exportTitle": "Step 1: keep a copy",
+      "exportBody": "Download the students and parents as an Excel file before you start. Once they're hidden they aren't in the file, so download it now.",
+      "exportFirst": "Download Excel first",
+      "countsTitle": "Step 2: check what will be hidden",
+      "counts": {
+        "students": "Students (inactive and deleted ones too)",
+        "parents": "Parents",
+        "enrollments": "Group enrolments",
+        "cards": "Cards that will stop working",
+        "studentLogins": "Student logins that will be stopped",
+        "parentLogins": "Parent logins that will be stopped"
+      },
+      "dangerTitle": "Step 3: hide everyone",
+      "dangerBody": "The students and parents disappear at once from every list, search and group. Their cards stop working and their logins are stopped. After 7 days they're erased for good and can't come back.",
+      "confirmLabel": "Type the branch's name to confirm: {name}",
+      "start": "Hide all students and parents",
+      "started": "Done. The branch's students and parents are hidden.",
+      "pendingTitle": "New term clean-up in progress",
+      "startedBy": "Started {date} by {name}",
+      "startedOn": "Started {date}",
+      "erasedOn": "Erased for good on {date}",
+      "daysLeft": "Days left to undo: {count}",
+      "hidden": "Students {students} · Parents {parents} · Cards {cards}",
+      "undo": "Undo",
+      "undone": "Undone. The students and parents are back.",
+      "clashesTitle": "Undo stopped",
+      "clashesBody": "These phone numbers were registered again for a new parent during the new term. Change or delete each new parent first, then press Undo again.",
+      "clashPhone": "Phone {phone} was registered again for a new parent.",
+      "findParent": "Find this parent",
+      "historyTitle": "Past clean-ups",
+      "statusUndone": "Undone {date}",
+      "statusErased": "Erased {date}"
+    },
     "scan": {
       "camera": "Scan with the camera",
       "submit": "Look up",
@@ -893,6 +934,7 @@
       "branches": "Branches",
       "permissionSets": "Permission sets",
       "cards": "Cards",
+      "newTerm": "New term",
       "settings": "Settings",
       "activityLog": "Activity log"
     },
@@ -1000,5 +1042,24 @@
       "rights": "Saqr Educational Center. All rights reserved.",
       "nav": "Site links"
     }
+  },
+  "studentsExport": {
+    "studentsSheet": "Students",
+    "parentsSheet": "Parents",
+    "id": "Student ID",
+    "name": "Student's name",
+    "level": "Level",
+    "groups": "Groups",
+    "parentName": "Parent's name",
+    "parentPhone": "Parent's phone",
+    "parentPhone2": "Parent's second phone",
+    "studentPhone": "Student's phone",
+    "status": "Status",
+    "active": "Active",
+    "inactive": "Inactive",
+    "parent": "Name",
+    "phone": "Phone",
+    "phone2": "Second phone",
+    "children": "Number of children"
   }
 }
