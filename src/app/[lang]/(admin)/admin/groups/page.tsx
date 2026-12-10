@@ -15,6 +15,7 @@ import { can } from "@/lib/permissions";
 import { guardPage } from "@/server/guard";
 import { groupFormOptions, listGroups } from "@/server/setup/groups";
 import { isUuid } from "@/server/scope";
+import { groupOccupancy } from "@/server/students/enrollments";
 
 export async function generateMetadata({
   params,
@@ -71,6 +72,12 @@ async function Groups({ searchParams }: Pick<PageProps<"/[lang]/admin/groups">, 
     listGroups(db, actor, scope, filters),
     scope.kind === "one" ? groupFormOptions(db, actor, scope.centerId) : null,
   ]);
+  // Numbers only, so anyone who sees the groups sees how full their rooms are.
+  const occupancy = await groupOccupancy(
+    db,
+    scope,
+    groups.map((g) => g.id),
+  );
 
   return (
     <section aria-labelledby="groups-heading" className="flex flex-col gap-4">
@@ -148,7 +155,7 @@ async function Groups({ searchParams }: Pick<PageProps<"/[lang]/admin/groups">, 
       ) : (
         <ul className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
           {groups.map((g) => (
-            <GroupCard key={g.id} group={g} locale={locale} t={s} showBranch={allBranches} />
+            <GroupCard key={g.id} group={g} locale={locale} t={s} showBranch={allBranches} occupancy={occupancy.get(g.id)} />
           ))}
         </ul>
       )}

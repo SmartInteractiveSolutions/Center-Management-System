@@ -8,18 +8,25 @@ import { interpolate } from "@/i18n/interpolate";
 import { localName } from "@/i18n/local-name";
 import { formatMoneyPiasters } from "@/lib/money";
 import type { GroupRow } from "@/server/setup/groups";
+import type { Occupancy } from "@/server/students/enrollments";
+import { CapacityBadge } from "./CapacityBadge";
 
-/** One group in the list: subject as the title, then level, teacher, room, days, time and fee. */
+/**
+ * One group in the list: subject as the title, then level, teacher, room (with how full it
+ * is, «32/30» as a warning), days, time and fee.
+ */
 export function GroupCard({
   group,
   locale,
   t,
   showBranch,
+  occupancy,
 }: {
   group: GroupRow;
   locale: Locale;
   t: ClientDictionary["groups"];
   showBranch: boolean;
+  occupancy?: Occupancy;
 }) {
   const title = localName(group.subject, locale);
   return (
@@ -50,9 +57,14 @@ export function GroupCard({
             <bdi>{localName(group.teacher, locale)}</bdi>
           </dd>
           <dt className="text-muted-foreground">{t.room}</dt>
-          <dd>
-            <bdi>{group.room.name}</bdi> ·{" "}
-            {interpolate(t.capacityValue, { count: formatNumber(group.room.capacity, locale) })}
+          <dd className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>
+              <bdi>{group.room.name}</bdi> ·{" "}
+              {interpolate(t.capacityValue, { count: formatNumber(group.room.capacity, locale) })}
+            </span>
+            {occupancy && (
+              <CapacityBadge enrolled={occupancy.enrolled} capacity={occupancy.capacity} locale={locale} t={t} />
+            )}
           </dd>
           <dt className="text-muted-foreground">{t.days}</dt>
           <dd>{formatWeekdays(group.weekdays, locale)}</dd>

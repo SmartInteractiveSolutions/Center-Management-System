@@ -32,6 +32,7 @@ export type ActivityAction =
   | "group.deactivate"
   | "group.pause.create"
   | "group.pause.delete"
+  | "group.delete"
   | "account.create"
   | "account.update"
   | "account.permission_set"
@@ -51,7 +52,10 @@ export type ActivityAction =
   | "parent.create"
   | "parent.update"
   | "parent.restore"
-  | "parent.delete";
+  | "parent.delete"
+  | "enrollment.create"
+  | "enrollment.end"
+  | "enrollment.fee";
 
 export type ActivityEntry = {
   actor: Actor | null;

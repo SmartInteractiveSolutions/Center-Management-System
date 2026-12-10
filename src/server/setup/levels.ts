@@ -46,6 +46,7 @@ const CONFIG = {
     levels_name_check: { code: "required", field: "name" },
     levels_name_en_check: { code: "required", field: "nameEn" },
     groups_level_fk: { code: "levelInUse" },
+    students_level_fk: { code: "levelInUse" },
   },
 } as const;
 

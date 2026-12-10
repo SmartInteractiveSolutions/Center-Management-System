@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import {
   centers,
   enrollments,
@@ -7,8 +7,6 @@ import {
   parents,
   studentCards,
   students,
-  subjects,
-  teachers,
   user,
 } from "@/db/schema";
 import type { Db } from "@/db/types";
@@ -16,8 +14,15 @@ import { NotFoundError } from "@/lib/errors";
 import { requirePermission } from "@/lib/permissions";
 import { formatStudentCode, parseScannedCode } from "@/lib/student-code";
 import type { Actor } from "../actor";
-import { hhmm } from "../setup/groups";
 import { assertInScope, centerFilter, isUuid, type CenterScope } from "../scope";
+import {
+  enrollmentQuery,
+  groupCenter,
+  studentEnrollments,
+  toGroupParts,
+  type EnrollmentRow,
+  type GroupNameParts,
+} from "./enrollments";
 import { nameMatches, phoneMatches } from "./name-search";
 import { LIST_LIMIT, type LoginSummary } from "./parents";
 import { notHiddenStudent, visibleStudent } from "./visible";
@@ -25,29 +30,7 @@ import { notHiddenStudent, visibleStudent } from "./visible";
 // Reading students (spec §6, §8): the profile and the list. Hidden students are never read;
 // soft-deleted ones show on the profile and behind the list's "deleted" filter.
 
-type Named = { name: string; nameEn: string | null };
-
-/** What `groupDisplayName` (src/lib/group-name.ts) needs; the client builds the name in its language. */
-export type GroupNameParts = {
-  level: Named;
-  subject: Named;
-  teacher: Named;
-  startTime: string;
-  weekdays: number[];
-};
-
-export type EnrollmentRow = {
-  id: string;
-  groupId: string;
-  group: GroupNameParts;
-  /** `YYYY-MM-DD` */
-  startDate: string;
-  endDate: string | null;
-  /** Piasters; null means the group's fee. */
-  monthlyFeeOverride: number | null;
-  /** The group's monthly fee, in piasters. */
-  groupFee: number;
-};
+export type { EnrollmentRow, GroupNameParts } from "./enrollments";
 
 export type StudentCardRow = {
   code: string;
@@ -93,6 +76,7 @@ export type StudentDetail = {
 
 export type StudentRow = {
   id: string;
+  centerId: string;
   code: string;
   fullName: string;
   levelName: string;
@@ -114,57 +98,6 @@ export type StudentFilter = {
   status?: "active" | "inactive" | "deleted";
 };
 
-
-const groupParts = {
-  levelName: levels.name,
-  levelNameEn: levels.nameEn,
-  subjectName: subjects.name,
-  subjectNameEn: subjects.nameEn,
-  teacherName: teachers.name,
-  teacherNameEn: teachers.nameEn,
-  startTime: groups.startTime,
-  weekdays: groups.weekdays,
-};
-
-function toGroupParts(r: {
-  levelName: string;
-  levelNameEn: string | null;
-  subjectName: string;
-  subjectNameEn: string | null;
-  teacherName: string;
-  teacherNameEn: string | null;
-  startTime: string;
-  weekdays: number[];
-}): GroupNameParts {
-  return {
-    level: { name: r.levelName, nameEn: r.levelNameEn },
-    subject: { name: r.subjectName, nameEn: r.subjectNameEn },
-    teacher: { name: r.teacherName, nameEn: r.teacherNameEn },
-    startTime: hhmm(r.startTime),
-    weekdays: r.weekdays,
-  };
-}
-
-/** Enrolments with their groups' names, filtered by `where`. */
-function enrollmentQuery(db: Db, where: SQL) {
-  return db
-    .select({
-      id: enrollments.id,
-      studentId: enrollments.studentId,
-      groupId: enrollments.groupId,
-      startDate: enrollments.startDate,
-      endDate: enrollments.endDate,
-      monthlyFeeOverride: enrollments.monthlyFeeOverride,
-      groupFee: groups.monthlyFee,
-      ...groupParts,
-    })
-    .from(enrollments)
-    .innerJoin(groups, and(eq(groups.id, enrollments.groupId), eq(groups.centerId, enrollments.centerId)))
-    .innerJoin(levels, and(eq(levels.id, groups.levelId), eq(levels.centerId, groups.centerId)))
-    .innerJoin(subjects, and(eq(subjects.id, groups.subjectId), eq(subjects.centerId, groups.centerId)))
-    .innerJoin(teachers, and(eq(teachers.id, groups.teacherId), eq(teachers.centerId, groups.centerId)))
-    .where(where);
-}
 
 const loginOf = (row: { id: string; username: string; banned: boolean | null } | undefined): LoginSummary | null =>
   row ? { userId: row.id, username: row.username, banned: row.banned === true } : null;
@@ -230,10 +163,7 @@ export async function getStudent(db: Db, actor: Actor, scope: CenterScope, id: s
       .from(studentCards)
       .where(and(eq(studentCards.studentId, s.id), eq(studentCards.centerId, s.centerId)))
       .orderBy(asc(studentCards.assignedAt), asc(studentCards.number)),
-    enrollmentQuery(db, and(eq(enrollments.studentId, s.id), eq(enrollments.centerId, s.centerId))!).orderBy(
-      desc(enrollments.startDate),
-      desc(enrollments.createdAt),
-    ),
+    studentEnrollments(db, s),
     loadLogin(db, s.userId),
     loadLogin(db, row.parent.userId),
   ]);
@@ -264,15 +194,7 @@ export async function getStudent(db: Db, actor: Actor, scope: CenterScope, id: s
       siblings,
     },
     cards,
-    enrollments: enrolled.map((e) => ({
-      id: e.id,
-      groupId: e.groupId,
-      group: toGroupParts(e),
-      startDate: e.startDate,
-      endDate: e.endDate,
-      monthlyFeeOverride: e.monthlyFeeOverride,
-      groupFee: e.groupFee,
-    })),
+    enrollments: enrolled,
     login,
     parentLogin,
   };
@@ -333,6 +255,7 @@ export async function listStudents(
   const rows = await db
     .select({
       id: students.id,
+      centerId: students.centerId,
       code: students.code,
       fullName: students.fullName,
       levelName: levels.name,
@@ -374,5 +297,64 @@ export async function listStudents(
     ...r,
     deleted: deletedAt !== null,
     groups: groupsOf.get(r.id) ?? [],
+  }));
+}
+
+/** A student the «ضيف طالب» search offers; `enrolled` is already open in the group. */
+export type EnrolCandidate = {
+  id: string;
+  code: string;
+  fullName: string;
+  levelName: string;
+  levelNameEn: string | null;
+  parentPhone: string;
+  enrolled: boolean;
+};
+
+export const ENROL_CANDIDATES_LIMIT = 20;
+
+/**
+ * The «ضيف طالب» search (`students.edit`, and `students.view` through `listStudents`): the
+ * group's branch's active students matching `q` as `listStudents` matches it (name, ID, any
+ * old card, phones), at most 20. Hidden, deleted and inactive students never appear. A group
+ * outside the scope is not found.
+ */
+export async function enrolCandidates(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  groupId: string,
+  q: string,
+): Promise<EnrolCandidate[]> {
+  requirePermission(actor, "students.edit");
+  const centerId = await groupCenter(db, scope, groupId);
+  if (!q.trim()) return [];
+  const rows = (await listStudents(db, actor, scope, { q, status: "active" }))
+    .filter((r) => r.centerId === centerId)
+    .slice(0, ENROL_CANDIDATES_LIMIT);
+  if (rows.length === 0) return [];
+  const open = await db
+    .select({ studentId: enrollments.studentId })
+    .from(enrollments)
+    .where(
+      and(
+        eq(enrollments.groupId, groupId),
+        eq(enrollments.centerId, centerId),
+        isNull(enrollments.endDate),
+        inArray(
+          enrollments.studentId,
+          rows.map((r) => r.id),
+        ),
+      ),
+    );
+  const enrolled = new Set(open.map((o) => o.studentId));
+  return rows.map((r) => ({
+    id: r.id,
+    code: r.code,
+    fullName: r.fullName,
+    levelName: r.levelName,
+    levelNameEn: r.levelNameEn,
+    parentPhone: r.parentPhone,
+    enrolled: enrolled.has(r.id),
   }));
 }

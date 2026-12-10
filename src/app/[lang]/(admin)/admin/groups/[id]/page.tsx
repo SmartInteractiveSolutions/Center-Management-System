@@ -3,7 +3,10 @@ import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { Suspense } from "react";
 import { AdminNotFound } from "@/components/AdminNotFound";
+import { CapacityBadge } from "@/components/groups/CapacityBadge";
+import { GroupRoster } from "@/components/groups/GroupRoster";
 import { GroupStatusButton } from "@/components/groups/GroupStatusButton";
+import { GroupTabs } from "@/components/groups/GroupTabs";
 import { PausesPanel } from "@/components/groups/PausesPanel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,6 +21,7 @@ import { formatMoneyPiasters } from "@/lib/money";
 import { can } from "@/lib/permissions";
 import { guardPage, loadOrNull, parseId } from "@/server/guard";
 import { getGroup } from "@/server/setup/groups";
+import { groupOccupancy, groupRoster } from "@/server/students/enrollments";
 
 type Props = PageProps<"/[lang]/admin/groups/[id]">;
 
@@ -27,7 +31,10 @@ export async function generateMetadata({ params }: Pick<Props, "params">): Promi
   return { title: dict.meta.titles.groups };
 }
 
-/** One group with its pauses. The shell is static; the id is read under Suspense (see layout). */
+/**
+ * One group with its pauses and how full its room is; with `students.view`, a «الطلاب» tab
+ * holds the roster. The shell is static; the id is read under Suspense (see layout).
+ */
 export default function GroupPage({ params }: Pick<Props, "params">) {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-5 md:px-8 md:py-8">
@@ -49,27 +56,30 @@ async function Group({ params }: Pick<Props, "params">) {
   const locale = await currentLocale();
   const s = (await getDictionary(locale)).client.groups;
   const canEdit = can(actor, "groups.edit");
+  const canSeeStudents = can(actor, "students.view");
   const title = localName(group.subject, locale);
+  const [occupancyMap, roster] = await Promise.all([
+    groupOccupancy(db, scope, [group.id]),
+    canSeeStudents ? groupRoster(db, actor, scope, group.id) : null,
+  ]);
+  const occupancy = occupancyMap.get(group.id) ?? { enrolled: 0, capacity: group.room.capacity };
 
-  return (
+  const header = (
+    <div className="flex flex-wrap items-center gap-2">
+      <h1 id="group-heading" className="me-auto text-2xl font-black">
+        <bdi>{title}</bdi>
+      </h1>
+      <Badge variant={group.active ? "default" : "secondary"}>{group.active ? s.active : s.inactive}</Badge>
+      {group.showOnWebsite && <Badge variant="secondary">{s.onWebsite}</Badge>}
+    </div>
+  );
+
+  const details = (
     <>
-      <Link
-        href={localizePath(locale, "/admin/groups")}
-        className="inline-flex w-fit items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
-      >
-        <ArrowLeft aria-hidden className="size-4 rtl:rotate-180" />
-        {s.back}
-      </Link>
-
-      <section aria-labelledby="group-heading" className="flex flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
-        <div className="flex flex-wrap items-center gap-2">
-          <h1 id="group-heading" className="me-auto text-2xl font-black">
-            <bdi>{title}</bdi>
-          </h1>
-          <Badge variant={group.active ? "default" : "secondary"}>{group.active ? s.active : s.inactive}</Badge>
-          {group.showOnWebsite && <Badge variant="secondary">{s.onWebsite}</Badge>}
-        </div>
-
+      <section aria-labelledby="group-details-heading" className="flex flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+        <h2 id="group-details-heading" className="sr-only">
+          {s.detailsTitle}
+        </h2>
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
           {scope.kind === "all" && (
             <>
@@ -88,9 +98,12 @@ async function Group({ params }: Pick<Props, "params">) {
             <bdi>{localName(group.teacher, locale)}</bdi>
           </dd>
           <dt className="text-muted-foreground">{s.room}</dt>
-          <dd>
-            <bdi>{group.room.name}</bdi> ·{" "}
-            {interpolate(s.capacityValue, { count: formatNumber(group.room.capacity, locale) })}
+          <dd className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>
+              <bdi>{group.room.name}</bdi> ·{" "}
+              {interpolate(s.capacityValue, { count: formatNumber(group.room.capacity, locale) })}
+            </span>
+            <CapacityBadge enrolled={occupancy.enrolled} capacity={occupancy.capacity} locale={locale} t={s} />
           </dd>
           <dt className="text-muted-foreground">{s.schedule}</dt>
           <dd>
@@ -115,6 +128,45 @@ async function Group({ params }: Pick<Props, "params">) {
       <PausesPanel groupId={group.id} pauses={group.pauses} canEdit={canEdit} />
 
       <p className="rounded-xl bg-muted p-4 text-sm text-muted-foreground">{s.soon}</p>
+    </>
+  );
+
+  return (
+    <>
+      <Link
+        href={localizePath(locale, "/admin/groups")}
+        className="inline-flex w-fit items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+      >
+        <ArrowLeft aria-hidden className="size-4 rtl:rotate-180" />
+        {s.back}
+      </Link>
+
+      {header}
+
+      {roster ? (
+        <GroupTabs
+          label={s.tabsLabel}
+          tabs={[
+            { key: "details", label: s.detailsTab, panel: details },
+            {
+              key: "students",
+              label: s.rosterTab,
+              panel: (
+                <GroupRoster
+                  groupId={group.id}
+                  groupFee={group.monthlyFee}
+                  groupActive={group.active}
+                  rows={roster}
+                  occupancy={occupancy}
+                  canEdit={can(actor, "students.edit")}
+                />
+              ),
+            },
+          ]}
+        />
+      ) : (
+        details
+      )}
     </>
   );
 }
