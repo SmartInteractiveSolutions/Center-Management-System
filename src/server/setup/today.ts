@@ -2,7 +2,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { groupPauses, groups, levels, rooms, subjects, teachers } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { cairoToday } from "@/lib/cairo-today";
-import { can } from "@/lib/permissions";
+import { can, canAny } from "@/lib/permissions";
 import type { Actor } from "../actor";
 import { centerFilter, type CenterScope } from "../scope";
 import { groupOccupancy } from "../students/enrollments";
@@ -14,9 +14,10 @@ type Named = { name: string; nameEn: string | null };
 
 export type TodaySession = {
   groupId: string;
-  level: Named;
-  subject: Named;
-  teacher: Named;
+  /** Null for an actor with `rooms.view` but not `groups.view`: they see room, time and counts only. */
+  level: Named | null;
+  subject: Named | null;
+  teacher: Named | null;
   room: { name: string; capacity: number };
   startTime: string;
   endTime: string;
@@ -24,9 +25,13 @@ export type TodaySession = {
   enrolled: number;
 };
 
-/** Active groups meeting today (Cairo) that aren't paused this month, earliest first. `[]` without `groups.view`. */
+/**
+ * Active groups meeting today (Cairo) that aren't paused this month, earliest first. `[]` without
+ * `groups.view` or `rooms.view`; with `rooms.view` alone the group, subject and teacher are left out.
+ */
 export async function todaySessions(db: Db, actor: Actor, scope: CenterScope, now: Date = new Date()): Promise<TodaySession[]> {
-  if (!can(actor, "groups.view")) return [];
+  if (!canAny(actor, ["groups.view", "rooms.view"])) return [];
+  const detail = can(actor, "groups.view");
   const { weekday, month } = cairoToday(now);
   const rows = await db
     .select({
@@ -67,9 +72,9 @@ export async function todaySessions(db: Db, actor: Actor, scope: CenterScope, no
   );
   return rows.map((r) => ({
     groupId: r.groupId,
-    level: { name: r.levelName, nameEn: r.levelNameEn },
-    subject: { name: r.subjectName, nameEn: r.subjectNameEn },
-    teacher: { name: r.teacherName, nameEn: r.teacherNameEn },
+    level: detail ? { name: r.levelName, nameEn: r.levelNameEn } : null,
+    subject: detail ? { name: r.subjectName, nameEn: r.subjectNameEn } : null,
+    teacher: detail ? { name: r.teacherName, nameEn: r.teacherNameEn } : null,
     room: { name: r.roomName, capacity: r.roomCapacity },
     startTime: hhmm(r.startTime),
     endTime: hhmm(r.endTime),

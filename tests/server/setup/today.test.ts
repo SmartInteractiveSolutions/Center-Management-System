@@ -53,7 +53,7 @@ describe("todaySessions", () => {
     const rows = await todaySessions(fx.db, manager, miami, now);
     expect(rows.map((r) => r.startTime)).toEqual(["09:00", "18:00"]);
     expect(rows[0].room).toEqual({ name: "R1", capacity: 20 });
-    expect(rows[0].level.name).toBe("L");
+    expect(rows[0].level?.name).toBe("L");
   });
 
   it("uses the Cairo date, not UTC", async () => {
@@ -82,6 +82,19 @@ describe("todaySessions", () => {
     const rows = await todaySessions(fx.db, manager, miami, now);
     expect(rows.find((r) => r.groupId === group.id)?.enrolled).toBe(1);
     expect(rows.find((r) => r.startTime === "09:00")?.enrolled).toBe(0);
+  });
+
+  it("with rooms.view alone gives room, time and counts, without level, subject or teacher", async () => {
+    const roomsOnly = await makeActor(fx, { role: "staff", center: "miami", username: "roomsonly", permissions: ["rooms.view"] });
+    const rows = await todaySessions(fx.db, roomsOnly, miami, now);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const r of rows) {
+      expect(r.level).toBeNull();
+      expect(r.subject).toBeNull();
+      expect(r.teacher).toBeNull();
+      expect(r.room.capacity).toBeGreaterThan(0);
+    }
+    expect(rows.find((r) => r.startTime === "07:00")?.enrolled).toBe(1);
   });
 
   it("returns nothing without groups.view", async () => {

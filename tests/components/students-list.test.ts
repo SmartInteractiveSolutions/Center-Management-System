@@ -130,7 +130,11 @@ describe("StudentsList search", () => {
       ok: true,
       data: { kind: "retired", code: "M-000120", reason: "lost", studentId: "s9", studentName: "x", currentCode: "M-000124" },
     });
-    expect(await resolveSearchScan("M-000120", true)).toEqual({ kind: "open", studentId: "s9" });
+    expect(await resolveSearchScan("M-000120", true)).toEqual({
+      kind: "open",
+      studentId: "s9",
+      retiredCode: "M-000120",
+    });
 
     for (const data of [{ kind: "unknown" }, { kind: "otherBranch" }, { kind: "invalid" }] as const) {
       lookup.mockResolvedValue({ ok: true, data });

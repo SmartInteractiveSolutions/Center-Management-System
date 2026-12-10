@@ -13,6 +13,9 @@ import { visibleStudent } from "./visible";
 // visibility filters sit inside the queries, before the limit, so nothing is filtered
 // out of a capped result.
 
+/** The student a scanned code opens; `retired` when it was a retired card of theirs. */
+export type SearchExact = { studentId: string; retired: boolean };
+
 export type StudentSearchResult = {
   id: string;
   code: string;
@@ -37,7 +40,7 @@ export async function searchStudents(
   scope: CenterScope,
   q: string,
   limit = 8,
-): Promise<{ exact: { studentId: string } | null; results: StudentSearchResult[] }> {
+): Promise<{ exact: SearchExact | null; results: StudentSearchResult[] }> {
   requirePermission(actor, "students.view");
   const query = q.trim();
   if (!query) return { exact: null, results: [] };
@@ -47,21 +50,20 @@ export async function searchStudents(
   const [exactRows, results] = await Promise.all([
     code
       ? db
-          .select({ id: students.id })
+          .select({ id: students.id, cardStatus: studentCards.status })
           .from(students)
-          .where(
+          .leftJoin(
+            studentCards,
             and(
-              searchable(scope),
-              sql`(${students.code} = ${code} or exists (
-                select 1 from ${studentCards}
-                where ${studentCards.studentId} = ${students.id} and ${studentCards.centerId} = ${students.centerId}
-                  and ${studentCards.code} = ${code}
-              ))`,
+              eq(studentCards.studentId, students.id),
+              eq(studentCards.centerId, students.centerId),
+              eq(studentCards.code, code),
             ),
           )
+          .where(and(searchable(scope), sql`(${students.code} = ${code} or ${studentCards.id} is not null)`))
           .orderBy(asc(students.id))
           .limit(1)
-      : Promise.resolve([] as { id: string }[]),
+      : Promise.resolve([] as { id: string; cardStatus: "blank" | "active" | "retired" | null }[]),
     db
       .select({
         id: students.id,
@@ -77,7 +79,8 @@ export async function searchStudents(
       .orderBy(asc(students.fullName), asc(students.code))
       .limit(Math.max(1, Math.floor(limit))),
   ]);
-  return { exact: exactRows[0] ? { studentId: exactRows[0].id } : null, results };
+  const hit = exactRows[0];
+  return { exact: hit ? { studentId: hit.id, retired: hit.cardStatus === "retired" } : null, results };
 }
 
 /**

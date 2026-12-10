@@ -18,6 +18,7 @@ export function DashboardHome({
   sessions,
   hasRooms,
   showRooms,
+  showSessions,
   studentCount,
 }: {
   name: string;
@@ -28,6 +29,8 @@ export function DashboardHome({
   hasRooms: boolean;
   /** The actor may see rooms (`groups.view` or `rooms.view`); the rooms card is hidden otherwise. */
   showRooms: boolean;
+  /** The actor holds `groups.view`: the sessions card names groups, subjects and teachers. */
+  showSessions: boolean;
   /** Visible, active students; null when the actor lacks `students.view`. */
   studentCount: number | null;
 }) {
@@ -58,6 +61,7 @@ export function DashboardHome({
             </dl>
           ) : null}
         </EmptyArea>
+        {showSessions ? (
         <EmptyArea
           id="sessions"
           title={d.sessions.title}
@@ -69,9 +73,13 @@ export function DashboardHome({
               {sessions.map((s) => (
                 <li key={s.groupId} className="flex flex-col gap-0.5 py-2.5 first:pt-0 last:pb-0">
                   <span className="font-bold text-espresso dark:text-foreground">
-                    <bdi>{localName(s.subject, locale)}</bdi>
-                    {" – "}
-                    <bdi>{localName(s.level, locale)}</bdi>
+                    {s.subject && s.level ? (
+                      <>
+                        <bdi>{localName(s.subject, locale)}</bdi>
+                        {" – "}
+                        <bdi>{localName(s.level, locale)}</bdi>
+                      </>
+                    ) : null}
                   </span>
                   <span className="text-sm text-brown-800 dark:text-muted-foreground">
                     <bdi dir="ltr">
@@ -85,6 +93,7 @@ export function DashboardHome({
             </ul>
           ) : null}
         </EmptyArea>
+        ) : null}
         {showRooms ? (
           <EmptyArea
             id="rooms"
@@ -101,7 +110,13 @@ export function DashboardHome({
                       <span className="min-w-0 text-sm text-brown-800 dark:text-muted-foreground">
                         <bdi>{s.room.name}</bdi>
                         {" · "}
-                        <bdi>{localName(s.subject, locale)}</bdi>
+                        <bdi dir="ltr">{formatTime(s.startTime, locale)}</bdi>
+                        {s.subject ? (
+                          <>
+                            {" · "}
+                            <bdi>{localName(s.subject, locale)}</bdi>
+                          </>
+                        ) : null}
                       </span>
                       <span
                         className={

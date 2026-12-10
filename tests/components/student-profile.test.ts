@@ -242,3 +242,14 @@ describe("LinkedLogin", () => {
     expect(blocked).toContain(l.deactivate);
   });
 });
+
+describe("the retired-card notice", () => {
+  for (const locale of ["ar", "en"] as const) {
+    it(`${locale}: shows the scanned retired code in a bdi, and nothing without one`, () => {
+      const html = render(locale, { retiredCode: "M-000120" });
+      expect(html).toContain("<bdi>M-000120</bdi>");
+      expect(html).toContain(DICTS[locale].client.students.retiredCardNotice.split("{code}")[1].trim().slice(0, 6));
+      expect(render(locale)).not.toContain("M-000120");
+    });
+  }
+});

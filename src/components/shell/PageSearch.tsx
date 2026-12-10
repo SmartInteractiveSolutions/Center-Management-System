@@ -9,21 +9,16 @@ import { ScanField } from "@/components/scan/ScanField";
 import { localizePath } from "@/i18n/config";
 import { useI18n } from "@/i18n/I18nProvider";
 import { localName } from "@/i18n/local-name";
-import { createLatest, settledAction } from "@/lib/latest-request";
-import { parseScannedCode } from "@/lib/student-code";
+import { formatStudentCode, parseScannedCode } from "@/lib/student-code";
 import type { StudentSearchResult } from "@/server/students/search";
 import { cn } from "@/lib/utils";
 import { NamedIcon } from "./icons";
 import { searchPages, type PageEntry } from "./page-search";
+import { createSearchController, type Found } from "./student-search-controller";
 
 export interface SearchEntry extends PageEntry {
   icon: string;
 }
-
-/** How long typing pauses before the students are searched. */
-const DEBOUNCE_MS = 200;
-
-type Found = { q: string; exact: string | null; results: StudentSearchResult[] };
 
 /** One row of the list: a page or a student, in the order shown (pages first). */
 type Option = { kind: "page"; entry: SearchEntry } | { kind: "student"; student: StudentSearchResult };
@@ -98,7 +93,12 @@ export function PageSearch({
             soonLabel={soonLabel}
             canSearchStudents={canSearchStudents}
             onOpenPage={openPath}
-            onOpenStudent={(id) => openPath(`/admin/students/${id}`)}
+            onOpenStudent={(exact) =>
+              openPath(
+                `/admin/students/${exact.studentId}` +
+                  (exact.retired ? `?retired=${encodeURIComponent(exact.code)}` : ""),
+              )
+            }
           />
         </Dialog.Content>
       </Dialog.Portal>
@@ -122,14 +122,15 @@ export function SearchPanel({
   soonLabel: string;
   canSearchStudents: boolean;
   onOpenPage: (href: string) => void;
-  onOpenStudent: (studentId: string) => void;
+  onOpenStudent: (exact: { studentId: string; retired: boolean; code: string }) => void;
 }) {
   const { locale, t } = useI18n();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [found, setFound] = useState<Found | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [latest] = useState(createLatest);
+  const [controller] = useState(() =>
+    createSearchController({ search: (q) => searchStudentsAction(q), onFound: setFound }),
+  );
   const listRef = useRef<HTMLUListElement>(null);
   const baseId = useId();
   const listId = `${baseId}-list`;
@@ -137,6 +138,7 @@ export function SearchPanel({
 
   const trimmed = query.trim();
   const students = canSearchStudents && found && found.q === trimmed ? found.results : [];
+  const failed = found !== null && found.q === trimmed && found.failed;
   const settled = !canSearchStudents || trimmed === "" || (found !== null && found.q === trimmed);
   const options: Option[] = [
     ...searchPages(entries, query).map((entry): Option => ({ kind: "page", entry })),
@@ -144,22 +146,16 @@ export function SearchPanel({
   ];
   const current = options.length === 0 ? -1 : Math.min(active, options.length - 1);
 
-  // Search the students 200 ms after typing stops. State is set only in the timer's answer.
+  // The dialog is open while the panel is mounted: closing cancels anything still pending.
   useEffect(() => {
-    if (!canSearchStudents || trimmed === "") return;
-    const timer = setTimeout(async () => {
-      const { current: newest, value } = await latest(() => settledAction(() => searchStudentsAction(trimmed)));
-      if (!newest) return;
-      if (value.ok) {
-        setFailed(false);
-        setFound({ q: trimmed, exact: value.data.exact?.studentId ?? null, results: value.data.results });
-      } else {
-        setFailed(true);
-        setFound({ q: trimmed, exact: null, results: [] });
-      }
-    }, DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [canSearchStudents, trimmed, latest]);
+    controller.activate();
+    return () => controller.dispose();
+  }, [controller]);
+
+  // Search the students 200 ms after typing stops.
+  useEffect(() => {
+    if (canSearchStudents) controller.type(trimmed);
+  }, [canSearchStudents, trimmed, controller]);
 
   // Keep the highlighted option visible when the list scrolls.
   useEffect(() => {
@@ -169,33 +165,35 @@ export function SearchPanel({
       ?.scrollIntoView({ block: "nearest" });
   }, [current]);
 
-  /** The student a typed or scanned code opens, asked now (a scanner's Enter beats the debounce). */
-  async function exactStudent(raw: string): Promise<string | null> {
-    const q = raw.trim();
-    if (found && found.q === q) return found.exact;
-    const { current: newest, value } = await latest(() => settledAction(() => searchStudentsAction(q)));
-    if (!newest || !value.ok) return null;
-    return value.data.exact?.studentId ?? null;
-  }
-
   function open(option: Option) {
     if (option.kind === "page") onOpenPage(option.entry.href);
-    else onOpenStudent(option.student.id);
+    else onOpenStudent({ studentId: option.student.id, retired: false, code: option.student.code });
+  }
+
+  /** Opens the student a code resolves to; false when it resolves to none (or the dialog closed). */
+  async function openExact(raw: string): Promise<boolean> {
+    const exact = await controller.resolve(raw);
+    if (!exact || !controller.isActive()) return false;
+    const parsed = parseScannedCode(raw);
+    const code = parsed ? formatStudentCode(parsed.prefix, parsed.number) : raw;
+    onOpenStudent({ studentId: exact.studentId, retired: exact.retired, code });
+    return true;
   }
 
   async function submit() {
     // A card scanned (or its ID typed) into Ctrl+K opens that student, not a list.
     if (canSearchStudents && parseScannedCode(trimmed)) {
-      const id = await exactStudent(trimmed);
-      if (id) return onOpenStudent(id);
+      if (await openExact(trimmed)) return;
+      if (!controller.isActive()) return;
     }
     if (current >= 0) open(options[current]);
   }
 
   async function onScan(raw: string) {
-    const id = await exactStudent(raw);
-    if (id) return onOpenStudent(id);
-    setQuery(raw.trim());
+    const code = raw.trim();
+    if (await openExact(code)) return;
+    if (!controller.isActive()) return;
+    setQuery(code);
     setActive(0);
   }
 

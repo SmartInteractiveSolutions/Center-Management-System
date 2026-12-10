@@ -36,7 +36,8 @@ export type StudentFilters = {
 /** What a search-box entry leads to. */
 export type SearchScan =
   | { kind: "register"; lookup: BlankCard }
-  | { kind: "open"; studentId: string }
+  /** `retiredCode`: the scanned card was one of the student's retired ones, so the profile says so. */
+  | { kind: "open"; studentId: string; retiredCode?: string }
   | { kind: "deleted"; studentId: string; name: string; code: string }
   | { kind: "filter"; q: string }
   /** The look-up didn't answer (offline, say). */
@@ -69,7 +70,9 @@ export async function resolveSearchScan(raw: string, branchChosen: boolean): Pro
       ? { kind: "deleted", studentId: card.studentId, name: card.studentName, code: card.studentCode }
       : { kind: "open", studentId: card.studentId };
   }
-  if (card.kind === "retired" && card.studentId) return { kind: "open", studentId: card.studentId };
+  if (card.kind === "retired" && card.studentId) {
+    return { kind: "open", studentId: card.studentId, retiredCode: card.code };
+  }
   return filter;
 }
 
@@ -237,7 +240,13 @@ export function StudentsList({
       } else if (scan.kind === "register") {
         router.push(pathWith({ q: scan.lookup.code }));
       } else if (scan.kind === "open") {
-        router.push(localizePath(locale, `/admin/students/${scan.studentId}`));
+        router.push(
+          localizePath(
+            locale,
+            `/admin/students/${scan.studentId}` +
+              (scan.retiredCode ? `?retired=${encodeURIComponent(scan.retiredCode)}` : ""),
+          ),
+        );
       } else if (scan.kind === "deleted") {
         setDeleted(scan);
       } else {

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { Fragment, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { fill } from "@/i18n/fill";
 import { Badge } from "@/components/ui/badge";
 import { localizePath } from "@/i18n/config";
 import { formatDate } from "@/i18n/format";
@@ -212,12 +213,15 @@ export function StudentProfile({
   options,
   permissions,
   showBranch,
+  retiredCode,
 }: {
   student: StudentDetail;
   history: HistoryEntry[];
   options: { levels: LevelOption[]; groups: BranchGroupOption[] } | null;
   permissions: ProfilePermissions;
   showBranch: boolean;
+  /** A retired card of this student that was just scanned (already checked by the page). */
+  retiredCode?: string;
 }) {
   const { t, locale } = useI18n();
   const s = t.students;
@@ -248,6 +252,12 @@ export function StudentProfile({
         </div>
         <HeaderActions student={student} levels={options?.levels ?? null} permissions={permissions} />
       </header>
+
+      {retiredCode && (
+        <p role="status" className="rounded-xl bg-brand-50 p-3 text-sm dark:bg-white/10">
+          {fill(s.retiredCardNotice, { code: <bdi>{retiredCode}</bdi> })}
+        </p>
+      )}
 
       {student.deleted && (
         <p role="status" className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive">

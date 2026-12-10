@@ -11,6 +11,7 @@ import { getDictionary } from "@/i18n/get-dictionary";
 import { can } from "@/lib/permissions";
 import { guardPage, loadOrNull } from "@/server/guard";
 import { studentBranchOptions, studentHistory } from "@/server/students/student-reads";
+import { retiredCardCode } from "@/lib/retired-card";
 import { getStudent } from "@/server/students/students";
 
 type Props = PageProps<"/[lang]/admin/students/[id]">;
@@ -25,21 +26,22 @@ export async function generateMetadata({ params }: Pick<Props, "params">): Promi
  * The student profile (spec §8.2): header, tabs, the lost card and the logins. The shell is
  * static; the id is read under Suspense (see layout).
  */
-export default function StudentPage({ params }: Pick<Props, "params">) {
+export default function StudentPage({ params, searchParams }: Pick<Props, "params" | "searchParams">) {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-5 md:px-8 md:py-8">
       <Suspense fallback={<div aria-hidden className="min-h-64" />}>
-        <Student params={params} />
+        <Student params={params} searchParams={searchParams} />
       </Suspense>
     </div>
   );
 }
 
-async function Student({ params }: Pick<Props, "params">) {
+async function Student({ params, searchParams }: Pick<Props, "params" | "searchParams">) {
   const guard = await guardPage("students.view");
   if (!guard) return <AdminNotFound />;
   const { actor, scope } = guard;
   const { id } = await params;
+  const { retired } = await searchParams;
   const student = await loadOrNull(() => getStudent(db, actor, scope, id));
   if (!student) return <AdminNotFound />;
 
@@ -50,6 +52,7 @@ async function Student({ params }: Pick<Props, "params">) {
     currentLocale(),
   ]);
   const s = (await getDictionary(locale)).client.students;
+  const retiredCode = retiredCardCode(student.cards, retired);
 
   return (
     <>
@@ -72,6 +75,7 @@ async function Student({ params }: Pick<Props, "params">) {
           parentsEdit: can(actor, "parents.edit"),
         }}
         showBranch={scope.kind === "all"}
+        retiredCode={retiredCode}
       />
     </>
   );

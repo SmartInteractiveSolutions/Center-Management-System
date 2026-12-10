@@ -48,9 +48,9 @@ describe("searchStudents", () => {
 
     // A scanner on the Arabic layout types taa marbuta for the M key.
     const scanned = await searchStudents(fx.db, viewer, miami, `${TAA_MARBUTA}-000123`);
-    expect(scanned.exact).toEqual({ studentId: s.id });
+    expect(scanned.exact).toEqual({ studentId: s.id, retired: false });
     expect(scanned.results.map((r) => r.id)).toContain(s.id);
-    expect((await searchStudents(fx.db, viewer, miami, "m000123")).exact).toEqual({ studentId: s.id });
+    expect((await searchStudents(fx.db, viewer, miami, "m000123")).exact).toEqual({ studentId: s.id, retired: false });
 
     // A retired card still opens its student.
     const [retired] = (await makeBatch(fx, "miami", 1)).codes;
@@ -59,7 +59,7 @@ describe("searchStudents", () => {
       .set({ status: "retired", studentId: s.id, assignedAt: new Date(), retiredReason: "lost", retiredAt: new Date() })
       .where(eq(studentCards.code, retired));
     const old = await searchStudents(fx.db, viewer, miami, retired);
-    expect(old.exact).toEqual({ studentId: s.id });
+    expect(old.exact).toEqual({ studentId: s.id, retired: true });
     expect(old.results.map((r) => r.id)).toEqual([s.id]);
 
     // Another branch's code is not found from this branch, in any form.
@@ -67,8 +67,18 @@ describe("searchStudents", () => {
     const seoufCode = await searchStudents(fx.db, viewer, miami, other.code);
     expect(seoufCode).toEqual({ exact: null, results: [] });
     expect((await searchStudents(fx.db, fx.developer, miami, other.code)).exact).toBeNull();
-    expect((await searchStudents(fx.db, fx.developer, seouf, other.code)).exact).toEqual({ studentId: other.id });
-    expect((await searchStudents(fx.db, fx.developer, all, other.code)).exact).toEqual({ studentId: other.id });
+    expect((await searchStudents(fx.db, fx.developer, seouf, other.code)).exact).toEqual({ studentId: other.id, retired: false });
+    expect((await searchStudents(fx.db, fx.developer, all, other.code)).exact).toEqual({ studentId: other.id, retired: false });
+  });
+
+  it("flags exact as retired when the scanned card is the student's retired one, even if it is their own ID", async () => {
+    const s = await makeStudent(fx, "miami", { name: "طالب الكارت المفقود" });
+    expect((await searchStudents(fx.db, viewer, miami, s.code)).exact).toEqual({ studentId: s.id, retired: false });
+    await fx.db
+      .update(studentCards)
+      .set({ status: "retired", retiredReason: "lost", retiredAt: new Date() })
+      .where(eq(studentCards.id, s.cardId));
+    expect((await searchStudents(fx.db, viewer, miami, s.code)).exact).toEqual({ studentId: s.id, retired: true });
   });
 
   it("finds by the parent's phone, in any typed form", async () => {
@@ -123,7 +133,7 @@ describe("searchStudents and dashboardCounts exclude inactive, deleted and clean
     for (const s of [inactive, deleted, hidden]) {
       expect(await searchStudents(fx.db, viewer, miami, s.code)).toEqual({ exact: null, results: [] });
     }
-    expect((await searchStudents(fx.db, viewer, miami, live.code)).exact).toEqual({ studentId: live.id });
+    expect((await searchStudents(fx.db, viewer, miami, live.code)).exact).toEqual({ studentId: live.id, retired: false });
   });
 
   it("counts one branch, and all branches together", async () => {

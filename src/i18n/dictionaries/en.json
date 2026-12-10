@@ -667,6 +667,7 @@
       "noGroups": "No groups",
       "deletedStudent": "Deleted student",
       "deletedNotice": "This card belongs to {name}, who was deleted.",
+      "retiredCardNotice": "Card {code} was retired. This is the student it belonged to.",
       "restore": "Restore the student",
       "restored": "The student is back.",
       "cardLabel": "Student ID (from the card)",

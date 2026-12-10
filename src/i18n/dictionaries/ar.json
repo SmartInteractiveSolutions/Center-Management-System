@@ -667,6 +667,7 @@
       "noGroups": "مش في مجموعات",
       "deletedStudent": "طالب محذوف",
       "deletedNotice": "الكارت ده بتاع {name}، والطالب ده محذوف.",
+      "retiredCardNotice": "الكارت {code} اتلغى — ده الطالب صاحبه.",
       "restore": "رجّع الطالب",
       "restored": "الطالب رجع.",
       "cardLabel": "رقم الطالب (من الكارت)",
