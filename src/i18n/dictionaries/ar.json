@@ -662,6 +662,7 @@
       "findParent": "دوّر على ولي الأمر ده",
       "historyTitle": "التنضيفات اللي فاتت",
       "statusUndone": "اتراجعنا عنه {date}",
+      "statusWaiting": "مدة التراجع خلصت {date}. مستني يتمسح نهائي، ومبقاش ينفع تتراجع.",
       "statusErased": "اتمسح {date}"
     },
     "scan": {

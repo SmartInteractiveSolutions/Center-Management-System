@@ -242,6 +242,12 @@ function CleanupHistory({ history }: { history: TermCleanupRow[] }) {
   const s = t.newTerm;
   if (history.length === 0) return null;
   const num = (v: number) => formatNumber(v, locale);
+  // Erased only once the purge job really ran; past the window but not yet erased is "waiting", with no undo.
+  const historyStatus = (c: TermCleanupRow): string => {
+    if (c.status === "undone" && c.undoneAt) return interpolate(s.statusUndone, { date: formatDate(c.undoneAt, locale) });
+    if (c.status === "erased" && c.erasedAt) return interpolate(s.statusErased, { date: formatDate(c.erasedAt, locale) });
+    return interpolate(s.statusWaiting, { date: formatDate(c.purgeAfter, locale) });
+  };
   return (
     <section aria-labelledby="new-term-history" className="grid gap-3">
       <h2 id="new-term-history" className="text-lg font-bold">
@@ -255,10 +261,8 @@ function CleanupHistory({ history }: { history: TermCleanupRow[] }) {
                 ? fill(s.startedBy, { date: formatDate(c.createdAt, locale), name: <bdi>{c.createdByName}</bdi> })
                 : interpolate(s.startedOn, { date: formatDate(c.createdAt, locale) })}
             </p>
-            <p className="text-muted-foreground">
-              {c.status === "undone" && c.undoneAt
-                ? interpolate(s.statusUndone, { date: formatDate(c.undoneAt, locale) })
-                : interpolate(s.statusErased, { date: formatDate(c.purgeAfter, locale) })}
+            <p className={c.status === "waiting" ? "font-medium text-destructive" : "text-muted-foreground"}>
+              {historyStatus(c)}
             </p>
             <p className="text-muted-foreground">
               {interpolate(s.hidden, {

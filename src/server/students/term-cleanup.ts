@@ -18,6 +18,7 @@ import { canRunTermCleanup } from "@/lib/permissions";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
 import { pgErrorInfo } from "../db-errors";
+import { logServerError } from "../log";
 import { assertInScope, centerFilter, isUuid, requireWriteCenter, type CenterScope } from "../scope";
 import { parseInput } from "../validate";
 import { enrollmentQuery, toGroupParts, type GroupNameParts } from "./enrollments";
@@ -31,9 +32,10 @@ import { visibleParent, visibleStudent } from "./visible";
 // with the student link nulled, and numbering continues (`code_prefixes` is never touched).
 //
 // A clean-up's state comes from its row: pending while not undone and before `purge_after`;
-// undone once `undone_at` is set; due for the purge after `purge_after`. The purge leaves
-// one `term_cleanup.purge` activity row per clean-up, and that row is what marks it purged
-// (the frozen 0008 schema has no column for it), so running the purge again does nothing.
+// undone once `undone_at` is set; waiting to be erased after `purge_after` until the purge
+// job has run; erased once it has. The purge leaves one `term_cleanup.purge` activity row
+// per clean-up, and that row is what marks it purged (the frozen 0008 schema has no column
+// for it), so running the purge again does nothing.
 
 export const CLEANUP_UNDO_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -49,7 +51,11 @@ export type TermCleanupCounts = {
   parentLogins: number;
 };
 
-export type TermCleanupStatus = "pending" | "undone" | "erased";
+/**
+ * `pending`: can be undone. `undone`. `waiting`: the undo window ended, the purge job hasn't
+ * erased it yet (no undo). `erased`: the purge job ran (its activity row exists).
+ */
+export type TermCleanupStatus = "pending" | "undone" | "waiting" | "erased";
 
 export type TermCleanupRow = {
   id: string;
@@ -60,6 +66,8 @@ export type TermCleanupRow = {
   purgeAfter: Date;
   undoneAt: Date | null;
   undoneByName: string | null;
+  /** When the purge job erased it; null unless `erased`. */
+  erasedAt: Date | null;
   /** Whole days left to undo, rounded up; 0 unless pending. */
   daysLeft: number;
 };
@@ -203,6 +211,12 @@ export async function startTermCleanup(
     // waits for that registration, and the students update after it (a new statement, so a
     // new snapshot) hides the student too. A registration that comes after finds the family
     // hidden. Either way no visible student is left pointing at a hidden parent.
+    // The branch row's FOR UPDATE above also serialises inserts: every new student, parent
+    // or card row takes FOR KEY SHARE on its branch through the center_id foreign key, so a
+    // desk inserting now waits for this transaction to finish (and this lock waited for any
+    // desk that had already inserted). If a desk holds a family's share lock and then tries
+    // to insert while this transaction waits on that family, Postgres detects the deadlock
+    // and aborts one side; both run in transactions, so the aborted one leaves nothing half done.
     await tx
       .update(parents)
       .set({ cleanupId: cleanup.id })
@@ -261,12 +275,38 @@ export async function listTermCleanups(
     .where(centerFilter(termCleanups.centerId, scope))
     .orderBy(desc(termCleanups.createdAt), asc(termCleanups.id))
     .limit(50);
+  // Erased means the purge job really ran: its activity row, not the date.
+  const marks =
+    rows.length === 0
+      ? []
+      : await db
+          .select({ id: activityLog.entityId, at: activityLog.createdAt })
+          .from(activityLog)
+          .where(
+            and(
+              eq(activityLog.action, "term_cleanup.purge"),
+              inArray(
+                activityLog.entityId,
+                rows.map((r) => r.id),
+              ),
+            ),
+          );
+  const erasedAt = new Map<string, Date>();
+  for (const m of marks) if (m.id && !erasedAt.has(m.id)) erasedAt.set(m.id, m.at);
   return rows.map((r) => {
-    const status: TermCleanupStatus = r.undoneAt ? "undone" : now < r.purgeAfter ? "pending" : "erased";
+    const erased = erasedAt.get(r.id) ?? null;
+    const status: TermCleanupStatus = r.undoneAt
+      ? "undone"
+      : erased
+        ? "erased"
+        : now < r.purgeAfter
+          ? "pending"
+          : "waiting";
     return {
       ...r,
       counts: storedCounts(r.counts),
       status,
+      erasedAt: erased,
       daysLeft: status === "pending" ? Math.ceil((r.purgeAfter.getTime() - now.getTime()) / DAY_MS) : 0,
     };
   });
@@ -380,14 +420,28 @@ const notPurged = (): SQL => sql`not exists (
   where ${activityLog.action} = 'term_cleanup.purge' and ${activityLog.entityId} = ${termCleanups.id}::text
 )`;
 
+/** True when the purge job has already erased `cleanupId` (its activity row exists). */
+async function isPurged(ex: Executor, cleanupId: string): Promise<boolean> {
+  const [row] = await ex
+    .select({ id: activityLog.id })
+    .from(activityLog)
+    .where(and(eq(activityLog.action, "term_cleanup.purge"), eq(activityLog.entityId, cleanupId)))
+    .limit(1);
+  return row !== undefined;
+}
+
 /**
- * System job (no actor), run by the purge cron: erases every clean-up whose undo window has
- * ended and that was not undone, each in its own transaction. Its students' cards keep their
- * rows, retired with the student link nulled; its enrolments, students, parents and their
- * logins (sessions and accounts cascade) are deleted. Leaves one `term_cleanup.purge` row
- * per clean-up; running it again does nothing.
+ * System job (no actor), run by the purge cron and script: erases every clean-up whose undo
+ * window has ended and that was not undone, each in its own transaction. Its students' cards
+ * keep their rows, retired with the student link nulled; its enrolments, students, parents
+ * and their logins (sessions and accounts cascade) are deleted. Leaves one `term_cleanup.purge`
+ * row per clean-up; running it again does nothing. A clean-up that fails is logged, rolled
+ * back and counted in `failed`; the others still run, and the next run tries it again.
  */
-export async function purgeTermCleanups(db: Db, now: Date = new Date()): Promise<{ purged: number }> {
+export async function purgeTermCleanups(
+  db: Db,
+  now: Date = new Date(),
+): Promise<{ purged: number; failed: number }> {
   const due = and(isNull(termCleanups.undoneAt), lte(termCleanups.purgeAfter, now), notPurged())!;
   const rows = await db
     .select({ id: termCleanups.id })
@@ -395,73 +449,87 @@ export async function purgeTermCleanups(db: Db, now: Date = new Date()): Promise
     .where(due)
     .orderBy(asc(termCleanups.purgeAfter));
   let purged = 0;
+  let failed = 0;
   for (const { id } of rows) {
-    const done = await db.transaction(async (tx) => {
-      // Re-check under a lock: an undo or a concurrent run may have got there first.
-      const [cleanup] = await tx
-        .select({ id: termCleanups.id, centerId: termCleanups.centerId })
-        .from(termCleanups)
-        .where(and(eq(termCleanups.id, id), due))
-        .for("update");
-      if (!cleanup) return false;
-      const ids = studentsOf(tx, cleanup.id);
-
-      // No card of a hidden student can be active; if one ever were, retire it so the link can go.
-      await tx
-        .update(studentCards)
-        .set({ status: "retired", retiredReason: "term", retiredAt: now })
-        .where(and(eq(studentCards.status, "active"), inArray(studentCards.studentId, ids)));
-      const cards = await tx
-        .update(studentCards)
-        .set({ studentId: null })
-        .where(inArray(studentCards.studentId, ids))
-        .returning({ id: studentCards.id });
-
-      // Logins first (their students' and parents' links set null); sessions and accounts cascade.
-      const [studentLogins, parentLogins] = loginsOf(tx, cleanup.id);
-      const logins = await tx
-        .delete(user)
-        .where(
-          and(
-            inArray(user.role, ["student", "parent"]),
-            or(inArray(user.id, studentLogins), inArray(user.id, parentLogins)),
-          ),
-        )
-        .returning({ id: user.id });
-      const enrolled = await tx
-        .delete(enrollments)
-        .where(inArray(enrollments.studentId, ids))
-        .returning({ id: enrollments.id });
-      const goneStudents = await tx
-        .delete(students)
-        .where(eq(students.cleanupId, cleanup.id))
-        .returning({ id: students.id });
-      const goneParents = await tx
-        .delete(parents)
-        .where(eq(parents.cleanupId, cleanup.id))
-        .returning({ id: parents.id });
-
-      await recordActivity(tx, {
-        actor: null,
-        centerId: cleanup.centerId,
-        action: "term_cleanup.purge",
-        entity: "term_cleanup",
-        entityId: cleanup.id,
-        details: {
-          counts: {
-            students: goneStudents.length,
-            parents: goneParents.length,
-            enrollments: enrolled.length,
-            cards: cards.length,
-            logins: logins.length,
-          },
-        },
-      });
-      return true;
-    });
-    if (done) purged++;
+    try {
+      if (await purgeOne(db, id, due, now)) purged++;
+    } catch (err) {
+      failed++;
+      logServerError(`term clean-up purge ${id}`, err);
+    }
   }
-  return { purged };
+  return { purged, failed };
+}
+
+/** Erases one due clean-up in its own transaction; false when it was no longer due. */
+async function purgeOne(db: Db, id: string, due: SQL, now: Date): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    // Re-check under a lock: an undo or a concurrent run may have got there first.
+    const [cleanup] = await tx
+      .select({ id: termCleanups.id, centerId: termCleanups.centerId })
+      .from(termCleanups)
+      .where(and(eq(termCleanups.id, id), due))
+      .for("update");
+    if (!cleanup) return false;
+    // A run that waited on that lock re-evaluated `due` with its old snapshot, so the other
+    // run's purge row was invisible to it. Under READ COMMITTED this separate statement
+    // takes a fresh snapshot and sees it, so a clean-up is never purged (or logged) twice.
+    if (await isPurged(tx, cleanup.id)) return false;
+    const ids = studentsOf(tx, cleanup.id);
+
+    // No card of a hidden student can be active; if one ever were, retire it so the link can go.
+    await tx
+      .update(studentCards)
+      .set({ status: "retired", retiredReason: "term", retiredAt: now })
+      .where(and(eq(studentCards.status, "active"), inArray(studentCards.studentId, ids)));
+    const cards = await tx
+      .update(studentCards)
+      .set({ studentId: null })
+      .where(inArray(studentCards.studentId, ids))
+      .returning({ id: studentCards.id });
+
+    // Logins first (their students' and parents' links set null); sessions and accounts cascade.
+    const [studentLogins, parentLogins] = loginsOf(tx, cleanup.id);
+    const logins = await tx
+      .delete(user)
+      .where(
+        and(
+          inArray(user.role, ["student", "parent"]),
+          or(inArray(user.id, studentLogins), inArray(user.id, parentLogins)),
+        ),
+      )
+      .returning({ id: user.id });
+    const enrolled = await tx
+      .delete(enrollments)
+      .where(inArray(enrollments.studentId, ids))
+      .returning({ id: enrollments.id });
+    const goneStudents = await tx
+      .delete(students)
+      .where(eq(students.cleanupId, cleanup.id))
+      .returning({ id: students.id });
+    const goneParents = await tx
+      .delete(parents)
+      .where(eq(parents.cleanupId, cleanup.id))
+      .returning({ id: parents.id });
+
+    await recordActivity(tx, {
+      actor: null,
+      centerId: cleanup.centerId,
+      action: "term_cleanup.purge",
+      entity: "term_cleanup",
+      entityId: cleanup.id,
+      details: {
+        counts: {
+          students: goneStudents.length,
+          parents: goneParents.length,
+          enrollments: enrolled.length,
+          cards: cards.length,
+          logins: logins.length,
+        },
+      },
+    });
+    return true;
+  });
 }
 
 // ---- Export (taken before a clean-up starts) ----

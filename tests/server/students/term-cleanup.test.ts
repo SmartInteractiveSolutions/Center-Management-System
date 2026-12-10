@@ -1,5 +1,5 @@
 import { and, eq, inArray } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   account,
   activityLog,
@@ -43,6 +43,10 @@ import {
   type MadeStudent,
 } from "../../helpers/fixtures";
 import { testScope } from "../../helpers/scope";
+
+// The purge logs a clean-up it couldn't erase; keep the output quiet and check the call.
+const log = vi.hoisted(() => ({ logServerError: vi.fn() }));
+vi.mock("@/server/log", () => log);
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -363,7 +367,7 @@ describe("undoTermCleanup", () => {
 
     // Undoing twice changes nothing; an undone clean-up is never purged; a new one may start.
     await undoTermCleanup(fx.db, owner, miami, id);
-    expect(await purgeTermCleanups(fx.db, new Date(Date.now() + 8 * DAY))).toEqual({ purged: 0 });
+    expect(await purgeTermCleanups(fx.db, new Date(Date.now() + 8 * DAY))).toEqual({ purged: 0, failed: 0 });
     expect(await listStudents(fx.db, owner, miami)).toHaveLength(4);
     await start(w);
     expect(await listStudents(fx.db, owner, miami)).toEqual([]);
@@ -436,7 +440,12 @@ describe("undoTermCleanup", () => {
     expect(await failure(undoTermCleanup(fx.db, owner, miami, "nope"))).toBeInstanceOf(NotFoundError);
     const staff = await makeActor(fx, { role: "staff", center: "miami", username: "mstaff", permissions: ["students.edit"] });
     expect(await failure(undoTermCleanup(fx.db, staff, miami, id))).toBeInstanceOf(ForbiddenError);
-    expect((await listTermCleanups(fx.db, owner, miami, row.purgeAfter))[0].status).toBe("erased");
+    // Past the window but not purged yet: waiting, not erased (and no undo).
+    expect((await listTermCleanups(fx.db, owner, miami, row.purgeAfter))[0]).toMatchObject({
+      status: "waiting",
+      erasedAt: null,
+      daysLeft: 0,
+    });
   });
 });
 
@@ -458,10 +467,11 @@ describe("purgeTermCleanups", () => {
     const hiddenLogins = [w.activeLogin, w.parentLogin, w.deletedLogin, w.deactivatedLogin];
     expect(await fx.db.select().from(account).where(inArray(account.userId, hiddenLogins))).toHaveLength(4);
 
-    expect(await purgeTermCleanups(fx.db, new Date(row.purgeAfter.getTime() - 1))).toEqual({ purged: 0 });
+    expect(await purgeTermCleanups(fx.db, new Date(row.purgeAfter.getTime() - 1))).toEqual({ purged: 0, failed: 0 });
     expect(await fx.db.select().from(students).where(eq(students.cleanupId, id))).toHaveLength(5);
 
-    expect(await purgeTermCleanups(fx.db, row.purgeAfter)).toEqual({ purged: 1 });
+    expect((await listTermCleanups(fx.db, owner, miami, row.purgeAfter))[0].status).toBe("waiting");
+    expect(await purgeTermCleanups(fx.db, row.purgeAfter)).toEqual({ purged: 1, failed: 0 });
     expect(await fx.db.select().from(students).where(eq(students.centerId, fx.miamiId))).toEqual([
       expect.objectContaining({ id: back.id, cleanupId: null }),
     ]);
@@ -497,11 +507,13 @@ describe("purgeTermCleanups", () => {
     });
 
     // Idempotent: nothing left to do, no second log row.
-    expect(await purgeTermCleanups(fx.db, new Date(row.purgeAfter.getTime() + DAY))).toEqual({ purged: 0 });
+    expect(await purgeTermCleanups(fx.db, new Date(row.purgeAfter.getTime() + DAY))).toEqual({ purged: 0, failed: 0 });
     expect(
       await fx.db.select().from(activityLog).where(and(eq(activityLog.entityId, id), eq(activityLog.action, "term_cleanup.purge"))),
     ).toHaveLength(1);
-    expect((await listTermCleanups(fx.db, owner, miami, row.purgeAfter))[0]).toMatchObject({ id, status: "erased", daysLeft: 0 });
+    const [erased] = await listTermCleanups(fx.db, owner, miami, row.purgeAfter);
+    expect(erased).toMatchObject({ id, status: "erased", daysLeft: 0 });
+    expect(erased.erasedAt).toEqual(purgeLog[0].createdAt);
 
     // Seouf untouched.
     expect(await cardOf(w, w.seoufStudent.code)).toMatchObject({ status: "active", studentId: w.seoufStudent.id });
@@ -515,5 +527,54 @@ describe("purgeTermCleanups", () => {
     );
     const batch = await createCardBatch(fx.db, owner, miami, { count: 2 });
     expect(batch.firstCode).toBe(`M-${String(highest + 1).padStart(6, "0")}`);
+  });
+
+  it("one clean-up that fails is logged and rolled back; the others are still purged, and it is retried next run", async () => {
+    const w = await world();
+    const { fx, owner } = w;
+    const miamiCleanup = await start(w);
+    const [seoufCenter] = await fx.db.select({ name: centers.name }).from(centers).where(eq(centers.id, fx.seoufId));
+    const seoufCleanup = (await startTermCleanup(fx.db, owner, w.seouf, { confirmName: seoufCenter.name })).id;
+    // A visible student pointing at a hidden family (never made by the services): the
+    // parent's RESTRICT key makes Miami's purge fail.
+    const [hiddenFamily] = await fx.db.select({ id: students.parentId }).from(students).where(eq(students.id, w.active.id));
+    const stray = await makeStudent(fx, "miami", { parentId: hiddenFamily.id });
+    log.logServerError.mockClear();
+
+    const later = new Date(Date.now() + 8 * DAY);
+    expect(await purgeTermCleanups(fx.db, later)).toEqual({ purged: 1, failed: 1 });
+    expect(log.logServerError).toHaveBeenCalledTimes(1);
+    // Miami rolled back whole: still hidden, cards still linked, no purge row.
+    expect(await fx.db.select().from(students).where(eq(students.cleanupId, miamiCleanup))).toHaveLength(5);
+    expect(await cardOf(w, w.active.code)).toMatchObject({ studentId: w.active.id });
+    expect(await userRow(w, w.activeLogin)).toBeDefined();
+    const purgeRows = (cleanupId: string) =>
+      fx.db
+        .select()
+        .from(activityLog)
+        .where(and(eq(activityLog.entityId, cleanupId), eq(activityLog.action, "term_cleanup.purge")));
+    expect(await purgeRows(miamiCleanup)).toEqual([]);
+    // Seouf erased.
+    expect(await fx.db.select().from(students).where(eq(students.centerId, fx.seoufId))).toEqual([]);
+    expect(await purgeRows(seoufCleanup)).toHaveLength(1);
+
+    // Fixed, the next run erases Miami.
+    const fixed = await makeParent(fx, "miami", { name: "أسرة تانية", phone: "01011110088" });
+    await fx.db.update(students).set({ parentId: fixed.id }).where(eq(students.id, stray.id));
+    expect(await purgeTermCleanups(fx.db, later)).toEqual({ purged: 1, failed: 0 });
+    expect(await purgeRows(miamiCleanup)).toHaveLength(1);
+  });
+
+  it("two purge runs at once erase and log a clean-up once", async () => {
+    const w = await world();
+    const { fx } = w;
+    const id = await start(w);
+    const later = new Date(Date.now() + 8 * DAY);
+    const results = await Promise.all([purgeTermCleanups(fx.db, later), purgeTermCleanups(fx.db, later)]);
+    expect(results.reduce((n, r) => n + r.purged, 0)).toBe(1);
+    expect(results.every((r) => r.failed === 0)).toBe(true);
+    expect(
+      await fx.db.select().from(activityLog).where(and(eq(activityLog.entityId, id), eq(activityLog.action, "term_cleanup.purge"))),
+    ).toHaveLength(1);
   });
 });

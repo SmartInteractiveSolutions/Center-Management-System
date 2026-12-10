@@ -662,6 +662,7 @@
       "findParent": "Find this parent",
       "historyTitle": "Past clean-ups",
       "statusUndone": "Undone {date}",
+      "statusWaiting": "Undo window ended {date}. Waiting to be erased for good; it can no longer be undone.",
       "statusErased": "Erased {date}"
     },
     "scan": {
