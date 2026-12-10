@@ -37,6 +37,14 @@ export function isValidUsername(normalized: string): boolean {
   return /^[a-z0-9_.]{3,30}$/.test(normalized);
 }
 
+/**
+ * Usernames shaped like a student (`m000123`) or parent (`m01012345678`) login, with the
+ * optional `_2`-`_9` collision suffix. Kept for those logins, so staff can't take them.
+ */
+export function isReservedAccountUsername(normalized: string): boolean {
+  return /^[a-z]{1,3}\d{6,15}(_[2-9])?$/.test(normalized);
+}
+
 export type Area = "admin" | "student" | "parent";
 
 export function areaOf(role: Role): Area {

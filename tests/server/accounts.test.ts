@@ -460,6 +460,23 @@ describe("validation", () => {
     ).toBe("usernameTaken");
   });
 
+  it("createAccount refuses a staff username shaped like a student or parent login with usernameReserved", async () => {
+    const miami = await testScope(fx, fx.miamiId);
+    for (const username of ["m000123", "m01012345678_2"]) {
+      expect(
+        await codeOf(
+          createAccount(fx.db, fx.auth, miamiManager, miami, {
+            name: "Sneaky",
+            username,
+            password: "password-1",
+            role: "staff",
+            permissionSetId: attendanceSet,
+          }),
+        ),
+      ).toBe("usernameReserved");
+    }
+  });
+
   it("records activity without a password", async () => {
     const rows = await fx.db.select().from(activityLog).where(eq(activityLog.action, "account.create"));
     expect(rows.length).toBeGreaterThan(0);

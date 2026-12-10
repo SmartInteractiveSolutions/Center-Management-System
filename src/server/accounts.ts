@@ -11,7 +11,7 @@ import {
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { normalizeEgyptianMobile } from "@/lib/phone";
 import { PERMISSIONS, requirePermission, staffGrants, type Permission } from "@/lib/permissions";
-import { ROLES, isValidUsername, normalizeUsername, type Role } from "@/lib/roles";
+import { ROLES, isReservedAccountUsername, isValidUsername, normalizeUsername, type Role } from "@/lib/roles";
 import { recordActivity } from "./activity";
 import type { Actor } from "./actor";
 import type { Auth } from "./auth-config";
@@ -320,6 +320,10 @@ export async function createAccount(
   if (setCenterId !== null) {
     // Refused before any user row exists; re-locked below when the link is written.
     await db.transaction((tx) => lockGivableSet(tx, actor, setCenterId, setId));
+  }
+
+  if (isReservedAccountUsername(data.username)) {
+    throw new ValidationError("usernameReserved", { username: { code: "usernameReserved" } });
   }
 
   const [taken] = await db

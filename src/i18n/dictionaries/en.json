@@ -135,6 +135,7 @@
       "pauseOverlap": "This overlaps an existing pause.",
       "pauseOrder": "The end month must be the start month or later.",
       "usernameTaken": "That username is taken.",
+      "usernameReserved": "That username is kept for student and parent logins",
       "usernameFormat": "3–30 lowercase letters, digits, _ or .",
       "passwordLength": "Use 8–128 characters.",
       "passwordMismatch": "The passwords don't match.",
