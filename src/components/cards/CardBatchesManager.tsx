@@ -1,15 +1,16 @@
 "use client";
 
 import { Fragment, useCallback, useState, type ReactNode } from "react";
-import { DownloadIcon, PlusIcon } from "lucide-react";
+import { PlusIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { formatDate, formatNumber } from "@/i18n/format";
 import { useI18n } from "@/i18n/I18nProvider";
-import { interpolate, isolate } from "@/i18n/interpolate";
+import { interpolate } from "@/i18n/interpolate";
 import { localName } from "@/i18n/local-name";
 import type { CardBatchRow, CardSummary } from "@/server/students/cards";
 import { NewBatchDialog } from "./NewBatchDialog";
+import { PrintFilesButton } from "./PrintFilesButton";
 
 /** Fills `{name}` tokens with nodes, so user data can sit inside `<bdi>` within translated text. */
 function fill(template: string, vars: Record<string, ReactNode>): ReactNode {
@@ -19,23 +20,19 @@ function fill(template: string, vars: Record<string, ReactNode>): ReactNode {
   });
 }
 
-const noDownload = () => {};
-
 /**
  * «الكروت»: the scope's blank-card total, its batches with their counts, and «دفعة جديدة»
- * when one branch is chosen (with "All branches" the list is read-only). `onDownload` is
- * the «نزّل ملفات الطباعة» handler for a batch; the print-file builder plugs in there.
+ * when one branch is chosen (with "All branches" the list is read-only). Each batch has
+ * «نزّل ملفات الطباعة» and a proof; the files are built here in the browser.
  */
 export function CardBatchesManager({
   batches,
   summary,
   canCreate,
-  onDownload = noDownload,
 }: {
   batches: CardBatchRow[];
   summary: CardSummary;
   canCreate: boolean;
-  onDownload?: (batchId: string) => void;
 }) {
   const { t, locale } = useI18n();
   const s = t.cards;
@@ -119,18 +116,20 @@ export function CardBatchesManager({
                       : interpolate(s.createdOn, { date: created })}
                   </p>
                 </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  aria-label={interpolate(s.downloadLabel, {
-                    first: isolate(batch.firstCode),
-                    last: isolate(batch.lastCode),
-                  })}
-                  onClick={() => onDownload(batch.id)}
-                >
-                  <DownloadIcon aria-hidden />
-                  {s.download}
-                </Button>
+                <div className="flex flex-wrap items-start gap-2">
+                  <PrintFilesButton
+                    batchId={batch.id}
+                    mode="proof"
+                    firstCode={batch.firstCode}
+                    lastCode={batch.lastCode}
+                  />
+                  <PrintFilesButton
+                    batchId={batch.id}
+                    mode="batch"
+                    firstCode={batch.firstCode}
+                    lastCode={batch.lastCode}
+                  />
+                </div>
               </li>
             );
           })}

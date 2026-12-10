@@ -549,8 +549,30 @@
       "createdOn": "اتعملت {date}",
       "branchValue": "الفرع: {branch}",
       "download": "نزّل ملفات الطباعة",
-      "downloadLabel": "نزّل ملفات الطباعة للدفعة من {first} لـ {last}"
+      "downloadLabel": "نزّل ملفات الطباعة للدفعة من {first} لـ {last}",
+      "proof": "نزّل بروفة",
+      "proofLabel": "نزّل بروفة لكروت الدفعة من {first} لـ {last}",
+      "progressFront": "بنعمل وش الكارت…",
+      "progressPart": "ضهر الكروت: جزء {n} من {total}…",
+      "progressIds": "بنعمل قايمة الأرقام…",
+      "progressProof": "بنعمل البروفة…",
+      "severalDownloads": "ممكن المتصفح يسألك تسمح بتنزيل كذا ملف. اسمح له.",
+      "downloaded": "ملفات الطباعة نزلت.",
+      "proofDownloaded": "البروفة نزلت.",
+      "cardDownloaded": "ملف الكارت نزل.",
+      "buildFailed": "معرفناش نعمل ملفات الطباعة. جرّب تاني.",
+      "branchPhoneMissing": "الفرع ده ملوش رقم تليفون لسه. الرقم بيتطبع على ضهر كل كارت، فضيفه الأول من صفحة الفروع.",
+      "branchPhoneLink": "افتح الفروع",
+      "printCard": "اطبع الكارت",
+      "printCardLabel": "اطبع كارت {code}"
     }
+  },
+  "cardArtwork": {
+    "studentCard": "كارت الطالب",
+    "branch": "فرع {branch}",
+    "pointCamera": "وجّه الكاميرا هنا",
+    "personal": "الكارت شخصي ولازم يكون معاك كل حصة.",
+    "ifFound": "لو لقيته كلّمنا: {phone}"
   },
   "nav": {
     "groups": {

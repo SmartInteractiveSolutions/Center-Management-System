@@ -2,6 +2,7 @@ import { createElement, type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { CardBatchesManager } from "@/components/cards/CardBatchesManager";
+import { PrintSingleCardButton } from "@/components/cards/PrintFilesButton";
 import { batchCreatedText } from "@/components/cards/NewBatchDialog";
 import { I18nProvider } from "@/i18n/I18nProvider";
 import ar from "@/i18n/dictionaries/ar.json";
@@ -109,5 +110,29 @@ describe("CardBatchesManager", () => {
 
   it("an empty list says so", () => {
     expect(render({ canCreate: true, batches: [] })).toContain(en.client.cards.empty);
+  });
+
+  it("each batch also has a proof button, named with its isolated range, in both languages", () => {
+    const html = render({ canCreate: false });
+    expect(hasButton(html, en.client.cards.proof)).toBe(true);
+    expect(html).toContain('aria-label="Download a proof of the cards \u2068M-005001\u2069 to \u2068M-010000\u2069"');
+    expect(hasButton(render({ canCreate: true }, "ar"), ar.client.cards.proof)).toBe(true);
+    // Nothing is being built, so no progress and no missing-phone note.
+    expect(html).not.toContain(en.client.cards.branchPhoneMissing);
+    expect(html).not.toContain(en.client.cards.severalDownloads);
+  });
+});
+
+describe("PrintSingleCardButton", () => {
+  it("names the card it reprints, the code isolated", () => {
+    const html = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: "en", t: en.client } as ComponentProps<typeof I18nProvider>,
+        createElement(PrintSingleCardButton, { code: "M-000123", branchName: "ميامي", branchPhone: null }),
+      ),
+    );
+    expect(hasButton(html, en.client.cards.printCard)).toBe(true);
+    expect(html).toContain('aria-label="Print card \u2068M-000123\u2069"');
   });
 });

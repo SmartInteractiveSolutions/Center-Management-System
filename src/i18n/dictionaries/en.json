@@ -549,8 +549,30 @@
       "createdOn": "Created {date}",
       "branchValue": "Branch: {branch}",
       "download": "Download print files",
-      "downloadLabel": "Download the print files for {first} to {last}"
+      "downloadLabel": "Download the print files for {first} to {last}",
+      "proof": "Download a proof",
+      "proofLabel": "Download a proof of the cards {first} to {last}",
+      "progressFront": "Making the front…",
+      "progressPart": "Backs: part {n} of {total}…",
+      "progressIds": "Making the ID list…",
+      "progressProof": "Making the proof…",
+      "severalDownloads": "Your browser may ask to allow several downloads. Allow it.",
+      "downloaded": "The print files are downloaded.",
+      "proofDownloaded": "The proof is downloaded.",
+      "cardDownloaded": "The card file is downloaded.",
+      "buildFailed": "Couldn't make the print files. Try again.",
+      "branchPhoneMissing": "This branch has no phone number yet. It's printed on the back of every card, so add one on the Branches page first.",
+      "branchPhoneLink": "Open Branches",
+      "printCard": "Print this card",
+      "printCardLabel": "Print card {code}"
     }
+  },
+  "cardArtwork": {
+    "studentCard": "Student card",
+    "branch": "{branch} branch",
+    "pointCamera": "Point the camera here",
+    "personal": "This card is personal. Bring it to every class.",
+    "ifFound": "If you find it, call us: {phone}"
   },
   "nav": {
     "groups": {
