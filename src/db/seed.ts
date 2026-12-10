@@ -1,5 +1,5 @@
 import { and, eq, isNull, or } from "drizzle-orm";
-import { centers, permissionSets, user } from "@/db/schema";
+import { centers, codePrefixes, permissionSets, user } from "@/db/schema";
 import type { Db } from "@/db/types";
 import type { Permission } from "@/lib/permissions";
 import { normalizeUsername, type Role } from "@/lib/roles";
@@ -63,10 +63,18 @@ const DEMO_ACCOUNTS: readonly DemoAccount[] = [
 /** Usernames of the demo accounts (they all share the public DEMO_PASSWORD). */
 export const DEMO_USERNAMES: readonly string[] = DEMO_ACCOUNTS.map((a) => a.username);
 
-/** Insert-if-missing by unique `code` (never overwrites an edited name), then read the id. */
+/**
+ * Insert-if-missing by unique `code` (never overwrites an edited name), then read the id.
+ * Also puts the branch letter on the permanent list (`code_prefixes`), as `createBranch`
+ * does; migration 0008 only backfilled the branches that existed when it ran.
+ */
 async function ensureCenter(db: Db, c: (typeof CENTERS)[number]): Promise<string> {
   await db.insert(centers).values(c).onConflictDoNothing({ target: centers.code });
-  const [row] = await db.select({ id: centers.id }).from(centers).where(eq(centers.code, c.code));
+  const [row] = await db
+    .select({ id: centers.id, codePrefix: centers.codePrefix })
+    .from(centers)
+    .where(eq(centers.code, c.code));
+  await db.insert(codePrefixes).values({ prefix: row.codePrefix, centerId: row.id }).onConflictDoNothing();
   return row.id;
 }
 

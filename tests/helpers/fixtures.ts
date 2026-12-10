@@ -1,5 +1,15 @@
-import { eq } from "drizzle-orm";
-import { permissionSets, user } from "@/db/schema";
+import { and, eq, sql } from "drizzle-orm";
+import {
+  cardBatches,
+  centers,
+  codePrefixes,
+  levels,
+  parents,
+  permissionSets,
+  studentCards,
+  students,
+  user,
+} from "@/db/schema";
 import { seed } from "@/db/seed";
 import type { Db } from "@/db/types";
 import type { Permission } from "@/lib/permissions";
@@ -85,4 +95,131 @@ export async function makeActor(fx: Fixture, input: MakeActorInput): Promise<Act
   const actor = await loadActor(fx.db, id);
   if (!actor) throw new Error(`actor ${input.username} failed to load`);
   return actor;
+}
+
+// Stage 5 fixtures: rows inserted directly, with no permission checks.
+
+type Branch = "miami" | "seouf";
+
+const pad6 = (n: number) => String(n).padStart(6, "0");
+
+async function branchPrefix(fx: Fixture, center: Branch): Promise<{ centerId: string; prefix: string }> {
+  const centerId = centerIdOf(fx, center)!;
+  const [row] = await fx.db.select({ prefix: centers.codePrefix }).from(centers).where(eq(centers.id, centerId));
+  return { centerId, prefix: row.prefix };
+}
+
+export type MadeBatch = { id: string; firstNumber: number; lastNumber: number; codes: string[] };
+
+/**
+ * A batch of `count` blank cards, numbered like `createCardBatch`: under a lock on the
+ * branch letter's `code_prefixes` row, from `last_number + 1`, which is then bumped. So
+ * fixture cards never collide with service-made batches. `number`, when given, makes a
+ * one-card batch for exactly that number instead (used by `makeStudent({ code })`); the
+ * letter's `last_number` is raised to it if lower, so later batches continue after it.
+ */
+export async function makeBatch(
+  fx: Fixture,
+  center: Branch,
+  count: number,
+  opts: { number?: number } = {},
+): Promise<MadeBatch> {
+  const { centerId, prefix } = await branchPrefix(fx, center);
+  return fx.db.transaction(async (tx) => {
+    const [letter] = await tx
+      .select({ lastNumber: codePrefixes.lastNumber })
+      .from(codePrefixes)
+      .where(and(eq(codePrefixes.prefix, prefix), eq(codePrefixes.centerId, centerId)))
+      .for("update");
+    if (!letter) throw new Error(`makeBatch: no code_prefixes row for ${prefix} (${center})`);
+    const firstNumber = opts.number ?? letter.lastNumber + 1;
+    const lastNumber = opts.number ?? letter.lastNumber + count;
+    const size = lastNumber - firstNumber + 1;
+    if (opts.number === undefined || opts.number > letter.lastNumber) {
+      await tx
+        .update(codePrefixes)
+        .set({ lastNumber: Math.max(letter.lastNumber, lastNumber) })
+        .where(eq(codePrefixes.prefix, prefix));
+    }
+    const [batch] = await tx
+      .insert(cardBatches)
+      .values({ centerId, firstNumber, lastNumber, count: size })
+      .returning({ id: cardBatches.id });
+    const numbers = Array.from({ length: size }, (_, i) => firstNumber + i);
+    const codes = numbers.map((n) => `${prefix}-${pad6(n)}`);
+    await tx
+      .insert(studentCards)
+      .values(numbers.map((number, i) => ({ centerId, batchId: batch.id, number, code: codes[i] })));
+    return { id: batch.id, firstNumber, lastNumber, codes };
+  });
+}
+
+/** A parent of the branch; `phone` is stored as given (digits only). */
+export async function makeParent(
+  fx: Fixture,
+  center: Branch,
+  input: { name: string; phone: string },
+): Promise<{ id: string }> {
+  const [row] = await fx.db
+    .insert(parents)
+    .values({ centerId: centerIdOf(fx, center)!, name: input.name, phone: input.phone })
+    .returning({ id: parents.id });
+  return row;
+}
+
+export type MadeStudent = { id: string; code: string; cardId: string; parentId: string; levelId: string };
+
+let fixtureSeq = 0;
+
+/**
+ * An active student holding an active card. Creates a level, a parent (unique phone) and a
+ * one-card batch unless given. `code` picks the card: a blank card with that code is used,
+ * otherwise a card with that number is made (it must be the branch's letter).
+ */
+export async function makeStudent(
+  fx: Fixture,
+  center: Branch,
+  input: { name?: string; levelId?: string; parentId?: string; code?: string } = {},
+): Promise<MadeStudent> {
+  const { centerId, prefix } = await branchPrefix(fx, center);
+  const seq = ++fixtureSeq;
+  const levelId =
+    input.levelId ??
+    (
+      await fx.db
+        .insert(levels)
+        .values({ centerId, name: `مستوى ${seq}` })
+        .returning({ id: levels.id })
+    )[0].id;
+  const parentId =
+    input.parentId ??
+    (await makeParent(fx, center, { name: `ولي أمر ${seq}`, phone: `0109${String(seq).padStart(7, "0")}` })).id;
+
+  let code = input.code;
+  if (code === undefined) {
+    code = (await makeBatch(fx, center, 1)).codes[0];
+  } else {
+    const match = /^([A-Z]{1,3})-(\d{6})$/.exec(code);
+    if (!match || match[1] !== prefix) throw new Error(`makeStudent: ${code} is not a ${center} code`);
+    const [existing] = await fx.db
+      .select({ status: studentCards.status })
+      .from(studentCards)
+      .where(eq(studentCards.code, code));
+    if (!existing) await makeBatch(fx, center, 1, { number: Number(match[2]) });
+    else if (existing.status !== "blank") throw new Error(`makeStudent: card ${code} is not blank`);
+  }
+
+  return fx.db.transaction(async (tx) => {
+    const [student] = await tx
+      .insert(students)
+      .values({ centerId, code, fullName: input.name ?? `طالب ${seq}`, levelId, parentId })
+      .returning({ id: students.id });
+    const [card] = await tx
+      .update(studentCards)
+      .set({ status: "active", studentId: student.id, assignedAt: sql`now()` })
+      .where(and(eq(studentCards.code, code), eq(studentCards.status, "blank")))
+      .returning({ id: studentCards.id });
+    if (!card) throw new Error(`makeStudent: card ${code} is not blank`);
+    return { id: student.id, code, cardId: card.id, parentId, levelId };
+  });
 }

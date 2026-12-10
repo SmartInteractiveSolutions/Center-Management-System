@@ -1,9 +1,10 @@
 import { and, eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
-import { activityLog, centers } from "@/db/schema";
+import { activityLog, centers, codePrefixes } from "@/db/schema";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { loadActor, type Actor } from "@/server/actor";
 import { createBranch, listBranches, setBranchActive, updateBranch } from "@/server/branches/branches";
+import { purgeDeletedBranches } from "@/server/branches/deletion";
 import { createFixture, makeActor, type Fixture } from "../../helpers/fixtures";
 
 let fx: Fixture;
@@ -48,6 +49,29 @@ describe("branches service", () => {
   it("reports taken prefix and code", async () => {
     expect(await fieldError(createBranch(fx.db, owner, { name: "n", code: "fresh", codePrefix: "M" }))).toEqual({ codePrefix: { code: "prefixTaken" } });
     expect(await fieldError(createBranch(fx.db, owner, { name: "n", code: "miami", codePrefix: "Q" }))).toEqual({ code: { code: "codeTaken" } });
+  });
+
+  it("creating a branch with a letter in code_prefixes (even from an erased branch) fails with prefixUsed", async () => {
+    const { id } = await createBranch(fx.db, owner, { name: "مؤقت", code: "temp-e", codePrefix: "E" });
+    const past = new Date(Date.now() - 60_000);
+    await fx.db.update(centers).set({ deletedAt: past, purgeAfter: past }).where(eq(centers.id, id));
+    expect((await purgeDeletedBranches(fx.db)).purged.map((p) => p.id)).toEqual([id]);
+    const [kept] = await fx.db.select().from(codePrefixes).where(eq(codePrefixes.prefix, "E"));
+    expect(kept.centerId).toBeNull();
+
+    expect(await fieldError(createBranch(fx.db, owner, { name: "جديد", code: "again-e", codePrefix: "e" }))).toEqual({
+      codePrefix: { code: "prefixUsed" },
+    });
+    // Nothing of the refused branch is left behind.
+    expect(await fx.db.select().from(centers).where(eq(centers.code, "again-e"))).toEqual([]);
+    const [still] = await fx.db.select().from(codePrefixes).where(eq(codePrefixes.prefix, "E"));
+    expect(still.centerId).toBeNull();
+  });
+
+  it("creating a branch inserts its letter into code_prefixes", async () => {
+    const { id } = await createBranch(fx.db, owner, { name: "كفر", code: "kafr", codePrefix: "KF" });
+    const [row] = await fx.db.select().from(codePrefixes).where(eq(codePrefixes.prefix, "KF"));
+    expect([row.centerId, row.lastNumber]).toEqual([id, 0]);
   });
 
   it("validates formats, lengths and the map link", async () => {

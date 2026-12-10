@@ -1,15 +1,21 @@
 import { and, count, eq, inArray } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import {
+  cardBatches,
+  enrollments,
   groupPauses,
   groups,
   levels,
+  parents,
   permissionSets,
   rooms,
+  studentCards,
+  students,
   subjects,
   teacherPhotos,
   teacherSubjects,
   teachers,
+  termCleanups,
   user,
 } from "@/db/schema";
 import type { Executor } from "@/db/types";
@@ -37,6 +43,13 @@ export type BranchTable = {
  * `tests/server/branches/registry.test.ts` fails when a table with a `center_id` is neither here nor in the exceptions.
  */
 export const BRANCH_TABLES: readonly BranchTable[] = [
+  { name: "enrollments", table: enrollments, centerColumn: enrollments.centerId },
+  { name: "student_cards", table: studentCards, centerColumn: studentCards.centerId },
+  { name: "card_batches", table: cardBatches, centerColumn: cardBatches.centerId },
+  // Counted as rows, hidden and soft-deleted ones included: the purge erases them all.
+  { name: "students", table: students, centerColumn: students.centerId, countAs: "students" },
+  { name: "parents", table: parents, centerColumn: parents.centerId, countAs: "parents" },
+  { name: "term_cleanups", table: termCleanups, centerColumn: termCleanups.centerId },
   { name: "group_pauses", table: groupPauses, centerColumn: groupPauses.centerId },
   { name: "groups", table: groups, centerColumn: groups.centerId, countAs: "groups" },
   { name: "teacher_subjects", table: teacherSubjects, centerColumn: teacherSubjects.centerId },
@@ -54,6 +67,7 @@ export const BRANCH_TABLES: readonly BranchTable[] = [
 export const BRANCH_TABLE_EXCEPTIONS: Record<string, string> = {
   user: "erased by the user step of the purge; counted by role",
   activity_log: "kept after the purge; its center_id FK sets the column to null",
+  code_prefixes: "kept forever so a branch letter and its numbers are never reused",
 };
 
 /** What a branch holds, for the deletion log. Keys with no source yet are 0. */
@@ -73,15 +87,11 @@ export async function branchCounts(ex: Executor, centerId: string): Promise<Reco
     const [row] = await ex.select({ n: count() }).from(t.table).where(eq(t.centerColumn, centerId));
     counts[t.countAs] += row.n;
   }
-  const byRole = await ex
-    .select({ role: user.role, n: count() })
+  // Students and parents come from their tables above; only staff accounts are counted by role.
+  const [staff] = await ex
+    .select({ n: count() })
     .from(user)
-    .where(and(eq(user.centerId, centerId), inArray(user.role, ["student", "parent", "manager", "staff"])))
-    .groupBy(user.role);
-  for (const r of byRole) {
-    if (r.role === "student") counts.students += r.n;
-    else if (r.role === "parent") counts.parents += r.n;
-    else counts.staffAccounts += r.n;
-  }
+    .where(and(eq(user.centerId, centerId), inArray(user.role, ["manager", "staff"])));
+  counts.staffAccounts += staff.n;
   return counts;
 }

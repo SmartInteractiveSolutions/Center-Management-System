@@ -1,8 +1,8 @@
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { centers } from "@/db/schema";
+import { centers, codePrefixes } from "@/db/schema";
 import type { Db, Executor } from "@/db/types";
-import { ForbiddenError, NotFoundError } from "@/lib/errors";
+import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { isMapUrl } from "@/lib/map-url";
 import { canManageBranches } from "@/lib/roles";
 import { recordActivity } from "../activity";
@@ -80,6 +80,23 @@ async function assertLive(ex: Executor, id: string): Promise<void> {
   if (!row) throw new NotFoundError();
 }
 
+/**
+ * Puts a new branch's letter on the permanent list (spec §3). A letter already there, even
+ * from an erased branch, is refused, so no student ID is ever issued twice. Run inside the
+ * branch's transaction, after the centers insert: a letter an existing branch still holds
+ * (deleted or not) fails there first, as `prefixTaken`.
+ */
+async function claimPrefix(ex: Executor, prefix: string, centerId: string): Promise<void> {
+  const claimed = await ex
+    .insert(codePrefixes)
+    .values({ prefix, centerId })
+    .onConflictDoNothing()
+    .returning({ prefix: codePrefixes.prefix });
+  if (claimed.length === 0) {
+    throw new ValidationError("prefixUsed", { codePrefix: { code: "prefixUsed" } });
+  }
+}
+
 /** Every non-deleted branch, active or not, by name. */
 export async function listBranches(db: Db, actor: Actor): Promise<BranchRow[]> {
   assertCanManage(actor);
@@ -107,6 +124,7 @@ export async function createBranch(db: Db, actor: Actor, input: unknown): Promis
   try {
     return await db.transaction(async (tx) => {
       const [row] = await tx.insert(centers).values(data).returning({ id: centers.id });
+      await claimPrefix(tx, data.codePrefix, row.id);
       await recordActivity(tx, {
         actor,
         centerId: null,

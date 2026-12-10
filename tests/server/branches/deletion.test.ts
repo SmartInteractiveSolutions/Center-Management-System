@@ -3,14 +3,19 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   activityLog,
   centers,
+  codePrefixes,
+  enrollments,
   groupPauses,
   groups,
   levels,
+  parents,
   permissionSets,
   rooms,
   session,
+  students,
   subjects,
   teachers,
+  termCleanups,
   user,
 } from "@/db/schema";
 import { ForbiddenError, ValidationError } from "@/lib/errors";
@@ -24,7 +29,15 @@ import {
 } from "@/server/branches/deletion";
 import { BRANCH_TABLES } from "@/server/branches/registry";
 import { centerFilter, resolveCenterScope } from "@/server/scope";
-import { createFixture, makeActor, makePermissionSet, type Fixture } from "../../helpers/fixtures";
+import {
+  createFixture,
+  makeActor,
+  makeBatch,
+  makeParent,
+  makePermissionSet,
+  makeStudent,
+  type Fixture,
+} from "../../helpers/fixtures";
 
 let fx: Fixture;
 let owner: Actor;
@@ -175,6 +188,53 @@ describe("purgeDeletedBranches", () => {
 
     expect(await purgeDeletedBranches(fx.db, due)).toEqual({ purged: [] });
     expect(await fx.db.select().from(activityLog).where(eq(activityLog.action, "branch.purge"))).toHaveLength(1);
+  });
+});
+
+describe("students and branch deletion", () => {
+  async function seedStudents() {
+    const [group] = await fx.db.select().from(groups).where(eq(groups.centerId, fx.miamiId));
+    const student = await makeStudent(fx, "miami", { levelId: group.levelId });
+    const sibling = await makeStudent(fx, "miami", { levelId: group.levelId, parentId: student.parentId });
+    await makeBatch(fx, "miami", 3);
+    await fx.db.insert(enrollments).values({
+      centerId: fx.miamiId,
+      studentId: student.id,
+      groupId: group.id,
+      startDate: "2026-12-01",
+    });
+    // A family hidden by a clean-up still counts and is still erased.
+    const [cleanup] = await fx.db
+      .insert(termCleanups)
+      .values({ centerId: fx.miamiId, purgeAfter: new Date(Date.now() + 1000) })
+      .returning();
+    const hidden = await makeParent(fx, "miami", { name: "مخفي", phone: "01012345678" });
+    await fx.db.update(parents).set({ cleanupId: cleanup.id }).where(eq(parents.id, hidden.id));
+    await makeStudent(fx, "seouf");
+    return { student, sibling };
+  }
+
+  it("counts students and parents from their tables, not from accounts", async () => {
+    await seedStudents();
+    await makeActor(fx, { role: "student", center: "miami", username: "stud.login" });
+    await deleteBranch(fx.db, owner, fx.miamiId, { confirmName: "ميامي" });
+    const [log] = await fx.db.select().from(activityLog).where(eq(activityLog.action, "branch.delete"));
+    const { counts } = log.details as { counts: Record<string, number> };
+    expect([counts.students, counts.parents, counts.staffAccounts]).toEqual([2, 2, 3]);
+  });
+
+  it("erases students, parents, cards, batches, enrolments and clean-ups, but keeps the branch letter", async () => {
+    await seedStudents();
+    await deleteBranch(fx.db, owner, fx.miamiId, { confirmName: "ميامي" });
+    const [row] = await fx.db.select().from(centers).where(eq(centers.id, fx.miamiId));
+    expect((await purgeDeletedBranches(fx.db, row.purgeAfter!)).purged).toHaveLength(1);
+    expect(await miamiRowCount()).toBe(0);
+    expect(await fx.db.select().from(students).where(eq(students.centerId, fx.seoufId))).toHaveLength(1);
+    const letters = await fx.db.select().from(codePrefixes).orderBy(codePrefixes.prefix);
+    expect(letters.map((l) => [l.prefix, l.centerId, l.lastNumber])).toEqual([
+      ["M", null, 5],
+      ["S", fx.seoufId, 1],
+    ]);
   });
 });
 
