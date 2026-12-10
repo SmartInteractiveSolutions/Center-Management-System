@@ -2,6 +2,7 @@ import { createElement, type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { CardBatchesManager } from "@/components/cards/CardBatchesManager";
+import { batchCreatedText } from "@/components/cards/NewBatchDialog";
 import { I18nProvider } from "@/i18n/I18nProvider";
 import ar from "@/i18n/dictionaries/ar.json";
 import en from "@/i18n/dictionaries/en.json";
@@ -67,7 +68,7 @@ describe("CardBatchesManager", () => {
     expect(hasButton(readOnly, s.add)).toBe(false);
     expect(readOnly).toContain(s.chooseBranch);
     // Read-only still lists the batches, with their branch, and the download button.
-    expect(readOnly).toContain("<bdi>Miami</bdi>");
+    expect(readOnly).toContain(">Branch: <bdi>Miami</bdi></p>");
     expect(hasButton(readOnly, s.download)).toBe(true);
 
     const arHtml = render({ canCreate: false }, "ar");
@@ -93,6 +94,17 @@ describe("CardBatchesManager", () => {
     const html = render({ canCreate: true, batches: [batch(), batch({ id: "b2", createdByName: null, note: null })] });
     expect(html.split(`${s.download}</button>`)).toHaveLength(3);
     expect(html).toContain(`>${interpolate(s.createdOn, { date: "1 Dec 2026" })}</p>`);
+  });
+
+  it("the download button's name and the success toast isolate the codes (U+2068…U+2069)", () => {
+    const html = render({ canCreate: true });
+    expect(html).toContain('aria-label="Download the print files for \u2068M-005001\u2069 to \u2068M-010000\u2069"');
+    expect(batchCreatedText(en.client.cards.created, { firstCode: "M-005001", lastCode: "M-010000" })).toBe(
+      "Batch created: \u2068M-005001\u2069 to \u2068M-010000\u2069",
+    );
+    expect(batchCreatedText(ar.client.cards.created, { firstCode: "M-000001", lastCode: "M-000002" })).toContain(
+      "\u2068M-000001\u2069",
+    );
   });
 
   it("an empty list says so", () => {

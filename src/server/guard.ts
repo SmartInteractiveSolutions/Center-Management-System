@@ -32,8 +32,26 @@ export async function authorize(
 }
 
 /**
- * Runs a mutation and turns its outcome into an `ActionResult`. Coded errors return
- * their code; anything else is logged (never shown) and returns `unknown`.
+ * Turns a thrown error into a failed `ActionResult`: coded errors return their code;
+ * anything else is logged (never shown) and returns `unknown`. Next.js's own control-flow
+ * errors (redirect, not-found) are rethrown first.
+ */
+function failure(err: unknown): ActionResult<never> {
+  unstable_rethrow(err);
+  if (err instanceof AppError) {
+    return {
+      ok: false,
+      error: err.payload,
+      fieldErrors: err instanceof ValidationError ? err.fieldErrors : undefined,
+    };
+  }
+  logServerError("action", err);
+  return { ok: false, error: { code: "unknown" } };
+}
+
+/**
+ * Runs a mutation and turns its outcome into an `ActionResult`, refreshing the admin
+ * layout on success. Read-only actions use `runQuery` instead.
  */
 export async function runAction<T>(fn: () => Promise<T>): Promise<ActionResult<T>> {
   try {
@@ -41,16 +59,20 @@ export async function runAction<T>(fn: () => Promise<T>): Promise<ActionResult<T
     revalidatePath("/[lang]/(admin)/admin", "layout");
     return { ok: true, data };
   } catch (err) {
-    unstable_rethrow(err);
-    if (err instanceof AppError) {
-      return {
-        ok: false,
-        error: err.payload,
-        fieldErrors: err instanceof ValidationError ? err.fieldErrors : undefined,
-      };
-    }
-    logServerError("action", err);
-    return { ok: false, error: { code: "unknown" } };
+    return failure(err);
+  }
+}
+
+/**
+ * Like `runAction` for read-only actions (lookups, data for the browser): the same error
+ * mapping, but it never revalidates, so a desk scan doesn't re-render the admin page.
+ * Every later action that only reads should use this.
+ */
+export async function runQuery<T>(fn: () => Promise<T>): Promise<ActionResult<T>> {
+  try {
+    return { ok: true, data: await fn() };
+  } catch (err) {
+    return failure(err);
   }
 }
 

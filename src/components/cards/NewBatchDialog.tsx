@@ -9,10 +9,15 @@ import { Button } from "@/components/ui/button";
 import { DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useI18n } from "@/i18n/I18nProvider";
-import { interpolate } from "@/i18n/interpolate";
+import { interpolate, isolate } from "@/i18n/interpolate";
 import type { ActionResult } from "@/lib/action-result";
 
 type Created = { id: string; firstCode: string; lastCode: string };
+
+/** The success toast: the new range, each code direction-isolated (a toast can't hold `<bdi>`). */
+export function batchCreatedText(template: string, created: Pick<Created, "firstCode" | "lastCode">): string {
+  return interpolate(template, { first: isolate(created.firstCode), last: isolate(created.lastCode) });
+}
 
 /**
  * The body of the «دفعة جديدة» popup, rendered inside `DialogContent`: a count and an
@@ -23,10 +28,7 @@ export function NewBatchDialog({ onDone }: { onDone: () => void }) {
   const s = t.cards;
   const uid = useId();
   const [state, formAction] = useActionState<ActionResult<Created> | null, FormData>(createCardBatchAction, null);
-  useResultToast(
-    state,
-    state?.ok ? interpolate(s.created, { first: state.data.firstCode, last: state.data.lastCode }) : undefined,
-  );
+  useResultToast(state, state?.ok ? batchCreatedText(s.created, state.data) : undefined);
   useEffect(() => {
     if (state?.ok) onDone();
   }, [state, onDone]);
@@ -60,7 +62,7 @@ export function NewBatchDialog({ onDone }: { onDone: () => void }) {
         <FormField
           id={`${uid}-note`}
           name="note"
-          label={`${s.note} (${s.optional})`}
+          label={s.noteLabel}
           hint={s.noteHint}
           result={state}
         >

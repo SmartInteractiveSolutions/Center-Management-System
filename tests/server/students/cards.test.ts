@@ -6,6 +6,7 @@ import { PERMISSIONS } from "@/lib/permissions";
 import type { Actor } from "@/server/actor";
 import { createBranch } from "@/server/branches/branches";
 import { purgeDeletedBranches } from "@/server/branches/deletion";
+import { formatStudentCode } from "@/lib/student-code";
 import { resolveCenterScope, type CenterScope } from "@/server/scope";
 import {
   branchCardSummary,
@@ -60,6 +61,11 @@ async function numbersOf(batchId: string): Promise<number[]> {
 
 describe("createCardBatch", () => {
   it("the first Miami batch of 5000 is M-000001..M-005000 and the next starts at M-005001", async () => {
+    // Its own fixture, so no other test's Miami cards come first.
+    const fx = await createFixture();
+    const owner = await makeActor(fx, { role: "owner", username: "owner1" });
+    const miamiManager = await makeActor(fx, { role: "manager", center: "miami", username: "mmanager" });
+    const miami = await testScope(fx, fx.miamiId);
     const first = await createCardBatch(fx.db, owner, miami, { count: 5000, note: " طلبية مارس " });
     expect([first.firstCode, first.lastCode]).toEqual(["M-000001", "M-005000"]);
 
@@ -129,6 +135,8 @@ describe("createCardBatch", () => {
   });
 
   it("count 0, 10001 and 'abc' are refused with batchCountRange", async () => {
+    const before = await fx.db.select({ id: cardBatches.id }).from(cardBatches).where(eq(cardBatches.centerId, fx.seoufId));
+    const [letterBefore] = await fx.db.select().from(codePrefixes).where(eq(codePrefixes.prefix, "S"));
     for (const count of [0, "0", 10001, "10001", "abc", "", -3, 2.5, undefined, null]) {
       const err = (await failure(createCardBatch(fx.db, owner, seouf, { count }))) as ValidationError;
       expect(err, String(count)).toBeInstanceOf(ValidationError);
@@ -136,7 +144,10 @@ describe("createCardBatch", () => {
     }
     const tooLong = (await failure(createCardBatch(fx.db, owner, seouf, { count: 1, note: "x".repeat(61) }))) as ValidationError;
     expect(tooLong.fieldErrors?.note).toEqual({ code: "tooLong", params: { max: 60 } });
-    expect(await fx.db.select().from(cardBatches).where(eq(cardBatches.centerId, fx.seoufId))).toEqual([]);
+    const after = await fx.db.select({ id: cardBatches.id }).from(cardBatches).where(eq(cardBatches.centerId, fx.seoufId));
+    expect(after).toEqual(before);
+    const [letterAfter] = await fx.db.select().from(codePrefixes).where(eq(codePrefixes.prefix, "S"));
+    expect(letterAfter.lastNumber).toBe(letterBefore.lastNumber);
   });
 
   it("refuses a batch past 999999 with codesExhausted, changing nothing", async () => {
@@ -157,8 +168,9 @@ describe("createCardBatch", () => {
 
     const pinned = await resolveCenterScope(fx.db, seoufManager, fx.miamiId);
     expect(pinned).toMatchObject({ kind: "one", centerId: fx.seoufId });
+    const [letter] = await fx.db.select().from(codePrefixes).where(eq(codePrefixes.prefix, "S"));
     const made = await createCardBatch(fx.db, seoufManager, pinned, { count: 1 });
-    expect(made.firstCode).toBe("S-000001");
+    expect(made.firstCode).toBe(formatStudentCode("S", letter.lastNumber + 1));
     const [batch] = await fx.db.select().from(cardBatches).where(eq(cardBatches.id, made.id));
     expect(batch.centerId).toBe(fx.seoufId);
   });
@@ -310,6 +322,7 @@ describe("getBatchPrintData", () => {
       ["123 ، 0225551234", "0225551234"],
       ["0100 / +20 100 123 4567", "201001234567"],
       ["ext 12; 03-555-1234\n0100", "035551234"],
+      [`ext 12${String.fromCharCode(0x061b)} 0225551234`, "0225551234"],
       ["0".repeat(16) + ", 01112223334", "01112223334"],
     ];
     for (const [phones, expected] of cases) {
@@ -329,6 +342,8 @@ describe("getBatchPrintData", () => {
 
 describe("listCardBatches and branchCardSummary", () => {
   it("listCardBatches counts blank/active/retired per batch", async () => {
+    const older = await createCardBatch(fx.db, owner, miami, { count: 4 });
+    await makeBatch(fx, "seouf", 1);
     const made = await createCardBatch(fx.db, miamiManager, miami, { count: 3, note: "تجربة" });
     const [c1, c2] = (
       await fx.db.select({ code: studentCards.code }).from(studentCards).where(eq(studentCards.batchId, made.id)).orderBy(studentCards.number)
@@ -359,8 +374,9 @@ describe("listCardBatches and branchCardSummary", () => {
     const times = list.map((b) => b.createdAt.getTime());
     expect([...times].sort((a, b) => b - a)).toEqual(times);
     expect(list.every((b) => b.centerId === fx.miamiId)).toBe(true);
-    const first = list.find((b) => b.firstCode === "M-000001")!;
-    expect([first.count, first.blank + first.active + first.retired]).toEqual([5000, 5000]);
+    const untouched = list.find((b) => b.id === older.id)!;
+    expect([untouched.count, untouched.blank, untouched.active, untouched.retired]).toEqual([4, 4, 0, 0]);
+    expect(list.findIndex((b) => b.id === older.id)).toBeGreaterThan(0);
 
     const everywhere = await listCardBatches(fx.db, owner, all);
     expect(new Set(everywhere.map((b) => b.centerId))).toEqual(new Set([fx.miamiId, fx.seoufId]));
@@ -378,11 +394,19 @@ describe("listCardBatches and branchCardSummary", () => {
       for (const r of rows) out[r.status] = r.n;
       return out;
     };
+    const before = await branchCardSummary(fx.db, miamiManager, miami);
+    const batch = await makeBatch(fx, "miami", 4);
+    await makeStudent(fx, "miami", { code: batch.codes[0] });
+    const lost = await makeStudent(fx, "miami", { code: batch.codes[1] });
+    await fx.db
+      .update(studentCards)
+      .set({ status: "retired", retiredReason: "lost", retiredAt: new Date() })
+      .where(eq(studentCards.id, lost.cardId));
+    await makeBatch(fx, "seouf", 2);
+
     const m = await branchCardSummary(fx.db, miamiManager, miami);
+    expect(m).toEqual({ blank: before.blank + 2, active: before.active + 1, retired: before.retired + 1 });
     expect(m).toEqual(await totals(fx.miamiId));
-    expect(m.blank).toBeGreaterThan(5000);
-    expect(m.active).toBeGreaterThan(0);
-    expect(m.retired).toBeGreaterThan(0);
     const s = await totals(fx.seoufId);
     expect(await branchCardSummary(fx.db, owner, all)).toEqual({
       blank: m.blank + s.blank,

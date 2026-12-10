@@ -17,7 +17,7 @@ vi.mock("@/server/session", () => ({
   requireArea: (a: unknown) => requireArea(a),
 }));
 
-import { authorize, guardPage, loadOrNull, parseId, parseUserId, runAction } from "@/server/guard";
+import { authorize, guardPage, loadOrNull, parseId, parseUserId, runAction, runQuery } from "@/server/guard";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 
 beforeEach(() => {
@@ -67,6 +67,43 @@ describe("runAction", () => {
         throw internal;
       }),
     ).rejects.toBe(internal);
+  });
+});
+
+describe("runQuery", () => {
+  it("returns data and never revalidates the admin layout", async () => {
+    expect(await runQuery(async () => ({ kind: "blank" }))).toEqual({ ok: true, data: { kind: "blank" } });
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+  it("maps errors like runAction: coded payloads, hidden unknowns, rethrown internals", async () => {
+    const coded = await runQuery(async () => {
+      throw new ValidationError("invalid", { a: { code: "required" } });
+    });
+    expect(coded).toEqual({ ok: false, error: { code: "invalid" }, fieldErrors: { a: { code: "required" } } });
+    expect(
+      await runQuery(async () => {
+        throw new NotFoundError();
+      }),
+    ).toEqual({ ok: false, error: { code: "notFound" }, fieldErrors: undefined });
+
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const hidden = await runQuery(async () => {
+      throw new Error("secret sql");
+    });
+    expect(hidden).toEqual({ ok: false, error: { code: "unknown" } });
+    expect(JSON.stringify(hidden)).not.toContain("secret");
+    spy.mockRestore();
+
+    const internal = new Error("NEXT_REDIRECT");
+    rethrow.mockImplementation((e) => {
+      throw e;
+    });
+    await expect(
+      runQuery(async () => {
+        throw internal;
+      }),
+    ).rejects.toBe(internal);
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 });
 

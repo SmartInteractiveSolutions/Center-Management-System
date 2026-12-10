@@ -3,16 +3,8 @@ import type { Weekday } from "@/lib/schedule";
 import type { ClientDictionary } from "./get-dictionary";
 import type { Locale } from "./config";
 import { formatTime, formatWeekday } from "./format";
-import { interpolate } from "./interpolate";
+import { interpolate, isolate } from "./interpolate";
 import { localName } from "./local-name";
-
-const FSI = "\u2068";
-const PDI = "\u2069";
-
-/** User-typed text isolated for direction, so an Arabic name in English text (or the reverse) can't reorder its neighbours. */
-function isolate(text: string): string {
-  return `${FSI}${text}${PDI}`;
-}
 
 function renderParam(p: ErrorParam, locale: Locale): string | number {
   if (typeof p === "number") return p;

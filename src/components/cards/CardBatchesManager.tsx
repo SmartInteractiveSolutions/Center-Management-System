@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { formatDate, formatNumber } from "@/i18n/format";
 import { useI18n } from "@/i18n/I18nProvider";
-import { interpolate } from "@/i18n/interpolate";
+import { interpolate, isolate } from "@/i18n/interpolate";
 import { localName } from "@/i18n/local-name";
 import type { CardBatchRow, CardSummary } from "@/server/students/cards";
 import { NewBatchDialog } from "./NewBatchDialog";
@@ -98,7 +98,9 @@ export function CardBatchesManager({
                   )}
                   {!canCreate && (
                     <p className="text-sm text-muted-foreground">
-                      {s.branch}: <bdi>{localName({ name: batch.centerName, nameEn: batch.centerNameEn }, locale)}</bdi>
+                      {fill(s.branchValue, {
+                        branch: <bdi>{localName({ name: batch.centerName, nameEn: batch.centerNameEn }, locale)}</bdi>,
+                      })}
                     </p>
                   )}
                   <p className="mt-1 flex flex-wrap gap-x-3 text-sm text-muted-foreground">
@@ -120,7 +122,10 @@ export function CardBatchesManager({
                 <Button
                   variant="outline"
                   size="sm"
-                  aria-label={`${s.download}: ${batch.firstCode}`}
+                  aria-label={interpolate(s.downloadLabel, {
+                    first: isolate(batch.firstCode),
+                    last: isolate(batch.lastCode),
+                  })}
                   onClick={() => onDownload(batch.id)}
                 >
                   <DownloadIcon aria-hidden />

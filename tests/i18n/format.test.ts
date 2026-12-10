@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatDate, formatMoney, formatMonth, formatNumber, formatTime, formatWeekday, formatWeekdays } from "@/i18n/format";
-import { interpolate } from "@/i18n/interpolate";
+import { interpolate, isolate } from "@/i18n/interpolate";
 
 const d = new Date("2026-12-08T10:00:00Z");
 
@@ -42,5 +42,9 @@ describe("formatting", () => {
     expect(interpolate("أهلاً يا {name}", { name: "سارة" })).toBe("أهلاً يا سارة");
     expect(interpolate("{a}/{b}", { a: 32, b: 30 })).toBe("32/30");
     expect(interpolate("{a} {missing}", { a: 1 })).toBe("1 {missing}");
+  });
+
+  it("isolates text between U+2068 and U+2069", () => {
+    expect(isolate("M-000123")).toBe("\u2068M-000123\u2069");
   });
 });

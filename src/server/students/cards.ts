@@ -208,8 +208,12 @@ export async function branchCardSummary(db: Db, actor: Actor, scope: CenterScope
   return { blank: row?.blank ?? 0, active: row?.active ?? 0, retired: row?.retired ?? 0 };
 }
 
-/** Separators between the numbers in `centers.phones`: slash, comma, Arabic comma, semicolon, newline. */
-const PHONE_SEPARATORS = /[/,\u060C;\r\n]/;
+/**
+ * Separators between the numbers in `centers.phones`: slash, comma, Arabic comma (U+060C),
+ * semicolon, Arabic semicolon (U+061B) and newlines. The Arabic marks are built from their
+ * code points so no Arabic text lives outside the dictionaries.
+ */
+const PHONE_SEPARATORS = new RegExp(`[/,;\r\n${String.fromCharCode(0x060c, 0x061b)}]`);
 
 /** The first number in a branch's phones with 8-15 digits, as digits only; null if none. */
 export function firstBranchPhone(phones: string | null): string | null {

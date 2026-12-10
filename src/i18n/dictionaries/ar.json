@@ -536,8 +536,7 @@
       "addDescription": "هنحجز أرقام الكروت الجاية للفرع. تقدر تنزّل ملفات الطباعة بعد كده.",
       "count": "عدد الكروت",
       "countHint": "رقم صحيح من 1 لـ 10000.",
-      "note": "ملاحظة",
-      "optional": "اختياري",
+      "noteLabel": "ملاحظة (اختياري)",
       "noteHint": "مثلاً: طلبية مارس.",
       "create": "اعمل الدفعة",
       "created": "الدفعة اتعملت: من {first} لـ {last}",
@@ -548,8 +547,9 @@
       "counts": "فاضية {blank} · مستخدمة {active} · ملغية {retired}",
       "createdBy": "اتعملت {date} بواسطة {name}",
       "createdOn": "اتعملت {date}",
-      "branch": "الفرع",
-      "download": "نزّل ملفات الطباعة"
+      "branchValue": "الفرع: {branch}",
+      "download": "نزّل ملفات الطباعة",
+      "downloadLabel": "نزّل ملفات الطباعة للدفعة من {first} لـ {last}"
     }
   },
   "nav": {

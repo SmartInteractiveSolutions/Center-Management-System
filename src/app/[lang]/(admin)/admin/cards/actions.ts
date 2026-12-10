@@ -3,7 +3,7 @@
 import { db } from "@/db/client";
 import type { ActionResult } from "@/lib/action-result";
 import { can, canManageCards } from "@/lib/permissions";
-import { authorize, parseId, runAction } from "@/server/guard";
+import { authorize, parseId, runAction, runQuery } from "@/server/guard";
 import {
   createCardBatch,
   getBatchPrintData,
@@ -28,17 +28,17 @@ export async function createCardBatchAction(
   });
 }
 
-/** What the browser needs to build a batch's print files. */
+/** What the browser needs to build a batch's print files. Read-only: no refresh. */
 export async function getBatchPrintDataAction(batchId: string): Promise<ActionResult<BatchPrintData>> {
-  return runAction(async () => {
+  return runQuery(async () => {
     const { actor, scope } = await authorize(canManageCards);
     return getBatchPrintData(db, actor, scope, parseId(batchId));
   });
 }
 
-/** What a scanned or typed card code is, in the chosen branch. */
+/** What a scanned or typed card code is, in the chosen branch. Read-only: no refresh, so a scan stays fast. */
 export async function lookupCardAction(raw: string): Promise<ActionResult<CardLookup>> {
-  return runAction(async () => {
+  return runQuery(async () => {
     const { actor, scope } = await authorize((a) => can(a, "students.view") || can(a, "students.add"));
     return lookupCard(db, actor, scope, raw);
   });
