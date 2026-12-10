@@ -216,7 +216,7 @@ function codeMatches(q: string): SQL | null {
 }
 
 /** A student matching `q` (trimmed, non-empty): name, ID or any old card, own or parent phone. Needs `parents` joined. */
-function queryMatches(q: string): SQL {
+export function queryMatches(q: string): SQL {
   const matches = [
     nameMatches(students.fullName, q),
     codeMatches(q),

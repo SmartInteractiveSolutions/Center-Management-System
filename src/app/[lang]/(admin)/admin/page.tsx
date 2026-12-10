@@ -4,11 +4,13 @@ import { DashboardHome } from "@/components/dashboard/DashboardHome";
 import { DEFAULT_LOCALE, isLocale } from "@/i18n/config";
 import { currentLocale } from "@/i18n/current-locale";
 import { getDictionary } from "@/i18n/get-dictionary";
+import { can } from "@/lib/permissions";
 import { scopeLabel } from "@/server/scope";
 import { db } from "@/db/client";
 import { getCenterScope, requireArea } from "@/server/session";
 import { scopeHasRooms } from "@/server/setup/rooms";
 import { todaySessions } from "@/server/setup/today";
+import { dashboardCounts } from "@/server/students/search";
 
 export async function generateMetadata({
   params,
@@ -33,10 +35,11 @@ async function Home() {
   const actor = await requireArea("admin");
   const locale = await currentLocale();
   const [scope, dict] = await Promise.all([getCenterScope(actor), getDictionary(locale)]);
-  const [scopeName, sessions, hasRooms] = await Promise.all([
+  const [scopeName, sessions, hasRooms, counts] = await Promise.all([
     scopeLabel(db, scope, dict.client.branch.all, locale),
     todaySessions(db, actor, scope),
     scopeHasRooms(db, scope),
+    can(actor, "students.view") ? dashboardCounts(db, scope) : null,
   ]);
   return (
     <DashboardHome
@@ -46,6 +49,8 @@ async function Home() {
       locale={locale}
       sessions={sessions}
       hasRooms={hasRooms}
+      showRooms={can(actor, "groups.view") || can(actor, "rooms.view")}
+      studentCount={counts ? counts.students : null}
     />
   );
 }

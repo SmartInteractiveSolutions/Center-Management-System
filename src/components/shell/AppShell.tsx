@@ -3,6 +3,7 @@ import { db } from "@/db/client";
 import type { Locale } from "@/i18n/config";
 import { getDictionary, type Dictionary } from "@/i18n/get-dictionary";
 import { localName } from "@/i18n/local-name";
+import { can } from "@/lib/permissions";
 import { isAllCentersRole } from "@/lib/roles";
 import type { Actor } from "@/server/actor";
 import { listSwitchableCenters, scopeLabel } from "@/server/scope";
@@ -69,6 +70,7 @@ export async function AppShell({ actor, locale, children }: AppShellProps) {
           username={actor.username}
           searchEntries={searchEntries}
           soonLabel={dict.nav.soon}
+          canSearchStudents={can(actor, "students.view")}
           drawer={sidebar("drawer", true)}
         />
         <main id="main-content" tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">

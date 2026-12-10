@@ -1,10 +1,11 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { levels, rooms, subjects, teachers } from "@/db/schema";
+import { eq } from "drizzle-orm";
+import { enrollments, levels, rooms, students, subjects, teachers } from "@/db/schema";
 import type { Actor } from "@/server/actor";
 import type { CenterScope } from "@/server/scope";
 import { addGroupPause, createGroup } from "@/server/setup/groups";
 import { todaySessions } from "@/server/setup/today";
-import { createFixture, makeActor, type Fixture } from "../../helpers/fixtures";
+import { createFixture, makeActor, makeStudent, type Fixture } from "../../helpers/fixtures";
 import { testScope } from "../../helpers/scope";
 
 let fx: Fixture;
@@ -59,6 +60,28 @@ describe("todaySessions", () => {
     // 22:30Z on Friday is already Saturday 00:30 in Cairo (UTC+2)
     const rows = await todaySessions(fx.db, manager, miami, new Date("2026-12-11T22:30:00Z"));
     expect(rows).toHaveLength(2);
+  });
+
+  it("counts each session's enrolled students: open enrolments of visible, active students", async () => {
+    const group = await mk({ startTime: "07:00", endTime: "08:00", roomId: ids.room2 });
+    const live = await makeStudent(fx, "miami");
+    const inactive = await makeStudent(fx, "miami");
+    const deleted = await makeStudent(fx, "miami");
+    const ended = await makeStudent(fx, "miami");
+    await fx.db.update(students).set({ status: "inactive" }).where(eq(students.id, inactive.id));
+    await fx.db.update(students).set({ deletedAt: new Date() }).where(eq(students.id, deleted.id));
+    for (const st of [live, inactive, deleted, ended]) {
+      await fx.db.insert(enrollments).values({
+        centerId: fx.miamiId,
+        studentId: st.id,
+        groupId: group.id,
+        startDate: "2026-12-01",
+        endDate: st === ended ? "2026-12-05" : null,
+      });
+    }
+    const rows = await todaySessions(fx.db, manager, miami, now);
+    expect(rows.find((r) => r.groupId === group.id)?.enrolled).toBe(1);
+    expect(rows.find((r) => r.startTime === "09:00")?.enrolled).toBe(0);
   });
 
   it("returns nothing without groups.view", async () => {

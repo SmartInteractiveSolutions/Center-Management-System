@@ -1,7 +1,7 @@
 import { NamedIcon } from "@/components/shell/icons";
 import type { Dictionary } from "@/i18n/get-dictionary";
 import type { Locale } from "@/i18n/config";
-import { formatTime } from "@/i18n/format";
+import { formatNumber, formatTime } from "@/i18n/format";
 import { interpolate } from "@/i18n/interpolate";
 import { localName } from "@/i18n/local-name";
 import type { TodaySession } from "@/server/setup/today";
@@ -17,6 +17,8 @@ export function DashboardHome({
   locale,
   sessions,
   hasRooms,
+  showRooms,
+  studentCount,
 }: {
   name: string;
   scopeName: string;
@@ -24,6 +26,10 @@ export function DashboardHome({
   locale: Locale;
   sessions: TodaySession[];
   hasRooms: boolean;
+  /** The actor may see rooms (`groups.view` or `rooms.view`); the rooms card is hidden otherwise. */
+  showRooms: boolean;
+  /** Visible, active students; null when the actor lacks `students.view`. */
+  studentCount: number | null;
 }) {
   const d = dict.dashboard;
   return (
@@ -40,9 +46,18 @@ export function DashboardHome({
         <EmptyArea
           id="numbers"
           title={d.numbers.title}
-          body={d.numbers.empty}
+          body={studentCount ? undefined : d.numbers.empty}
           icon={<NamedIcon name="ChartColumn" className={ICON} />}
-        />
+        >
+          {studentCount ? (
+            <dl className="flex flex-col gap-0.5">
+              <dt className="text-sm text-brown-800 dark:text-muted-foreground">{d.numbers.students}</dt>
+              <dd className="text-3xl font-black text-espresso dark:text-foreground">
+                <bdi>{formatNumber(studentCount, locale)}</bdi>
+              </dd>
+            </dl>
+          ) : null}
+        </EmptyArea>
         <EmptyArea
           id="sessions"
           title={d.sessions.title}
@@ -70,12 +85,46 @@ export function DashboardHome({
             </ul>
           ) : null}
         </EmptyArea>
-        <EmptyArea
-          id="rooms"
-          title={d.rooms.title}
-          body={hasRooms ? d.rooms.waiting : d.rooms.empty}
-          icon={<NamedIcon name="DoorOpen" className={ICON} />}
-        />
+        {showRooms ? (
+          <EmptyArea
+            id="rooms"
+            title={d.rooms.title}
+            body={sessions.length > 0 ? undefined : hasRooms ? d.rooms.waiting : d.rooms.empty}
+            icon={<NamedIcon name="DoorOpen" className={ICON} />}
+          >
+            {sessions.length > 0 ? (
+              <ul className="flex flex-col divide-y divide-brown-800/10 dark:divide-white/10">
+                {sessions.map((s) => {
+                  const over = s.enrolled > s.room.capacity;
+                  return (
+                    <li key={s.groupId} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+                      <span className="min-w-0 text-sm text-brown-800 dark:text-muted-foreground">
+                        <bdi>{s.room.name}</bdi>
+                        {" · "}
+                        <bdi>{localName(s.subject, locale)}</bdi>
+                      </span>
+                      <span
+                        className={
+                          over
+                            ? "shrink-0 font-bold text-destructive"
+                            : "shrink-0 font-bold text-espresso dark:text-foreground"
+                        }
+                      >
+                        <bdi dir="ltr">
+                          {interpolate(d.rooms.occupancy, {
+                            enrolled: formatNumber(s.enrolled, locale),
+                            capacity: formatNumber(s.room.capacity, locale),
+                          })}
+                        </bdi>
+                        {over ? <span className="ms-2 text-xs font-semibold">{d.rooms.over}</span> : null}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+          </EmptyArea>
+        ) : null}
         <EmptyArea
           id="payments"
           title={d.payments.title}

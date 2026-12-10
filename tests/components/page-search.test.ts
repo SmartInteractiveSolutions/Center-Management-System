@@ -1,5 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { createElement, type ComponentProps } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { SearchPanel } from "@/components/shell/PageSearch";
 import { normalizeForSearch, searchPages, type PageEntry } from "@/components/shell/page-search";
+import { I18nProvider } from "@/i18n/I18nProvider";
+import ar from "@/i18n/dictionaries/ar.json";
+import en from "@/i18n/dictionaries/en.json";
+
+// The panel imports the search server action (database, session); a render test needs none of it.
+vi.mock("server-only", () => ({}));
+vi.mock("@/app/[lang]/(admin)/admin/search-actions", () => ({ searchStudentsAction: vi.fn() }));
 
 describe("normalizeForSearch", () => {
   it("treats hamza forms of alif as plain alif", () => {
@@ -55,5 +65,46 @@ describe("searchPages", () => {
   it("keeps extra fields on the entries it returns", () => {
     const withIcon = [{ ...entries[0], icon: "Settings" }];
     expect(searchPages(withIcon, "اعدادات")[0].icon).toBe("Settings");
+  });
+});
+
+describe("PageSearch", () => {
+  const entries = [{ key: "students", label: "Students", href: "/admin/students", soon: false, icon: "Users" }] as const;
+  const DICTS = { ar, en } as const;
+
+  const render = (locale: "ar" | "en", canSearchStudents: boolean) =>
+    renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale, t: DICTS[locale].client } as ComponentProps<typeof I18nProvider>,
+        createElement(SearchPanel, {
+          entries,
+          soonLabel: "Soon",
+          canSearchStudents,
+          onOpenPage: () => {},
+          onOpenStudent: () => {},
+        }),
+      ),
+    );
+
+  for (const locale of ["ar", "en"] as const) {
+    const search = DICTS[locale].client.search;
+
+    it(`${locale}: hides the students section without canSearchStudents`, () => {
+      const html = render(locale, false);
+      expect(html).not.toContain(search.scanLabel);
+      expect(html).not.toContain(search.placeholderStudents);
+      expect(html).toContain(search.placeholder);
+    });
+
+    it(`${locale}: offers student search and the scan field with canSearchStudents`, () => {
+      const html = render(locale, true);
+      expect(html).toContain(search.scanLabel);
+      expect(html).toContain(search.placeholderStudents);
+    });
+  }
+
+  it("both dictionaries carry the same search keys", () => {
+    expect(Object.keys(ar.client.search).sort()).toEqual(Object.keys(en.client.search).sort());
   });
 });

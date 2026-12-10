@@ -49,7 +49,15 @@
       "inputLabel": "Page name",
       "results": "Pages",
       "empty": "No page with that name",
-      "hint": "↑ and ↓ to move, Enter to open"
+      "hint": "↑ and ↓ to move, Enter to open",
+      "placeholderStudents": "Search pages or students…",
+      "titleStudents": "Search pages or students",
+      "inputLabelStudents": "Page name, or a student's name, ID or phone",
+      "students": "Students",
+      "emptyStudents": "Nothing matches that",
+      "scanLabel": "Scan a student card",
+      "searching": "Searching…",
+      "failed": "Couldn't search students right now. Try again."
     },
     "theme": {
       "toDark": "Switch to dark mode",
@@ -899,7 +907,8 @@
     "viewing": "Viewing: {branch}",
     "numbers": {
       "title": "Today's numbers",
-      "empty": "No students registered yet. Numbers show up here once you add students and record attendance and payments."
+      "empty": "No students registered yet. Numbers show up here once you add students and record attendance and payments.",
+      "students": "Active students"
     },
     "sessions": {
       "title": "Today's sessions",
@@ -909,7 +918,9 @@
     "rooms": {
       "title": "Room occupancy",
       "empty": "No rooms yet. Add rooms in Settings to see who's in them right now.",
-      "waiting": "Rooms are set up. Occupancy shows here once students are enrolled in groups."
+      "waiting": "Rooms are set up. Occupancy shows here once students are enrolled in groups.",
+      "occupancy": "{enrolled}/{capacity}",
+      "over": "Over capacity"
     },
     "payments": {
       "title": "Recent payments",
