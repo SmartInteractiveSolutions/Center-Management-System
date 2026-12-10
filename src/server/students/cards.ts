@@ -1,7 +1,7 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { cardBatches, centers, codePrefixes, studentCards, students, user } from "@/db/schema";
-import type { Db } from "@/db/types";
+import type { Db, Executor } from "@/db/types";
 import { toWesternDigits, parseWholeNumber } from "@/lib/digits";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { canAny, canManageCards } from "@/lib/permissions";
@@ -101,12 +101,7 @@ export async function createCardBatch(
   const data = parseInput(batchSchema, input, { maxLengths: { note: BATCH_NOTE_MAX } });
 
   return db.transaction(async (tx) => {
-    const [center] = await tx
-      .select({ prefix: centers.codePrefix })
-      .from(centers)
-      .where(eq(centers.id, centerId));
-    if (!center) throw new NotFoundError();
-    const prefix = center.prefix;
+    const prefix = await branchPrefix(tx, centerId);
 
     const [letter] = await tx
       .select({ lastNumber: codePrefixes.lastNumber, centerId: codePrefixes.centerId })
@@ -251,6 +246,31 @@ export async function getBatchPrintData(
   return { ...data, branchPhone: firstBranchPhone(phones) };
 }
 
+/** The branch's letter(s); a missing branch is not found. */
+export async function branchPrefix(ex: Executor, centerId: string): Promise<string> {
+  const [center] = await ex.select({ prefix: centers.codePrefix }).from(centers).where(eq(centers.id, centerId));
+  if (!center) throw new NotFoundError();
+  return center.prefix;
+}
+
+export type ScannedCode =
+  | { kind: "invalid" }
+  | { kind: "otherBranch" }
+  | { kind: "ours"; prefix: string; number: number; code: string };
+
+/**
+ * A scanned or typed code read against one branch: not a code, another branch's letter
+ * (told by the letter alone, so no other branch's cards are read), or this branch's code
+ * in its stored form (`M-000123`). Whether the card exists is the caller's question.
+ */
+export async function readScannedCode(ex: Executor, centerId: string, raw: unknown): Promise<ScannedCode> {
+  const parsed = typeof raw === "string" ? parseScannedCode(raw) : null;
+  if (!parsed) return { kind: "invalid" };
+  const prefix = await branchPrefix(ex, centerId);
+  if (parsed.prefix !== prefix) return { kind: "otherBranch" };
+  return { kind: "ours", prefix, number: parsed.number, code: formatStudentCode(prefix, parsed.number) };
+}
+
 /**
  * What a scanned or typed code is, in the scope's one branch. Another branch's letter is
  * only `otherBranch`: its cards are never read. A student hidden by a clean-up reads as a
@@ -259,13 +279,9 @@ export async function getBatchPrintData(
 export async function lookupCard(db: Db, actor: Actor, scope: CenterScope, raw: unknown): Promise<CardLookup> {
   if (!canAny(actor, ["students.view", "students.add"])) throw new ForbiddenError();
   const centerId = requireWriteCenter(scope);
-  const parsed = typeof raw === "string" ? parseScannedCode(raw) : null;
-  if (!parsed) return { kind: "invalid" };
-
-  const [center] = await db.select({ prefix: centers.codePrefix }).from(centers).where(eq(centers.id, centerId));
-  if (!center) throw new NotFoundError();
-  if (parsed.prefix !== center.prefix) return { kind: "otherBranch" };
-  const code = formatStudentCode(center.prefix, parsed.number);
+  const scanned = await readScannedCode(db, centerId, raw);
+  if (scanned.kind !== "ours") return scanned;
+  const { code } = scanned;
 
   const [card] = await db
     .select({

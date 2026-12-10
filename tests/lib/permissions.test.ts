@@ -56,9 +56,11 @@ describe("PERMISSIONS", () => {
     }
   });
 
-  it("has 13 areas, the built ones being teachers, groups, rooms, levels and staff", () => {
+  it("has 13 areas, the built ones being students, parents, teachers, groups, rooms, levels and staff", () => {
     expect(ACCESS_TABLE).toHaveLength(13);
     expect(ACCESS_TABLE.filter((r) => r.built).map((r) => r.area)).toEqual([
+      "students",
+      "parents",
       "teachers",
       "groups",
       "rooms",

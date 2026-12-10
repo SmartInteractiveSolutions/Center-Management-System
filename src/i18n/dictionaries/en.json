@@ -152,7 +152,14 @@
       "setInUse": "{count} accounts use this permission set. Give them another one first.",
       "setHeldElsewhere": "{count} accounts in other branches use this permission set.",
       "batchCountRange": "A batch has 1 to 10,000 cards.",
-      "codesExhausted": "This branch doesn't have enough card numbers left for a batch this big."
+      "codesExhausted": "This branch doesn't have enough card numbers left for a batch this big.",
+      "cardInUse": "This card already belongs to a student.",
+      "cardRetired": "This card was cancelled.",
+      "cardNotIssued": "This number was never issued.",
+      "cardOtherBranch": "This card isn't from this branch.",
+      "parentPhoneTaken": "Another parent in this branch has this phone number.",
+      "parentHasStudents": "This parent has students, so they can't be deleted.",
+      "phoneInvalid": "Enter a phone number of 8 to 15 digits."
     },
     "forms": {
       "saving": "Saving…",

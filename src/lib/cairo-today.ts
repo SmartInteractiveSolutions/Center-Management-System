@@ -11,3 +11,15 @@ export function cairoToday(now: Date): { weekday: number; month: string } {
   const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
   return { weekday: WEEKDAY_INDEX[get("weekday")], month: `${get("year")}-${get("month")}` };
 }
+
+/** `now` as a `YYYY-MM-DD` date in Cairo, the form of a Postgres `date` column. */
+export function cairoDate(now: Date): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Africa/Cairo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}

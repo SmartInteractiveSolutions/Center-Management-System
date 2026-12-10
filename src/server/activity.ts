@@ -41,7 +41,16 @@ export type ActivityAction =
   | "permission_set.create"
   | "permission_set.update"
   | "permission_set.delete"
-  | "card_batch.create";
+  | "card_batch.create"
+  | "student.register"
+  | "student.update"
+  | "student.activate"
+  | "student.deactivate"
+  | "student.delete"
+  | "student.restore"
+  | "parent.create"
+  | "parent.update"
+  | "parent.delete";
 
 export type ActivityEntry = {
   actor: Actor | null;

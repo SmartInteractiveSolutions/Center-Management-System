@@ -10,8 +10,8 @@ export type PermissionVerb = (typeof PERMISSION_VERBS)[number];
  * `built` is false while the area's pages don't exist yet; its cells are still grantable.
  */
 export const ACCESS_TABLE = [
-  { area: "students", verbs: ["view", "add", "edit", "delete"], built: false },
-  { area: "parents", verbs: ["view", "add", "edit", "delete"], built: false },
+  { area: "students", verbs: ["view", "add", "edit", "delete"], built: true },
+  { area: "parents", verbs: ["view", "add", "edit", "delete"], built: true },
   { area: "teachers", verbs: ["view", "add", "edit", "delete"], built: true },
   { area: "groups", verbs: ["view", "add", "edit", "delete"], built: true },
   { area: "rooms", verbs: ["view", "add", "edit", "delete"], built: true },

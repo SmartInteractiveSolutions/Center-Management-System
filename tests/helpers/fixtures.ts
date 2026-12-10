@@ -3,11 +3,15 @@ import {
   cardBatches,
   centers,
   codePrefixes,
+  groups,
   levels,
   parents,
   permissionSets,
+  rooms,
   studentCards,
   students,
+  subjects,
+  teachers,
   user,
 } from "@/db/schema";
 import { seed } from "@/db/seed";
@@ -169,6 +173,64 @@ export async function makeParent(
     .values({ centerId: centerIdOf(fx, center)!, name: input.name, phone: input.phone })
     .returning({ id: parents.id });
   return row;
+}
+
+/**
+ * A group of the branch with its own subject, teacher and room (unique names); creates a
+ * level unless given. Active unless `active: false`. Fee 200 pounds unless given.
+ */
+export async function makeGroup(
+  fx: Fixture,
+  center: Branch,
+  input: { levelId?: string; active?: boolean; monthlyFee?: number; capacity?: number } = {},
+): Promise<{ id: string; levelId: string; roomId: string }> {
+  const centerId = centerIdOf(fx, center)!;
+  const seq = ++fixtureSeq;
+  const levelId =
+    input.levelId ??
+    (await fx.db.insert(levels).values({ centerId, name: `مستوى ${seq}` }).returning({ id: levels.id }))[0].id;
+  const [subject] = await fx.db.insert(subjects).values({ centerId, name: `مادة ${seq}` }).returning();
+  const [teacher] = await fx.db.insert(teachers).values({ centerId, name: `مدرس ${seq}` }).returning();
+  const [room] = await fx.db
+    .insert(rooms)
+    .values({ centerId, name: `قاعة ${seq}`, capacity: input.capacity ?? 30 })
+    .returning();
+  const [group] = await fx.db
+    .insert(groups)
+    .values({
+      centerId,
+      levelId,
+      subjectId: subject.id,
+      teacherId: teacher.id,
+      roomId: room.id,
+      weekdays: [6],
+      startTime: "15:00",
+      endTime: "16:00",
+      monthlyFee: input.monthlyFee ?? 20000,
+      active: input.active ?? true,
+    })
+    .returning({ id: groups.id });
+  return { id: group.id, levelId, roomId: room.id };
+}
+
+/** A login (role `student` or `parent`) linked to the student or parent row; returns the user id. */
+export async function makeLogin(
+  fx: Fixture,
+  center: Branch,
+  target: { studentId: string } | { parentId: string },
+  username: string,
+): Promise<string> {
+  const isStudent = "studentId" in target;
+  const { id } = await createAuthUser(fx.auth, {
+    username,
+    password: "secret123",
+    name: username,
+    role: isStudent ? "student" : "parent",
+    centerId: centerIdOf(fx, center),
+  });
+  if (isStudent) await fx.db.update(students).set({ userId: id }).where(eq(students.id, target.studentId));
+  else await fx.db.update(parents).set({ userId: id }).where(eq(parents.id, target.parentId));
+  return id;
 }
 
 export type MadeStudent = { id: string; code: string; cardId: string; parentId: string; levelId: string };
