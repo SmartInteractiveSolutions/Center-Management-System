@@ -76,7 +76,6 @@ export type StudentDetail = {
 
 export type StudentRow = {
   id: string;
-  centerId: string;
   code: string;
   fullName: string;
   levelName: string;
@@ -215,6 +214,16 @@ function codeMatches(q: string): SQL | null {
   )!;
 }
 
+/** A student matching `q` (trimmed, non-empty): name, ID or any old card, own or parent phone. Needs `parents` joined. */
+function queryMatches(q: string): SQL {
+  const matches = [
+    nameMatches(students.fullName, q),
+    codeMatches(q),
+    phoneMatches([students.phone, parents.phone, parents.phone2], q),
+  ].filter((m): m is SQL => m !== null);
+  return matches.length ? or(...matches)! : sql`false`;
+}
+
 /**
  * The scope's students by name, at most 200. Hidden students never appear; deleted ones only
  * under `status: "deleted"`. `q` matches the name (Arabic folded both ways), the ID or any
@@ -243,19 +252,11 @@ export async function listStudents(
     )`);
   }
   const q = filter.q?.trim();
-  if (q) {
-    const matches = [
-      nameMatches(students.fullName, q),
-      codeMatches(q),
-      phoneMatches([students.phone, parents.phone, parents.phone2], q),
-    ].filter((m): m is SQL => m !== null);
-    conds.push(matches.length ? or(...matches)! : sql`false`);
-  }
+  if (q) conds.push(queryMatches(q));
 
   const rows = await db
     .select({
       id: students.id,
-      centerId: students.centerId,
       code: students.code,
       fullName: students.fullName,
       levelName: levels.name,
@@ -314,10 +315,11 @@ export type EnrolCandidate = {
 export const ENROL_CANDIDATES_LIMIT = 20;
 
 /**
- * The «ضيف طالب» search (`students.edit`, and `students.view` through `listStudents`): the
- * group's branch's active students matching `q` as `listStudents` matches it (name, ID, any
- * old card, phones), at most 20. Hidden, deleted and inactive students never appear. A group
- * outside the scope is not found.
+ * The «ضيف طالب» search (`students.edit` and `students.view`): the group's branch's active
+ * students matching `q` as `listStudents` matches it (name, ID, any old card, phones), by
+ * name, at most 20. The branch is filtered in the query, before the limit, so in "All
+ * branches" other branches never crowd it out. Hidden, deleted and inactive students never
+ * appear. A group outside the scope is not found.
  */
 export async function enrolCandidates(
   db: Db,
@@ -327,11 +329,27 @@ export async function enrolCandidates(
   q: string,
 ): Promise<EnrolCandidate[]> {
   requirePermission(actor, "students.edit");
+  requirePermission(actor, "students.view");
   const centerId = await groupCenter(db, scope, groupId);
-  if (!q.trim()) return [];
-  const rows = (await listStudents(db, actor, scope, { q, status: "active" }))
-    .filter((r) => r.centerId === centerId)
-    .slice(0, ENROL_CANDIDATES_LIMIT);
+  const query = q.trim();
+  if (!query) return [];
+  const rows = await db
+    .select({
+      id: students.id,
+      code: students.code,
+      fullName: students.fullName,
+      levelName: levels.name,
+      levelNameEn: levels.nameEn,
+      parentPhone: parents.phone,
+    })
+    .from(students)
+    .innerJoin(levels, and(eq(levels.id, students.levelId), eq(levels.centerId, students.centerId)))
+    .innerJoin(parents, and(eq(parents.id, students.parentId), eq(parents.centerId, students.centerId)))
+    .where(
+      and(eq(students.centerId, centerId), visibleStudent(), eq(students.status, "active"), queryMatches(query)),
+    )
+    .orderBy(asc(students.fullName), asc(students.code))
+    .limit(ENROL_CANDIDATES_LIMIT);
   if (rows.length === 0) return [];
   const open = await db
     .select({ studentId: enrollments.studentId })
@@ -348,13 +366,5 @@ export async function enrolCandidates(
       ),
     );
   const enrolled = new Set(open.map((o) => o.studentId));
-  return rows.map((r) => ({
-    id: r.id,
-    code: r.code,
-    fullName: r.fullName,
-    levelName: r.levelName,
-    levelNameEn: r.levelNameEn,
-    parentPhone: r.parentPhone,
-    enrolled: enrolled.has(r.id),
-  }));
+  return rows.map((r) => ({ ...r, enrolled: enrolled.has(r.id) }));
 }

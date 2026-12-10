@@ -52,8 +52,6 @@ const GROUP_ERRORS = {
   groups_subject_fk: { code: "notInBranch", field: "subjectId" },
   groups_teacher_fk: { code: "notInBranch", field: "teacherId" },
   groups_room_fk: { code: "notInBranch", field: "roomId" },
-  // Any enrolment, open or ended, keeps its group: history is never erased.
-  enrollments_group_fk: { code: "groupHasStudents" },
 } as const;
 
 const PAUSE_ERRORS = {
@@ -406,30 +404,6 @@ export async function updateGroup(db: Db, actor: Actor, scope: CenterScope, id: 
         entity: "group",
         entityId: g.id,
         details: { room: room.name, weekdays: d.weekdays, startTime: d.startTime, endTime: d.endTime },
-      });
-    });
-  } catch (err) {
-    return translateDbError(err, GROUP_ERRORS);
-  }
-}
-
-/**
- * Deletes a group with no enrolments, open or ended (`groupHasStudents` otherwise: the
- * enrolment history keeps it, so deactivate it instead). Its pauses go with it.
- */
-export async function deleteGroup(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<void> {
-  requirePermission(actor, "groups.delete");
-  try {
-    await db.transaction(async (tx) => {
-      const g = await loadGroup(tx, scope, id);
-      await tx.delete(groups).where(and(eq(groups.id, g.id), eq(groups.centerId, g.centerId)));
-      await recordActivity(tx, {
-        actor,
-        centerId: g.centerId,
-        action: "group.delete",
-        entity: "group",
-        entityId: g.id,
-        details: { weekdays: g.weekdays, startTime: hhmm(g.startTime), endTime: hhmm(g.endTime) },
       });
     });
   } catch (err) {

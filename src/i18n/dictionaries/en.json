@@ -163,7 +163,6 @@
       "alreadyEnrolled": "This student is already in this group.",
       "studentNotActive": "Only active students can join a group.",
       "groupInactive": "This group is stopped. Activate it first.",
-      "groupHasStudents": "This group has students, now or before, so it can't be deleted.",
       "enrollmentEnded": "This enrolment has already ended.",
       "invalidDate": "Enter a valid date."
     },
@@ -402,7 +401,7 @@
       "changeFeeTitle": "Change the monthly fee",
       "end": "End",
       "endTitle": "Take this student out of the group?",
-      "endBody": "{name} leaves the group today. Their history stays.",
+      "endBody": "{name}'s place in this group ends today, or on its first day if it hasn't started yet.",
       "stoppedNoAdd": "This group is stopped, so it can't take new students.",
       "soon": "Attendance and exams — soon"
     },

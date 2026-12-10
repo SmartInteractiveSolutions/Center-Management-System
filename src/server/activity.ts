@@ -32,7 +32,6 @@ export type ActivityAction =
   | "group.deactivate"
   | "group.pause.create"
   | "group.pause.delete"
-  | "group.delete"
   | "account.create"
   | "account.update"
   | "account.permission_set"

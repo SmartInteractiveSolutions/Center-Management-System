@@ -5,7 +5,6 @@ import { cairoDate } from "@/lib/cairo-today";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import type { Actor } from "@/server/actor";
 import type { CenterScope } from "@/server/scope";
-import { deleteGroup } from "@/server/setup/groups";
 import { deleteLevel } from "@/server/setup/levels";
 import {
   endEnrollment,
@@ -398,34 +397,34 @@ describe("enrolCandidates («ضيف طالب» search)", () => {
   });
 });
 
-describe("in-use errors", () => {
-  it("deleting a group with an enrolment → groupHasStudents; a level used by a student → levelInUse", async () => {
+describe("enrolCandidates in All branches", () => {
+  it("filters to the group's branch before the limit: 201 Seouf matches don't crowd out Miami's", async () => {
     const group = await makeGroup(fx, "miami");
+    const batch = await makeBatch(fx, "seouf", 201);
+    const seed = await makeStudent(fx, "seouf", { code: batch.codes[0], name: "زينب ا 000" });
+    await fx.db.insert(students).values(
+      batch.codes.slice(1).map((c, i) => ({
+        centerId: fx.seoufId,
+        code: c,
+        fullName: `زينب ا ${String(i + 1).padStart(3, "0")}`,
+        levelId: seed.levelId,
+        parentId: seed.parentId,
+      })),
+    );
+    const mine = [
+      await makeStudent(fx, "miami", { name: "زينب ي 1" }),
+      await makeStudent(fx, "miami", { name: "زينب ي 2" }),
+      await makeStudent(fx, "miami", { name: "زينب ي 3" }),
+    ];
+
+    const found = await enrolCandidates(fx.db, owner, all, group.id, "زينب");
+    expect(found.map((c) => c.id).sort()).toEqual(mine.map((m) => m.id).sort());
+  });
+});
+
+describe("in-use errors", () => {
+  it("deleting a level used by a student → levelInUse", async () => {
     const student = await makeStudent(fx, "miami");
-    const { id } = await enrollStudent(fx.db, editor, miami, student.id, { groupId: group.id });
-    await endEnrollment(fx.db, editor, miami, id, {});
-    // Even an ended enrolment keeps the group: history stays.
-    expect(await code(deleteGroup(fx.db, owner, miami, group.id))).toBe("groupHasStudents");
-
-    const level = await makeStudent(fx, "miami");
-    expect(await code(deleteLevel(fx.db, owner, miami, level.levelId))).toBe("levelInUse");
-
-    // A group with no enrolments is deleted, and recorded.
-    const unused = await makeGroup(fx, "miami");
-    const groupsDeleter = await makeActor(fx, {
-      role: "staff",
-      center: "miami",
-      username: "mgroupdeleter",
-      permissions: ["groups.view"],
-    });
-    expect(await failure(deleteGroup(fx.db, groupsDeleter, miami, unused.id))).toBeInstanceOf(ForbiddenError);
-    expect(await failure(deleteGroup(fx.db, owner, seouf, unused.id))).toBeInstanceOf(NotFoundError);
-    await deleteGroup(fx.db, owner, miami, unused.id);
-    expect(
-      await fx.db
-        .select()
-        .from(activityLog)
-        .where(and(eq(activityLog.entityId, unused.id), eq(activityLog.action, "group.delete"))),
-    ).toHaveLength(1);
+    expect(await code(deleteLevel(fx.db, owner, miami, student.levelId))).toBe("levelInUse");
   });
 });
