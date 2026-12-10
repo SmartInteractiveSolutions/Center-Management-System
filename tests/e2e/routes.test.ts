@@ -148,6 +148,7 @@ describe.skipIf(!BASE)(
           "admin/groups",
           "admin/rooms",
           "admin/permission-sets",
+          "admin/cards",
           "admin/teachers",
           "admin/staff",
           "admin/branches",

@@ -134,6 +134,11 @@ export function canManagePermissionSets(who: { role: Role }): boolean {
   return hasAllPermissions(who.role);
 }
 
+/** Card batches and print files (spec §9): the developer, the owner and managers; never staff. */
+export function canManageCards(who: { role: Role }): boolean {
+  return hasAllPermissions(who.role);
+}
+
 /** The owner and the developer edit every set; a manager only their own branch's. */
 export function canEditPermissionSet(
   who: { role: Role; centerId: string | null },

@@ -40,7 +40,8 @@ export type ActivityAction =
   | "account.deactivate"
   | "permission_set.create"
   | "permission_set.update"
-  | "permission_set.delete";
+  | "permission_set.delete"
+  | "card_batch.create";
 
 export type ActivityEntry = {
   actor: Actor | null;

@@ -1,5 +1,11 @@
 import type { IconName } from "@/components/shell/icons";
-import { can, canManagePermissionSets, type Permission, type PermissionHolder } from "@/lib/permissions";
+import {
+  can,
+  canManageCards,
+  canManagePermissionSets,
+  type Permission,
+  type PermissionHolder,
+} from "@/lib/permissions";
 import { areaOf, isAllCentersRole, type Role } from "@/lib/roles";
 
 export type NavKey =
@@ -18,6 +24,7 @@ export type NavKey =
   | "reports"
   | "branches"
   | "permissionSets"
+  | "cards"
   | "settings"
   | "activityLog";
 
@@ -34,6 +41,8 @@ export interface NavItem {
   allCentersOnly?: boolean;
   /** Visible only to roles that manage permission sets (never staff, whatever they hold). */
   setManagersOnly?: boolean;
+  /** Visible only to roles that manage card batches (never staff, whatever they hold). */
+  cardManagersOnly?: boolean;
   /** False while the page does not exist yet. */
   built: boolean;
 }
@@ -94,6 +103,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
     items: [
       { key: "branches", href: "/admin/branches", icon: "Building2", allCentersOnly: true, built: true },
       { key: "permissionSets", href: "/admin/permission-sets", icon: "ShieldCheck", setManagersOnly: true, built: true },
+      { key: "cards", href: "/admin/cards", icon: "CreditCard", cardManagersOnly: true, built: true },
       { key: "settings", href: "/admin/settings", icon: "Settings", anyOf: ["levels.view"], built: true },
       { key: "activityLog", href: "/admin/activity", icon: "History", anyOf: ["activityLog.view"], built: false },
     ],
@@ -111,6 +121,7 @@ export function showsSoon(role: Role): boolean {
 function isVisible(who: PermissionHolder, item: NavItem): boolean {
   if (item.allCentersOnly && !isAllCentersRole(who.role)) return false;
   if (item.setManagersOnly && !canManagePermissionSets(who)) return false;
+  if (item.cardManagersOnly && !canManageCards(who)) return false;
   if (item.anyOf && !item.anyOf.some((p) => can(who, p))) return false;
   if (!item.built && !showsSoon(who.role)) return false;
   return true;
