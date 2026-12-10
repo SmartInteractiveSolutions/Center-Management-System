@@ -241,35 +241,37 @@ export function PrintFilesButton({
 export type SingleCardData = { code: string; branchName: string; branchPhone: string | null };
 
 /**
- * Reprints one card: `card-M-000123.pdf`, its front and back. `load`, when given, fetches the
- * card's data fresh at the click (the profile's current card), replacing `code`, `branchName`
- * and `branchPhone`; `onPrinted` runs once the file is built and saved (to record the reprint).
- * A branch without a phone builds nothing and says where to add one.
+ * The card's data, given now, or `load`ed fresh at the click (the profile's current card);
+ * `code` then only names the card in the button's label. `onPrinted` runs once the file is
+ * built and saved (to record the reprint); it reports its own failures.
  */
-export function PrintSingleCardButton({
-  code,
-  branchName,
-  branchPhone,
-  load,
-  onPrinted,
-}: SingleCardData & {
-  load?: () => Promise<ActionResult<SingleCardData>>;
-  onPrinted?: () => Promise<void>;
-}) {
+export type PrintSingleCardProps = (
+  | (SingleCardData & { load?: undefined })
+  | { load: () => Promise<ActionResult<SingleCardData>>; code?: string; branchName?: undefined; branchPhone?: undefined }
+) & { onPrinted?: () => Promise<void> };
+
+/**
+ * Reprints one card: `card-M-000123.pdf`, its front and back. A branch without a phone
+ * builds nothing and says where to add one.
+ */
+export function PrintSingleCardButton(props: PrintSingleCardProps) {
   const { t, locale } = useI18n();
   const s = t.cards;
   const job = usePrintJob();
+  const { code, onPrinted } = props;
 
   const onClick = () =>
     job.run(async () => {
-      let card: SingleCardData = { code, branchName, branchPhone };
-      if (load) {
-        const res = await load();
+      let card: SingleCardData;
+      if (props.load) {
+        const res = await props.load();
         if (!res.ok) {
           toast.error(formatError(t.errors, locale, res.error));
           return null;
         }
         card = res.data;
+      } else {
+        card = { code: props.code, branchName: props.branchName, branchPhone: props.branchPhone };
       }
       const phone = card.branchPhone;
       if (!phone) {
@@ -279,14 +281,18 @@ export function PrintSingleCardButton({
       job.setStatus(s.progressFront);
       const builder = await loadBuilder();
       saveNow(await builder.buildSingleCardFile({ code: card.code, branchName: card.branchName, branchPhone: phone }));
-      await onPrinted?.();
+      try {
+        await onPrinted?.();
+      } catch {
+        // The file is saved: a failed follow-up never turns that into "the build failed".
+      }
       return s.cardDownloaded;
     });
 
   return (
     <PrintShell
       label={s.printCard}
-      ariaLabel={interpolate(s.printCardLabel, { code: isolate(code) })}
+      ariaLabel={code ? interpolate(s.printCardLabel, { code: isolate(code) }) : s.printCard}
       icon={<PrinterIcon aria-hidden />}
       busy={job.busy}
       status={job.status}

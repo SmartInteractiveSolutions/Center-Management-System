@@ -187,11 +187,16 @@ function ShownOnceDialog({ shown, onClose }: { shown: Shown | null; onClose: () 
 function StatusButton({ kind, id, login }: { kind: LoginKind; id: string; login: LoginSummary }) {
   const { t } = useI18n();
   const s = t.logins;
-  const [result, setResult] = useState<ActionResult | null>(null);
+  const [result, setResult] = useState<ActionResult<unknown> | null>(null);
   const [pending, start] = useTransition();
   useResultToast(result);
   const run = (active: boolean) =>
-    start(async () => setResult(await setLinkedLoginActiveAction(kind, id, active)));
+    start(async () => {
+      const res = await setLinkedLoginActiveAction(kind, id, active);
+      // Already banned for another reason: nothing changed, so no "saved".
+      if (res.ok && res.data === "bannedElsewhere") toast.error(s.bannedElsewhere);
+      else setResult(res);
+    });
   if (login.deactivated) {
     return (
       <Button variant="outline" disabled={pending} onClick={() => run(true)}>

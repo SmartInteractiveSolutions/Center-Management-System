@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import {
   assignNewCardAction,
   getStudentCardPrintDataAction,
+  lookupNewCardAction,
   reprintRecordedAction,
 } from "@/app/[lang]/(admin)/admin/students/[id]/actions";
 import { PrintSingleCardButton } from "@/components/cards/PrintFilesButton";
@@ -26,18 +27,21 @@ import { formatError } from "@/i18n/format-error";
 import { useI18n } from "@/i18n/I18nProvider";
 import { interpolate, isolate } from "@/i18n/interpolate";
 import type { ErrorPayload } from "@/lib/errors";
-import { formatStudentCode, parseScannedCode } from "@/lib/student-code";
+import { createLatest, settledAction } from "@/lib/latest-request";
+import type { CardLookup } from "@/server/students/cards";
 import type { LoginSummary } from "@/server/students/parents";
 import type { StudentCardRow } from "@/server/students/student-reads";
 import { LinkedLogin } from "./LinkedLogin";
+import { LookupMessage } from "./NewStudentDialog";
 
 // The profile's «الكارت والدخول» tab (spec §6 "Lost card", §7): the current card and any
 // cancelled ones; «اطبع كارت تاني» (the same ID again) and «اربط كارت جديد» (a blank card
 // replaces a lost one); then the student's and the parent's logins.
 
 /**
- * «اربط كارت جديد»: scan (or type) a blank card, check the code it read, then link it. The
- * server has the last word (blank, this branch, not in use) and does it all in one go.
+ * «اربط كارت جديد»: scan (or type) a card, see what it is in the student's own branch (the
+ * registration popup's messages), and confirm only a blank one. The server has the last word
+ * (blank, this branch, not in use) and does it all in one go.
  */
 function NewCardForm({
   studentId,
@@ -54,16 +58,22 @@ function NewCardForm({
 }) {
   const { t, locale } = useI18n();
   const s = t.students;
-  // What was scanned: a code to confirm, or not a code at all.
-  const [scanned, setScanned] = useState<{ code: string } | { invalid: true } | null>(null);
+  const [lookup, setLookup] = useState<CardLookup | null>(null);
   const [error, setError] = useState<ErrorPayload | null>(null);
+  const [looking, startLookup] = useTransition();
   const [pending, start] = useTransition();
+  // Two scans in a row: only the newer answer counts, however the replies arrive.
+  const [latest] = useState(createLatest);
 
-  const onCode = (raw: string) => {
-    setError(null);
-    const parsed = parseScannedCode(raw);
-    setScanned(parsed ? { code: formatStudentCode(parsed.prefix, parsed.number) } : { invalid: true });
-  };
+  const onCode = (raw: string) =>
+    startLookup(async () => {
+      setError(null);
+      setLookup(null);
+      const { current, value: res } = await latest(() => settledAction(() => lookupNewCardAction(studentId, raw)));
+      if (!current) return;
+      if (res.ok) setLookup(res.data);
+      else setError(res.error);
+    });
   const link = (code: string) =>
     start(async () => {
       const res = await assignNewCardAction(studentId, code);
@@ -75,15 +85,18 @@ function NewCardForm({
       }
     });
 
-  const code = scanned && "code" in scanned ? scanned.code : null;
+  const code = lookup?.kind === "blank" ? lookup.code : null;
   return (
     <div className="grid gap-4">
-      <ScanField onCode={onCode} label={s.newCardLabel} hint={s.cardHint} autoFocus pending={pending} dir="ltr" />
-      {scanned && "invalid" in scanned && (
-        <p role="status" className="text-sm font-bold text-destructive">
-          {s.lookupInvalid}
-        </p>
-      )}
+      <ScanField
+        onCode={onCode}
+        label={s.newCardLabel}
+        hint={s.cardHint}
+        autoFocus
+        pending={looking || pending}
+        dir="ltr"
+      />
+      {lookup && <LookupMessage lookup={lookup} />}
       {code && (
         <p role="status" className="rounded-lg bg-muted px-3 py-2 text-sm">
           {currentCode
@@ -108,7 +121,7 @@ function NewCardForm({
             {t.forms.cancel}
           </Button>
         </DialogClose>
-        <Button type="button" disabled={!code || pending} onClick={() => code && link(code)}>
+        <Button type="button" disabled={!code || looking || pending} onClick={() => code && link(code)}>
           {s.newCardLink}
         </Button>
       </DialogFooter>
@@ -157,7 +170,7 @@ export function CardsAndLogins({
   canEdit,
   canEditParent,
 }: {
-  student: { id: string; code: string; fullName: string; deleted: boolean; branchName: string };
+  student: { id: string; code: string; fullName: string; deleted: boolean };
   /** Every card the student has held, oldest first. */
   cards: StudentCardRow[];
   login: LoginSummary | null;
@@ -205,11 +218,9 @@ export function CardsAndLogins({
               {current && (
                 <PrintSingleCardButton
                   code={current.code}
-                  branchName={student.branchName}
-                  branchPhone={null}
                   load={() => getStudentCardPrintDataAction(student.id)}
                   onPrinted={async () => {
-                    const res = await reprintRecordedAction(student.id);
+                    const res = await settledAction(() => reprintRecordedAction(student.id));
                     if (!res.ok) toast.error(t.cards.reprintNotRecorded);
                   }}
                 />

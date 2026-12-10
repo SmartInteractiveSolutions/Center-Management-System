@@ -286,7 +286,11 @@ export async function readScannedCode(ex: Executor, centerId: string, raw: unkno
  */
 export async function lookupCard(db: Db, actor: Actor, scope: CenterScope, raw: unknown): Promise<CardLookup> {
   if (!canAny(actor, ["students.view", "students.add"])) throw new ForbiddenError();
-  const centerId = requireWriteCenter(scope);
+  return readCard(db, requireWriteCenter(scope), raw);
+}
+
+/** `lookupCard`'s reading of `raw` in the branch `centerId`, with no permission or scope check. */
+async function readCard(db: Db, centerId: string, raw: unknown): Promise<CardLookup> {
   const scanned = await readScannedCode(db, centerId, raw);
   if (scanned.kind !== "ours") return scanned;
   const { code } = scanned;
@@ -356,19 +360,38 @@ export const cardError = (code: CardError) => new ValidationError(code, { code: 
 async function studentWithCard(ex: Executor, scope: CenterScope, studentId: string, lock: boolean) {
   if (!isUuid(studentId)) throw new NotFoundError();
   const query = ex
-    .select({ id: students.id, centerId: students.centerId, code: students.code })
+    .select({ id: students.id, centerId: students.centerId, code: students.code, deletedAt: students.deletedAt })
     .from(students)
     .where(and(eq(students.id, studentId), centerFilter(students.centerId, scope), notHiddenStudent()));
-  const [s] = lock ? await query.for("update") : await query;
-  if (!s) throw new NotFoundError();
-  assertInScope(scope, s.centerId);
+  const [row] = lock ? await query.for("update") : await query;
+  if (!row) throw new NotFoundError();
+  assertInScope(scope, row.centerId);
+  const { deletedAt, ...s } = row;
   const [card] = await ex
     .select({ id: studentCards.id, code: studentCards.code, number: studentCards.number })
     .from(studentCards)
     .where(
       and(eq(studentCards.studentId, s.id), eq(studentCards.centerId, s.centerId), eq(studentCards.status, "active")),
     );
-  return { ...s, card: card ?? null };
+  return { ...s, deleted: deletedAt !== null, card: card ?? null };
+}
+
+/**
+ * What a scanned or typed card is in the student's own branch (`students.edit`), for
+ * «اربط كارت جديد» before it asks to confirm: `lookupCard`'s answer, read in the branch of a
+ * student of the scope (so it works in "All branches" too). The student must be in scope and
+ * not hidden by a clean-up; anything else is not found. `assignNewCard` still decides.
+ */
+export async function lookupCardForStudent(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  studentId: string,
+  raw: unknown,
+): Promise<CardLookup> {
+  requirePermission(actor, "students.edit");
+  const s = await studentWithCard(db, scope, studentId, false);
+  return readCard(db, s.centerId, raw);
 }
 
 /**
@@ -422,8 +445,8 @@ const ASSIGN_DB_ERRORS = {
  * UPDATE`, so two desks can't hand out one card), then the current card, which is retired
  * as `lost` (it keeps its student, so a scan says whose it was and which card replaced it).
  * The student's ID never changes. Refused: `invalid`, `cardNotIssued`, `cardOtherBranch`,
- * `cardInUse` (any active card, the student's own included) and `cardRetired`. Records
- * `student.card_replace` with `{ from, to }`.
+ * `cardInUse` (any active card, the student's own included) and `cardRetired`. A deleted
+ * student is not found: restore it first. Records `student.card_replace` with `{ from, to }`.
  */
 export async function assignNewCard(
   db: Db,
@@ -436,6 +459,8 @@ export async function assignNewCard(
   try {
     return await db.transaction(async (tx) => {
       const s = await studentWithCard(tx, scope, studentId, true);
+      // A deleted student keeps its card (it still scans, as deleted) but gets no new one.
+      if (s.deleted) throw new NotFoundError();
       const scanned = await readScannedCode(tx, s.centerId, raw);
       if (scanned.kind === "invalid") throw cardError("invalid");
       // Told by the letter alone: nothing about another branch's cards is read.

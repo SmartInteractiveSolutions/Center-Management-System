@@ -15,6 +15,7 @@ vi.mock("@/app/[lang]/(admin)/admin/students/[id]/actions", () => ({
   setStudentActiveAction: vi.fn(),
   deleteStudentAction: vi.fn(),
   assignNewCardAction: vi.fn(),
+  lookupNewCardAction: vi.fn(),
   getStudentCardPrintDataAction: vi.fn(),
   reprintRecordedAction: vi.fn(),
   createLinkedLoginAction: vi.fn(),
@@ -23,9 +24,13 @@ vi.mock("@/app/[lang]/(admin)/admin/students/[id]/actions", () => ({
 }));
 vi.mock("@/app/[lang]/(admin)/admin/students/actions", () => ({
   findParentByPhoneAction: vi.fn(),
+  registerStudentAction: vi.fn(),
   restoreStudentAction: vi.fn(),
 }));
-vi.mock("@/app/[lang]/(admin)/admin/cards/actions", () => ({ getBatchPrintDataAction: vi.fn() }));
+vi.mock("@/app/[lang]/(admin)/admin/cards/actions", () => ({
+  getBatchPrintDataAction: vi.fn(),
+  lookupCardAction: vi.fn(),
+}));
 vi.mock("@/app/[lang]/(admin)/admin/groups/[id]/roster-actions", () => ({
   enrollStudentAction: vi.fn(),
   endEnrollmentAction: vi.fn(),

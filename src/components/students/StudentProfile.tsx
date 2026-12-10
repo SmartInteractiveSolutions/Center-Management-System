@@ -1,45 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { Fragment, useId, useRef, useState, useTransition, type KeyboardEvent, type ReactNode } from "react";
-import { EllipsisIcon, PencilIcon } from "lucide-react";
-import { toast } from "sonner";
-import {
-  deleteStudentAction,
-  setStudentActiveAction,
-} from "@/app/[lang]/(admin)/admin/students/[id]/actions";
-import { restoreStudentAction } from "@/app/[lang]/(admin)/admin/students/actions";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { Fragment, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { localizePath } from "@/i18n/config";
-import { fill } from "@/i18n/fill";
-import { formatDate, formatTime } from "@/i18n/format";
-import { formatError } from "@/i18n/format-error";
-import type { ClientDictionary } from "@/i18n/get-dictionary";
+import { formatDate } from "@/i18n/format";
 import { useI18n } from "@/i18n/I18nProvider";
 import { localName } from "@/i18n/local-name";
-import type { ActionResult } from "@/lib/action-result";
-import { groupDisplayName } from "@/lib/group-name";
 import { cn } from "@/lib/utils";
 import type { BranchGroupOption, HistoryEntry, LevelOption, StudentDetail } from "@/server/students/student-reads";
 import { CardsAndLogins } from "./CardsAndLogins";
-import { StudentEditDialog } from "./StudentEditDialog";
+import { HeaderActions } from "./HeaderActions";
+import { HistoryTab } from "./HistoryTab";
 import { StudentEnrollments } from "./StudentEnrollments";
 
 // The student profile (spec §8.2): the header (name, ID, level, status, «تعديل» and a ⋯ menu),
@@ -137,118 +109,6 @@ function ProfileTabs({ label, tabs }: { label: string; tabs: Tab[] }) {
   );
 }
 
-type Confirm = "deactivate" | "delete";
-
-/** «تعديل» and the ⋯ menu: deactivate or reactivate, delete, restore, each by permission. */
-function HeaderActions({
-  student,
-  levels,
-  permissions,
-}: {
-  student: StudentDetail;
-  levels: LevelOption[] | null;
-  permissions: ProfilePermissions;
-}) {
-  const { t, locale } = useI18n();
-  const s = t.students;
-  const [editOpen, setEditOpen] = useState(false);
-  const [confirm, setConfirm] = useState<Confirm | null>(null);
-  const [pending, start] = useTransition();
-
-  const run = (call: () => Promise<ActionResult>, done: string) =>
-    start(async () => {
-      const res = await call();
-      if (res.ok) toast.success(done);
-      else toast.error(formatError(t.errors, locale, res.error));
-    });
-
-  const canEdit = permissions.edit && !student.deleted;
-  const items: ReactNode[] = [];
-  if (canEdit) {
-    items.push(
-      student.status === "active" ? (
-        <DropdownMenuItem key="deactivate" onSelect={() => setConfirm("deactivate")}>
-          {s.deactivate}
-        </DropdownMenuItem>
-      ) : (
-        <DropdownMenuItem key="activate" onSelect={() => run(() => setStudentActiveAction(student.id, true), s.activated)}>
-          {s.activate}
-        </DropdownMenuItem>
-      ),
-    );
-  }
-  if (permissions.delete) {
-    items.push(
-      student.deleted ? (
-        <DropdownMenuItem key="restore" onSelect={() => run(() => restoreStudentAction(student.id), s.restored)}>
-          {s.restore}
-        </DropdownMenuItem>
-      ) : (
-        <DropdownMenuItem key="delete" variant="destructive" onSelect={() => setConfirm("delete")}>
-          {s.delete}
-        </DropdownMenuItem>
-      ),
-    );
-  }
-
-  const name = <bdi>{student.fullName}</bdi>;
-  const dialog =
-    confirm === "deactivate"
-      ? {
-          title: s.deactivateTitle,
-          body: fill(s.deactivateBody, { name }),
-          label: s.deactivate,
-          act: () => run(() => setStudentActiveAction(student.id, false), s.deactivated),
-        }
-      : confirm === "delete"
-        ? {
-            title: s.deleteTitle,
-            body: fill(s.deleteBody, { name }),
-            label: s.delete,
-            act: () => run(() => deleteStudentAction(student.id), s.deletedDone),
-          }
-        : null;
-
-  return (
-    <div className="flex gap-2">
-      {canEdit && levels && (
-        <>
-          <Button variant="outline" onClick={() => setEditOpen(true)}>
-            <PencilIcon aria-hidden />
-            {s.edit}
-          </Button>
-          <StudentEditDialog student={student} levels={levels} open={editOpen} onOpenChange={setEditOpen} />
-        </>
-      )}
-      {items.length > 0 && (
-        // Not modal: an item opens a confirm dialog, which must not inherit the menu's focus lock.
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="icon" aria-label={s.moreActions} disabled={pending}>
-              <EllipsisIcon aria-hidden />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">{items}</DropdownMenuContent>
-        </DropdownMenu>
-      )}
-      <AlertDialog open={dialog !== null} onOpenChange={(open) => !open && setConfirm(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{dialog?.title}</AlertDialogTitle>
-            <AlertDialogDescription>{dialog?.body}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t.forms.cancel}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => dialog?.act()}>
-              {dialog?.label}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </div>
-  );
-}
-
 /** A `dt`/`dd` pair, left out when there is no value. */
 function Row({ label, children }: { label: string; children: ReactNode }) {
   if (children === null || children === undefined || children === "") return null;
@@ -342,72 +202,6 @@ function DetailsTab({
   );
 }
 
-/** Maps a stored action to its line in «السجل». */
-const HISTORY_KEYS: Record<string, keyof ClientDictionary["students"]["historyActions"]> = {
-  "student.register": "register",
-  "student.update": "update",
-  "student.activate": "activate",
-  "student.deactivate": "deactivate",
-  "student.delete": "delete",
-  "student.restore": "restore",
-  "student.card_replace": "cardReplace",
-  "student.card_reprint": "cardReprint",
-  "enrollment.create": "enrollmentCreate",
-  "enrollment.end": "enrollmentEnd",
-  "enrollment.fee": "enrollmentFee",
-  "login.create": "loginCreate",
-  "login.password_reset": "loginReset",
-  "login.activate": "loginActivate",
-  "login.deactivate": "loginDeactivate",
-};
-
-function HistoryTab({ history }: { history: HistoryEntry[] }) {
-  const { t, locale } = useI18n();
-  const s = t.students;
-  const text = (v: unknown) => (typeof v === "string" ? v : "");
-  return (
-    <section aria-labelledby="student-history" className="flex flex-col gap-3 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
-      <div>
-        <h2 id="student-history" className="text-lg font-bold">
-          {s.historyTitle}
-        </h2>
-        <p className="text-xs text-muted-foreground">{s.historyNote}</p>
-      </div>
-      {history.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{s.historyEmpty}</p>
-      ) : (
-        <ol className="flex flex-col gap-2">
-          {history.map((h) => {
-            const d = h.details;
-            const line = fill(s.historyActions[HISTORY_KEYS[h.action] ?? "other"], {
-              code: <bdi>{text(d.code)}</bdi>,
-              from: <bdi>{text(d.from)}</bdi>,
-              to: <bdi>{text(d.to)}</bdi>,
-              username: <bdi dir="ltr">{text(d.username)}</bdi>,
-              group: <bdi>{h.group ? groupDisplayName(h.group, locale) : s.historyAGroup}</bdi>,
-            });
-            const hhmm = new Intl.DateTimeFormat("en-GB", {
-              hour: "2-digit",
-              minute: "2-digit",
-              hourCycle: "h23",
-              timeZone: "Africa/Cairo",
-            }).format(h.createdAt);
-            return (
-              <li key={h.id} className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2 text-sm">
-                <p className="font-medium">{line}</p>
-                <p className="text-xs text-muted-foreground">
-                  {formatDate(h.createdAt, locale)} · {formatTime(hhmm, locale)}
-                  {h.actorName && <> · {fill(s.historyBy, { name: <bdi>{h.actorName}</bdi> })}</>}
-                </p>
-              </li>
-            );
-          })}
-        </ol>
-      )}
-    </section>
-  );
-}
-
 /**
  * The whole profile. `options` (the student's branch's levels and groups) is null without
  * `students.edit`; `showBranch` names the branch in "All branches".
@@ -493,7 +287,6 @@ export function StudentProfile({
                   code: student.code,
                   fullName: student.fullName,
                   deleted: student.deleted,
-                  branchName: student.centerName,
                 }}
                 cards={student.cards}
                 login={student.login}

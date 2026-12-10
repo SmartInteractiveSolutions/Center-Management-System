@@ -8,6 +8,7 @@ import {
   assignNewCard,
   getStudentCardPrintData,
   lookupCard,
+  lookupCardForStudent,
   reprintRecorded,
 } from "@/server/students/cards";
 import { createFixture, makeActor, makeBatch, makeStudent, type Fixture } from "../../helpers/fixtures";
@@ -19,6 +20,7 @@ let viewer: Actor;
 let editor: Actor;
 let miami: CenterScope;
 let seouf: CenterScope;
+let all: CenterScope;
 
 beforeAll(async () => {
   fx = await createFixture();
@@ -32,6 +34,7 @@ beforeAll(async () => {
   });
   miami = await testScope(fx, fx.miamiId);
   seouf = await testScope(fx, fx.seoufId);
+  all = await testScope(fx, "all");
 });
 
 async function failure(p: Promise<unknown>) {
@@ -113,6 +116,49 @@ describe("assignNewCard", () => {
     expect(seoufCard.status).toBe("blank");
   });
 
+  it("two desks link one blank card to two students at once: one succeeds, the other gets cardInUse", async () => {
+    const a = await makeStudent(fx, "miami");
+    const b = await makeStudent(fx, "miami");
+    const [fresh] = (await makeBatch(fx, "miami", 1)).codes;
+    const results = await Promise.allSettled([
+      assignNewCard(fx.db, editor, miami, a.id, fresh),
+      assignNewCard(fx.db, owner, miami, b.id, fresh),
+    ]);
+    const ok = results.filter((r) => r.status === "fulfilled");
+    const failed = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(ok).toHaveLength(1);
+    expect(failed).toHaveLength(1);
+    expect(failed[0].reason).toBeInstanceOf(ValidationError);
+    expect((failed[0].reason as ValidationError).payload.code).toBe("cardInUse");
+
+    // The card went to exactly one of them; the other still holds its own card.
+    const [card] = await fx.db.select().from(studentCards).where(eq(studentCards.code, fresh));
+    expect(card.status).toBe("active");
+    const winner = card.studentId === a.id ? a : b;
+    const loser = winner === a ? b : a;
+    expect(card.studentId).toBe(winner.id);
+    expect(await cardsOf(loser.id)).toEqual([{ code: loser.code, status: "active", reason: null }]);
+    const logged = await fx.db
+      .select()
+      .from(activityLog)
+      .where(and(eq(activityLog.action, "student.card_replace"), eq(activityLog.entityId, loser.id)));
+    expect(logged).toEqual([]);
+  });
+
+  it("refuses a deleted student (not found); nothing changes, and the reprint stays allowed", async () => {
+    const s = await makeStudent(fx, "miami");
+    const [fresh] = (await makeBatch(fx, "miami", 1)).codes;
+    await fx.db.update(students).set({ deletedAt: new Date() }).where(eq(students.id, s.id));
+    const before = await cardsOf(s.id);
+    expect(await failure(assignNewCard(fx.db, editor, miami, s.id, fresh))).toBeInstanceOf(NotFoundError);
+    expect(await cardsOf(s.id)).toEqual(before);
+    const [card] = await fx.db.select().from(studentCards).where(eq(studentCards.code, fresh));
+    expect(card.status).toBe("blank");
+
+    expect((await getStudentCardPrintData(fx.db, editor, miami, s.id)).code).toBe(s.code);
+    await reprintRecorded(fx.db, editor, miami, s.id);
+  });
+
   it("needs students.edit, and a Seouf student from Miami is not found", async () => {
     const s = await makeStudent(fx, "miami");
     const [fresh] = (await makeBatch(fx, "miami", 1)).codes;
@@ -121,6 +167,38 @@ describe("assignNewCard", () => {
     expect(await failure(assignNewCard(fx.db, owner, miami, seoufStudent.id, fresh))).toBeInstanceOf(NotFoundError);
     expect(await failure(assignNewCard(fx.db, owner, seouf, s.id, fresh))).toBeInstanceOf(NotFoundError);
     expect(await failure(assignNewCard(fx.db, owner, miami, "not-a-uuid", fresh))).toBeInstanceOf(NotFoundError);
+  });
+});
+
+describe("lookupCardForStudent", () => {
+  it("reads the scan in the student's own branch, as lookupCard does, in All branches too", async () => {
+    const s = await makeStudent(fx, "miami", { name: "منى" });
+    const other = await makeStudent(fx, "miami", { name: "هادي" });
+    const [blank, spare] = (await makeBatch(fx, "miami", 2)).codes;
+    await assignNewCard(fx.db, editor, miami, other.id, spare);
+    const [seoufBlank] = (await makeBatch(fx, "seouf", 1)).codes;
+
+    // A Miami desk in its branch, and the owner in "All branches".
+    for (const [actor, scope] of [[editor, miami], [owner, all]] as const) {
+      const look = (raw: unknown) => lookupCardForStudent(fx.db, actor, scope, s.id, raw);
+      expect(await look(blank.toLowerCase())).toEqual({ kind: "blank", code: blank });
+      expect(await look(spare)).toMatchObject({ kind: "active", studentId: other.id, studentName: "هادي" });
+      expect(await look(other.code)).toMatchObject({ kind: "retired", reason: "lost", currentCode: spare });
+      expect(await look(seoufBlank)).toEqual({ kind: "otherBranch" });
+      expect(await look("M-999997")).toEqual({ kind: "unknown" });
+      expect(await look("hello")).toEqual({ kind: "invalid" });
+    }
+    // Only reads.
+    const [card] = await fx.db.select().from(studentCards).where(eq(studentCards.code, blank));
+    expect(card.status).toBe("blank");
+  });
+
+  it("needs students.edit; a student outside the scope is not found", async () => {
+    const s = await makeStudent(fx, "miami");
+    const [blank] = (await makeBatch(fx, "miami", 1)).codes;
+    expect(await failure(lookupCardForStudent(fx.db, viewer, miami, s.id, blank))).toBeInstanceOf(ForbiddenError);
+    expect(await failure(lookupCardForStudent(fx.db, owner, seouf, s.id, blank))).toBeInstanceOf(NotFoundError);
+    expect(await failure(lookupCardForStudent(fx.db, owner, miami, "not-a-uuid", blank))).toBeInstanceOf(NotFoundError);
   });
 });
 

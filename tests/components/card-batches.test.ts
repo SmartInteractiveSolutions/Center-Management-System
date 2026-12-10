@@ -135,4 +135,18 @@ describe("PrintSingleCardButton", () => {
     expect(hasButton(html, en.client.cards.printCard)).toBe(true);
     expect(html).toContain('aria-label="Print card \u2068M-000123\u2069"');
   });
+
+  it("with load, needs no card data up front; without a code its label is the plain one", () => {
+    const load = vi.fn();
+    const html = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: "en", t: en.client } as ComponentProps<typeof I18nProvider>,
+        createElement(PrintSingleCardButton, { load }),
+      ),
+    );
+    expect(hasButton(html, en.client.cards.printCard)).toBe(true);
+    expect(html).toContain(`aria-label="${en.client.cards.printCard}"`);
+    expect(load).not.toHaveBeenCalled();
+  });
 });

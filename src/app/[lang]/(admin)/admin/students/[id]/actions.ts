@@ -9,14 +9,17 @@ import { authorize, parseId, runAction, runQuery } from "@/server/guard";
 import {
   assignNewCard,
   getStudentCardPrintData,
+  lookupCardForStudent,
   reprintRecorded,
   type BatchPrintData,
+  type CardLookup,
 } from "@/server/students/cards";
 import {
   createParentLogin,
   createStudentLogin,
   resetLinkedLoginPassword,
   setLinkedLoginActive,
+  type LoginActiveOutcome,
   type LoginKind,
 } from "@/server/students/logins";
 import { deleteStudent, setStudentActive, studentInputFromForm, updateStudent } from "@/server/students/students";
@@ -58,6 +61,20 @@ export async function deleteStudentAction(id: string): Promise<ActionResult> {
   });
 }
 
+/** The scanned code, capped: a scan is a dozen characters, so anything longer is no code. */
+const scanText = (raw: unknown) => (typeof raw === "string" ? raw.slice(0, 40) : "");
+
+/**
+ * «اربط كارت جديد», before it asks to confirm: what the scanned card is, in the student's own
+ * branch. Read-only: no refresh, so a scan stays fast.
+ */
+export async function lookupNewCardAction(studentId: string, raw: string): Promise<ActionResult<CardLookup>> {
+  return runQuery(async () => {
+    const { actor, scope } = await authorize("students.edit");
+    return lookupCardForStudent(db, actor, scope, parseId(studentId), scanText(raw));
+  });
+}
+
 /** «اربط كارت جديد»: the scanned blank card replaces the student's lost one. */
 export async function assignNewCardAction(
   studentId: string,
@@ -65,7 +82,7 @@ export async function assignNewCardAction(
 ): Promise<ActionResult<{ from: string | null; to: string }>> {
   return runAction(async () => {
     const { actor, scope } = await authorize("students.edit");
-    return assignNewCard(db, actor, scope, parseId(studentId), typeof raw === "string" ? raw.slice(0, 40) : "");
+    return assignNewCard(db, actor, scope, parseId(studentId), scanText(raw));
   });
 }
 
@@ -127,10 +144,15 @@ export async function resetLinkedLoginPasswordAction(
   });
 }
 
-export async function setLinkedLoginActiveAction(kind: LoginKind, id: string, active: boolean): Promise<ActionResult> {
+/** `bannedElsewhere`: a deactivation that changed nothing, as the login is already banned for another reason. */
+export async function setLinkedLoginActiveAction(
+  kind: LoginKind,
+  id: string,
+  active: boolean,
+): Promise<ActionResult<LoginActiveOutcome>> {
   return runAction(async () => {
     const k = parseKind(kind);
     const { actor, scope } = await authorizeLogin(k);
-    await setLinkedLoginActive(db, actor, scope, k, parseId(id), active === true);
+    return setLinkedLoginActive(db, actor, scope, k, parseId(id), active === true);
   });
 }

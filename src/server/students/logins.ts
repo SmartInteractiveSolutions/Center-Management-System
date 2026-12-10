@@ -5,6 +5,7 @@ import type { Db, Executor } from "@/db/types";
 import { NotFoundError, ValidationError } from "@/lib/errors";
 import { requirePermission } from "@/lib/permissions";
 import { parentUsername, parseScannedCode, studentUsername, withUsernameSuffix } from "@/lib/student-code";
+import { DEACTIVATED_REASON } from "../accounts";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
 import type { Auth } from "../auth-config";
@@ -263,11 +264,18 @@ export async function resetLinkedLoginPassword(
 }
 
 /**
+ * What `setLinkedLoginActive` did: `changed`; `unchanged` (it was already so); or
+ * `bannedElsewhere`, a deactivation that changed nothing because the login is already banned
+ * for a reason set elsewhere (a deleted branch, a clean-up), which it never replaces.
+ */
+export type LoginActiveOutcome = "changed" | "unchanged" | "bannedElsewhere";
+
+/**
  * Deactivates or reactivates the student's or parent's login (`students.edit` or
  * `parents.edit`), as the staff accounts screen does, with the `deactivated` reason. A
  * deactivation outlives the record's own bans (see ./login-bans), and reactivating then
  * re-applies them, so an inactive or deleted student's login stays banned. A ban set
- * elsewhere is never replaced. Already so: nothing changes, nothing is recorded.
+ * elsewhere is never replaced. Only a change is recorded.
  */
 export async function setLinkedLoginActive(
   db: Db,
@@ -276,9 +284,9 @@ export async function setLinkedLoginActive(
   kind: LoginKind,
   id: string,
   active: boolean,
-): Promise<void> {
+): Promise<LoginActiveOutcome> {
   requirePermission(actor, PERMISSION[kind]);
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     const holder = await loadHolder(tx, scope, kind, id, true);
     const login = await loginUsername(tx, holder);
     let changed: boolean;
@@ -288,7 +296,11 @@ export async function setLinkedLoginActive(
     } else {
       changed = await deactivateLogin(tx, login.userId, kind === "student" ? STUDENT_REASONS : PARENT_REASONS);
     }
-    if (!changed) return;
+    if (!changed) {
+      if (active) return "unchanged";
+      const [u] = await tx.select({ banReason: user.banReason }).from(user).where(eq(user.id, login.userId));
+      return u?.banReason === DEACTIVATED_REASON ? "unchanged" : "bannedElsewhere";
+    }
     await recordActivity(tx, {
       actor,
       centerId: holder.centerId,
@@ -297,5 +309,6 @@ export async function setLinkedLoginActive(
       entityId: holder.id,
       details: { kind, username: login.username },
     });
+    return "changed";
   });
 }

@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, like } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 import { activityLog, parents, session, students, user } from "@/db/schema";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
@@ -131,6 +131,25 @@ describe("createStudentLogin", () => {
     const out = await createStudentLogin(fx.db, fx.auth, studentEditor, miami, s.id, { password: PASSWORD });
     expect(out).toEqual({ username: "m000124_2" });
     expect((await userOf(await studentUserId(s.id))).username).toBe("m000124_2");
+  });
+
+  it("gives usernameTaken once m000125 and m000125_2..m000125_9 are all taken; nothing is linked or left", async () => {
+    const taken = ["m000125", ...Array.from({ length: 8 }, (_, i) => `m000125_${i + 2}`)];
+    for (const username of taken) {
+      await createAuthUser(fx.auth, { username, password: "secret123", name: "قديم", role: "student", centerId: fx.miamiId });
+    }
+    const s = await makeStudent(fx, "miami", { code: "M-000125" });
+    expect(await code(createStudentLogin(fx.db, fx.auth, studentEditor, miami, s.id, { password: PASSWORD }))).toBe(
+      "usernameTaken",
+    );
+    expect(await studentUserId(s.id)).toBeNull();
+    const made = await fx.db.select({ username: user.username }).from(user).where(like(user.username, "m000125%"));
+    expect(made.map((u) => u.username).sort()).toEqual([...taken].sort());
+    const logged = await fx.db
+      .select()
+      .from(activityLog)
+      .where(and(eq(activityLog.entityId, s.id), eq(activityLog.action, "login.create")));
+    expect(logged).toEqual([]);
   });
 
   it("refuses a short password, needs students.edit, and a Seouf student from Miami is not found", async () => {
@@ -295,6 +314,31 @@ describe("setLinkedLoginActive (R15)", () => {
         and(eq(activityLog.entityId, s.id), inArray(activityLog.action, ["login.deactivate", "login.activate"])),
       );
     expect(logged.map((l) => l.action).sort()).toEqual(["login.activate", "login.deactivate"]);
+  });
+
+  it("says what it did: changed, then unchanged when repeated", async () => {
+    const s = await studentWithLogin(308);
+    expect(await setLinkedLoginActive(fx.db, studentEditor, miami, "student", s.id, false)).toBe("changed");
+    expect(await setLinkedLoginActive(fx.db, studentEditor, miami, "student", s.id, false)).toBe("unchanged");
+    expect(await setLinkedLoginActive(fx.db, studentEditor, miami, "student", s.id, true)).toBe("changed");
+    expect(await setLinkedLoginActive(fx.db, studentEditor, miami, "student", s.id, true)).toBe("unchanged");
+  });
+
+  it("deactivating a login banned for another reason is bannedElsewhere: the ban stays, nothing is recorded", async () => {
+    const s = await studentWithLogin(309);
+    await fx.db.update(user).set({ banned: true, banReason: "branch-deleted" }).where(eq(user.id, s.userId));
+    expect(await setLinkedLoginActive(fx.db, studentEditor, miami, "student", s.id, false)).toBe("bannedElsewhere");
+    expect(await banOf(s.userId)).toBe("branch-deleted");
+    // Reactivating never lifts it either.
+    expect(await setLinkedLoginActive(fx.db, studentEditor, miami, "student", s.id, true)).toBe("unchanged");
+    expect(await banOf(s.userId)).toBe("branch-deleted");
+    const logged = await fx.db
+      .select()
+      .from(activityLog)
+      .where(
+        and(eq(activityLog.entityId, s.id), inArray(activityLog.action, ["login.deactivate", "login.activate"])),
+      );
+    expect(logged).toEqual([]);
   });
 
   it("a parent's login: parents.edit; deactivated, then activated", async () => {

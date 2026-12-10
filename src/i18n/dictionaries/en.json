@@ -815,7 +815,6 @@
       "name": "Name",
       "save": "Save",
       "editNote": "Changes apply to every sibling.",
-      "loginTitle": "Platform login",
       "openOtherParent": "Open that parent",
       "inactive": "Inactive",
       "deleted": "Deleted"
@@ -834,6 +833,7 @@
       "blocked": "Can't sign in",
       "blockedStudent": "It can't sign in while the student is stopped or deleted.",
       "blockedParent": "It can't sign in right now.",
+      "bannedElsewhere": "This login is already blocked for another reason. Nothing changed.",
       "newPassword": "New password",
       "resetSubmit": "Change password",
       "resetNote": "It's signed out on every device.",

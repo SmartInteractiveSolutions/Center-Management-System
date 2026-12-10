@@ -142,12 +142,10 @@ async function Parent({ params }: Pick<Props, "params">) {
         )}
       </section>
 
-      <section aria-labelledby="parent-login" className={sectionClass}>
-        <h2 id="parent-login" className="text-lg font-bold">
-          {s.loginTitle}
-        </h2>
+      {/* LinkedLogin is its own section, under its own "parent's login" heading. */}
+      <div className={sectionClass}>
         <LinkedLogin kind="parent" id={parent.id} login={parent.login} canManage={can(actor, "parents.edit")} />
-      </section>
+      </div>
     </>
   );
 }
