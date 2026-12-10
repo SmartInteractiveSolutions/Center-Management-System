@@ -50,13 +50,13 @@ export function parseScannedCode(raw: string): { prefix: string; number: number 
   const s = toWesternDigits(raw)
     .trim()
     .replace(LAM_ALEF, "B")
-    .replace(/[\u0600-\u06FF]/g, (c) => ARABIC_LAYOUT[c] ?? c)
-    .toUpperCase();
-  const m = /^([A-Z]{1,3})-?(\d{6})$/.exec(s);
+    .replace(/[\u0600-\u06FF]/g, (c) => ARABIC_LAYOUT[c] ?? c);
+  // ASCII letters only, checked before upper-casing so ß can't fold into SS.
+  const m = /^([A-Za-z]{1,3})-?(\d{6})$/.exec(s);
   if (!m) return null;
   const number = Number(m[2]);
   if (number < 1 || number > MAX_CODE_NUMBER) return null;
-  return { prefix: m[1], number };
+  return { prefix: m[1].toUpperCase(), number };
 }
 
 /** `m000123` */

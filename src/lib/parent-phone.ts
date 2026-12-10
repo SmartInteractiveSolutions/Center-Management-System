@@ -8,6 +8,7 @@ export function normalizeParentPhone(raw: string): { digits: string; egyptian: b
   let s = toWesternDigits(raw).replace(/[\s\-()]/g, "");
   if (s.startsWith("+20")) s = `0${s.slice(3)}`;
   else if (s.startsWith("0020")) s = `0${s.slice(4)}`;
+  else if (s.startsWith("+")) s = `00${s.slice(1)}`;
   if (!/^\d{8,15}$/.test(s)) return null;
   return { digits: s, egyptian: /^01[0125]\d{8}$/.test(s) };
 }

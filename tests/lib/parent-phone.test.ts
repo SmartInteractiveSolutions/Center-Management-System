@@ -13,6 +13,10 @@ describe("normalizeParentPhone", () => {
     expect(normalizeParentPhone("0034612345678")).toEqual({ digits: "0034612345678", egyptian: false });
   });
 
+  it("reads a foreign number written with a plus", () => {
+    expect(normalizeParentPhone("+34 612 345 678")).toEqual({ digits: "0034612345678", egyptian: false });
+  });
+
   it.each(["1234567", "", "abc", "1234567890123456"])("rejects %j", (raw) => {
     expect(normalizeParentPhone(raw)).toBeNull();
   });
