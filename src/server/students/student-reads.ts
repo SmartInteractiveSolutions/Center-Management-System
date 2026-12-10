@@ -1,5 +1,6 @@
-import { and, asc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import {
+  activityLog,
   centers,
   enrollments,
   groups,
@@ -27,7 +28,7 @@ import {
   type GroupNameParts,
 } from "./enrollments";
 import { nameMatches, phoneMatches } from "./name-search";
-import { LIST_LIMIT, type LoginSummary } from "./parents";
+import { LIST_LIMIT, loginSummary, type LoginSummary } from "./parents";
 import { notHiddenStudent, visibleStudent } from "./visible";
 
 // Reading students (spec §6, §8): the profile and the list. Hidden students are never read;
@@ -101,16 +102,13 @@ export type StudentFilter = {
 };
 
 
-const loginOf = (row: { id: string; username: string; banned: boolean | null } | undefined): LoginSummary | null =>
-  row ? { userId: row.id, username: row.username, banned: row.banned === true } : null;
-
 async function loadLogin(db: Db, userId: string | null): Promise<LoginSummary | null> {
   if (!userId) return null;
   const [row] = await db
-    .select({ id: user.id, username: user.username, banned: user.banned })
+    .select({ id: user.id, username: user.username, banned: user.banned, banReason: user.banReason })
     .from(user)
     .where(eq(user.id, userId));
-  return loginOf(row);
+  return row ? loginSummary(row) : null;
 }
 
 /** One student of the scope with parent, siblings, cards, enrolments and logins. Hidden: not found. */
@@ -378,19 +376,11 @@ export type LevelOption = { id: string; name: string; nameEn: string | null };
 /** A group the student form and the list's filter offer; the popup offers only active ones. */
 export type GroupOption = { id: string; levelId: string; active: boolean; group: GroupNameParts };
 
-/**
- * The scope's one branch's levels (in the branch's sort order) and groups (by level, then
- * subject and time) for the Students page filters and the «طالب
- * جديد» popup. Needs `students.view` or `students.add`, not `levels.view` or `groups.view`: the
- * front desk registers students without managing the timetable. "All branches" is `chooseBranch`.
- */
-export async function studentFormOptions(
-  db: Db,
-  actor: Actor,
-  scope: CenterScope,
-): Promise<{ levels: LevelOption[]; groups: GroupOption[] }> {
-  if (!canAny(actor, ["students.view", "students.add"])) throw new ForbiddenError();
-  const centerId = requireWriteCenter(scope);
+/** A group the profile's «+ مجموعة» offers, with its monthly fee in piasters (the fee field's hint). */
+export type BranchGroupOption = GroupOption & { monthlyFee: number };
+
+/** One branch's levels (in the branch's sort order) and groups (by level, then subject and time). */
+async function branchOptions(db: Db, centerId: string): Promise<{ levels: LevelOption[]; groups: BranchGroupOption[] }> {
   const [lv, gs] = await Promise.all([
     db
       .select({ id: levels.id, name: levels.name, nameEn: levels.nameEn })
@@ -398,7 +388,7 @@ export async function studentFormOptions(
       .where(eq(levels.centerId, centerId))
       .orderBy(asc(levels.sortOrder), asc(levels.name), asc(levels.id)),
     db
-      .select({ id: groups.id, levelId: groups.levelId, active: groups.active, ...groupParts })
+      .select({ id: groups.id, levelId: groups.levelId, active: groups.active, monthlyFee: groups.monthlyFee, ...groupParts })
       .from(groups)
       .innerJoin(levels, and(eq(levels.id, groups.levelId), eq(levels.centerId, groups.centerId)))
       .innerJoin(subjects, and(eq(subjects.id, groups.subjectId), eq(subjects.centerId, groups.centerId)))
@@ -408,6 +398,137 @@ export async function studentFormOptions(
   ]);
   return {
     levels: lv,
-    groups: gs.map((g) => ({ id: g.id, levelId: g.levelId, active: g.active, group: toGroupParts(g) })),
+    groups: gs.map((g) => ({
+      id: g.id,
+      levelId: g.levelId,
+      active: g.active,
+      monthlyFee: g.monthlyFee,
+      group: toGroupParts(g),
+    })),
   };
+}
+
+/**
+ * The scope's one branch's levels and groups for the Students page filters and the «طالب
+ * جديد» popup. Needs `students.view` or `students.add`, not `levels.view` or `groups.view`: the
+ * front desk registers students without managing the timetable. "All branches" is `chooseBranch`.
+ */
+export async function studentFormOptions(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+): Promise<{ levels: LevelOption[]; groups: GroupOption[] }> {
+  if (!canAny(actor, ["students.view", "students.add"])) throw new ForbiddenError();
+  const options = await branchOptions(db, requireWriteCenter(scope));
+  return {
+    levels: options.levels,
+    groups: options.groups.map((g) => ({ id: g.id, levelId: g.levelId, active: g.active, group: g.group })),
+  };
+}
+
+/**
+ * The levels and groups of a student's own branch (`students.edit`), for the profile's edit
+ * form and «+ مجموعة»: in "All branches" too, since a student always has one branch. A
+ * branch outside the scope is not found.
+ */
+export async function studentBranchOptions(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  centerId: string,
+): Promise<{ levels: LevelOption[]; groups: BranchGroupOption[] }> {
+  requirePermission(actor, "students.edit");
+  if (!isUuid(centerId)) throw new NotFoundError();
+  assertInScope(scope, centerId);
+  // "All branches" holds the live branches only.
+  if (scope.kind === "all" && !scope.centerIds.includes(centerId)) throw new NotFoundError();
+  return branchOptions(db, centerId);
+}
+
+// ---- History («السجل») ----
+
+/** Plain values only: what a history line shows (codes, usernames, dates, amounts). */
+export type HistoryDetails = Record<string, string | number | boolean | null>;
+
+export type HistoryEntry = {
+  id: string;
+  action: string;
+  createdAt: Date;
+  /** Who did it; null for a removed account. */
+  actorName: string | null;
+  details: HistoryDetails;
+  /** The group an enrolment entry is about, when it still exists. */
+  group: GroupNameParts | null;
+};
+
+export const HISTORY_LIMIT = 50;
+
+function plainDetails(raw: unknown): HistoryDetails {
+  const out: HistoryDetails = {};
+  if (typeof raw !== "object" || raw === null) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (v === null || typeof v === "string" || typeof v === "number" || typeof v === "boolean") out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * The student's activity, newest first, at most 50 (`students.view`): every entry recorded on
+ * the student (registration, edits, enrolments, cards and its login). A student hidden by a
+ * clean-up, or outside the scope, is not found.
+ */
+export async function studentHistory(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  studentId: string,
+): Promise<HistoryEntry[]> {
+  requirePermission(actor, "students.view");
+  if (!isUuid(studentId)) throw new NotFoundError();
+  const [s] = await db
+    .select({ id: students.id, centerId: students.centerId })
+    .from(students)
+    .where(and(eq(students.id, studentId), centerFilter(students.centerId, scope), notHiddenStudent()));
+  if (!s) throw new NotFoundError();
+  assertInScope(scope, s.centerId);
+
+  const rows = await db
+    .select({
+      id: activityLog.id,
+      action: activityLog.action,
+      createdAt: activityLog.createdAt,
+      details: activityLog.details,
+      actorName: user.name,
+    })
+    .from(activityLog)
+    .leftJoin(user, eq(user.id, activityLog.userId))
+    .where(
+      and(
+        eq(activityLog.entity, "student"),
+        eq(activityLog.entityId, s.id),
+        eq(activityLog.centerId, s.centerId),
+      ),
+    )
+    .orderBy(desc(activityLog.createdAt), desc(activityLog.id))
+    .limit(HISTORY_LIMIT);
+
+  const entries = rows.map((r) => ({ ...r, details: plainDetails(r.details) }));
+  const groupIds = [
+    ...new Set(entries.map((e) => e.details.groupId).filter((g): g is string => isUuid(g))),
+  ];
+  const names = new Map<string, GroupNameParts>();
+  if (groupIds.length > 0) {
+    const found = await db
+      .select({ id: groups.id, ...groupParts })
+      .from(groups)
+      .innerJoin(levels, and(eq(levels.id, groups.levelId), eq(levels.centerId, groups.centerId)))
+      .innerJoin(subjects, and(eq(subjects.id, groups.subjectId), eq(subjects.centerId, groups.centerId)))
+      .innerJoin(teachers, and(eq(teachers.id, groups.teacherId), eq(teachers.centerId, groups.centerId)))
+      .where(and(inArray(groups.id, groupIds), eq(groups.centerId, s.centerId)));
+    for (const g of found) names.set(g.id, toGroupParts(g));
+  }
+  return entries.map((e) => ({
+    ...e,
+    group: typeof e.details.groupId === "string" ? (names.get(e.details.groupId) ?? null) : null,
+  }));
 }

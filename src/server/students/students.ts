@@ -2,13 +2,13 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { enrollments, groups, levels, parents, studentCards, students } from "@/db/schema";
 import type { Db, Executor } from "@/db/types";
 import { cairoDate } from "@/lib/cairo-today";
-import { NotFoundError, ValidationError } from "@/lib/errors";
+import { NotFoundError } from "@/lib/errors";
 import { requirePermission } from "@/lib/permissions";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
 import { pgErrorInfo, translateDbError } from "../db-errors";
 import { assertInScope, centerFilter, isUuid, requireWriteCenter, type CenterScope } from "../scope";
-import { readScannedCode } from "./cards";
+import { cardError, readScannedCode } from "./cards";
 import { liftDeletedParentBan, syncStudentLoginBan } from "./login-bans";
 import { PARENT_DB_ERRORS, phoneOwner, phoneTaken, resolveParentChoice } from "./parents";
 import { parseRegistration, parseStudentUpdate } from "./student-input";
@@ -32,9 +32,6 @@ export {
 } from "./student-reads";
 
 // ---- Shared checks ----
-
-const cardError = (code: "invalid" | "cardInUse" | "cardRetired" | "cardNotIssued" | "cardOtherBranch") =>
-  new ValidationError(code, { code: { code } });
 
 const STUDENT_DB_ERRORS = {
   ...PARENT_DB_ERRORS("parentPhone"),

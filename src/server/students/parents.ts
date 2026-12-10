@@ -5,6 +5,7 @@ import type { Db, Executor } from "@/db/types";
 import { ForbiddenError, NotFoundError, ValidationError, type ErrorPayload } from "@/lib/errors";
 import { normalizeParentPhone } from "@/lib/parent-phone";
 import { canAny, requirePermission } from "@/lib/permissions";
+import { DEACTIVATED_REASON } from "../accounts";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
 import { translateDbError } from "../db-errors";
@@ -20,7 +21,23 @@ import { notHiddenStudent, visibleParent, visibleStudent } from "./visible";
 export const PARENT_NAME_MAX = 80;
 export const LIST_LIMIT = 200;
 
-export type LoginSummary = { userId: string; username: string; banned: boolean };
+/**
+ * A student's or parent's login. `banned`: it can't sign in; `deactivated`: staff turned it
+ * off (the rest of the bans follow the record: an inactive or deleted student, and so on).
+ */
+export type LoginSummary = { userId: string; username: string; banned: boolean; deactivated: boolean };
+
+/** The summary of a joined user row, or null when there is no login. */
+export function loginSummary(row: {
+  id: string | null;
+  username: string | null;
+  banned: boolean | null;
+  banReason: string | null;
+}): LoginSummary | null {
+  if (!row.id || !row.username) return null;
+  const banned = row.banned === true;
+  return { userId: row.id, username: row.username, banned, deactivated: banned && row.banReason === DEACTIVATED_REASON };
+}
 
 export type ParentRow = {
   id: string;
@@ -280,6 +297,7 @@ export async function getParent(db: Db, actor: Actor, scope: CenterScope, id: st
       userId: user.id,
       username: user.username,
       banned: user.banned,
+      banReason: user.banReason,
     })
     .from(parents)
     .innerJoin(centers, eq(centers.id, parents.centerId))
@@ -298,11 +316,11 @@ export async function getParent(db: Db, actor: Actor, scope: CenterScope, id: st
     .from(students)
     .where(and(eq(students.parentId, row.id), eq(students.centerId, row.centerId), notHiddenStudent()))
     .orderBy(asc(students.fullName), asc(students.id));
-  const { userId, username, banned, ...parent } = row;
+  const { userId, username, banned, banReason, ...parent } = row;
   return {
     ...parent,
     children: children.map(({ deletedAt, ...c }) => ({ ...c, deleted: deletedAt !== null })),
-    login: userId && username ? { userId, username, banned: banned === true } : null,
+    login: loginSummary({ id: userId, username, banned, banReason }),
   };
 }
 

@@ -4,12 +4,14 @@ import { cardBatches, centers, codePrefixes, studentCards, students, user } from
 import type { Db, Executor } from "@/db/types";
 import { toWesternDigits, parseWholeNumber } from "@/lib/digits";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
-import { canAny, canManageCards } from "@/lib/permissions";
+import { canAny, canManageCards, requirePermission } from "@/lib/permissions";
 import { MAX_CODE_NUMBER, formatStudentCode, parseScannedCode } from "@/lib/student-code";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
-import { centerFilter, isUuid, requireWriteCenter, type CenterScope } from "../scope";
+import { translateDbError } from "../db-errors";
+import { assertInScope, centerFilter, isUuid, requireWriteCenter, type CenterScope } from "../scope";
 import { parseInput } from "../validate";
+import { notHiddenStudent } from "./visible";
 
 // Card batches and card lookup (spec §5). Batches are never edited or deleted.
 
@@ -242,7 +244,13 @@ export async function getBatchPrintData(
     .innerJoin(centers, eq(centers.id, cardBatches.centerId))
     .where(and(eq(cardBatches.id, batchId), centerFilter(cardBatches.centerId, scope)));
   if (!row) throw new NotFoundError();
-  const { phones, ...data } = row;
+  return withBranchPhone(row);
+}
+
+/** Print data with the branch's phones read down to the one printed on the card (null: none set). */
+function withBranchPhone<T extends { phones: string | null }>({ phones, ...data }: T): Omit<T, "phones"> & {
+  branchPhone: string | null;
+} {
   return { ...data, branchPhone: firstBranchPhone(phones) };
 }
 
@@ -332,4 +340,142 @@ export async function lookupCard(db: Db, actor: Actor, scope: CenterScope, raw: 
     studentName: card.studentName,
     currentCode: card.currentCode,
   };
+}
+
+// ---- One student's card (spec §6 "Lost card") ----
+
+export type CardError = "invalid" | "cardInUse" | "cardRetired" | "cardNotIssued" | "cardOtherBranch";
+
+/** A refused card, on the form's `code` field. */
+export const cardError = (code: CardError) => new ValidationError(code, { code: { code } });
+
+/**
+ * The scope's student (not hidden by a clean-up; deleted or not) on `ex`, with its active
+ * card, if any. `lock` takes the student row `FOR UPDATE`. Anything else is not found.
+ */
+async function studentWithCard(ex: Executor, scope: CenterScope, studentId: string, lock: boolean) {
+  if (!isUuid(studentId)) throw new NotFoundError();
+  const query = ex
+    .select({ id: students.id, centerId: students.centerId, code: students.code })
+    .from(students)
+    .where(and(eq(students.id, studentId), centerFilter(students.centerId, scope), notHiddenStudent()));
+  const [s] = lock ? await query.for("update") : await query;
+  if (!s) throw new NotFoundError();
+  assertInScope(scope, s.centerId);
+  const [card] = await ex
+    .select({ id: studentCards.id, code: studentCards.code, number: studentCards.number })
+    .from(studentCards)
+    .where(
+      and(eq(studentCards.studentId, s.id), eq(studentCards.centerId, s.centerId), eq(studentCards.status, "active")),
+    );
+  return { ...s, card: card ?? null };
+}
+
+/**
+ * What the browser needs to reprint the student's **current** card (`students.edit`): the
+ * card's code with its branch's print data. A branch with no phone gives `branchPhone: null`,
+ * as a batch download does. No active card (or no such student in scope) is not found.
+ */
+export async function getStudentCardPrintData(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  studentId: string,
+): Promise<BatchPrintData & { code: string }> {
+  requirePermission(actor, "students.edit");
+  const s = await studentWithCard(db, scope, studentId, false);
+  if (!s.card) throw new NotFoundError();
+  const [center] = await db
+    .select({ prefix: centers.codePrefix, branchName: centers.name, branchNameEn: centers.nameEn, phones: centers.phones })
+    .from(centers)
+    .where(eq(centers.id, s.centerId));
+  if (!center) throw new NotFoundError();
+  return { ...withBranchPhone(center), firstNumber: s.card.number, lastNumber: s.card.number, code: s.card.code };
+}
+
+/**
+ * Records that the student's current card was reprinted (`students.edit`); nothing else
+ * changes. Called by the browser once the file is built, so a failed build records nothing.
+ */
+export async function reprintRecorded(db: Db, actor: Actor, scope: CenterScope, studentId: string): Promise<void> {
+  requirePermission(actor, "students.edit");
+  const s = await studentWithCard(db, scope, studentId, false);
+  if (!s.card) throw new NotFoundError();
+  await recordActivity(db, {
+    actor,
+    centerId: s.centerId,
+    action: "student.card_reprint",
+    entity: "student",
+    entityId: s.id,
+    details: { code: s.card.code },
+  });
+}
+
+const ASSIGN_DB_ERRORS = {
+  // The locks make this unreachable; it is the backstop for two desks at once.
+  student_cards_one_active: { code: "cardInUse", field: "code" },
+} as const;
+
+/**
+ * A lost card (`students.edit`): the scanned blank card of the student's branch becomes the
+ * student's card, in one transaction. The student is locked, then the new card (`FOR
+ * UPDATE`, so two desks can't hand out one card), then the current card, which is retired
+ * as `lost` (it keeps its student, so a scan says whose it was and which card replaced it).
+ * The student's ID never changes. Refused: `invalid`, `cardNotIssued`, `cardOtherBranch`,
+ * `cardInUse` (any active card, the student's own included) and `cardRetired`. Records
+ * `student.card_replace` with `{ from, to }`.
+ */
+export async function assignNewCard(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  studentId: string,
+  raw: unknown,
+): Promise<{ from: string | null; to: string }> {
+  requirePermission(actor, "students.edit");
+  try {
+    return await db.transaction(async (tx) => {
+      const s = await studentWithCard(tx, scope, studentId, true);
+      const scanned = await readScannedCode(tx, s.centerId, raw);
+      if (scanned.kind === "invalid") throw cardError("invalid");
+      // Told by the letter alone: nothing about another branch's cards is read.
+      if (scanned.kind === "otherBranch") throw cardError("cardOtherBranch");
+      const [card] = await tx
+        .select({ id: studentCards.id, status: studentCards.status })
+        .from(studentCards)
+        .where(and(eq(studentCards.centerId, s.centerId), eq(studentCards.number, scanned.number)))
+        .for("update");
+      if (!card) throw cardError("cardNotIssued");
+      if (card.status === "active") throw cardError("cardInUse");
+      if (card.status === "retired") throw cardError("cardRetired");
+
+      let from: string | null = null;
+      if (s.card) {
+        const [old] = await tx
+          .update(studentCards)
+          .set({ status: "retired", retiredReason: "lost", retiredAt: sql`now()` })
+          .where(and(eq(studentCards.id, s.card.id), eq(studentCards.status, "active")))
+          .returning({ code: studentCards.code });
+        from = old?.code ?? null;
+      }
+      const [activated] = await tx
+        .update(studentCards)
+        .set({ status: "active", studentId: s.id, assignedAt: sql`now()` })
+        .where(and(eq(studentCards.id, card.id), eq(studentCards.status, "blank")))
+        .returning({ id: studentCards.id });
+      if (!activated) throw cardError("cardInUse");
+
+      await recordActivity(tx, {
+        actor,
+        centerId: s.centerId,
+        action: "student.card_replace",
+        entity: "student",
+        entityId: s.id,
+        details: { from, to: scanned.code },
+      });
+      return { from, to: scanned.code };
+    });
+  } catch (err) {
+    return translateDbError(err, ASSIGN_DB_ERRORS);
+  }
 }

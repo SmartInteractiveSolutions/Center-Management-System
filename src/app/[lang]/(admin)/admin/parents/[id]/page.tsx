@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { AdminNotFound } from "@/components/AdminNotFound";
 import { ParentEditor } from "@/components/parents/ParentEditor";
+import { LinkedLogin } from "@/components/students/LinkedLogin";
 import { Badge } from "@/components/ui/badge";
 import { db } from "@/db/client";
 import { DEFAULT_LOCALE, isLocale, localizePath } from "@/i18n/config";
@@ -22,7 +23,7 @@ export async function generateMetadata({ params }: Pick<Props, "params">): Promi
   return { title: dict.meta.titles.parents };
 }
 
-/** One family: its children, its name and phones, and (later) its login. The shell is static; the id is read under Suspense. */
+/** One family: its children, its name and phones, and its login. The shell is static; the id is read under Suspense. */
 export default function ParentPage({ params }: Pick<Props, "params">) {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-5 md:px-8 md:py-8">
@@ -145,7 +146,7 @@ async function Parent({ params }: Pick<Props, "params">) {
         <h2 id="parent-login" className="text-lg font-bold">
           {s.loginTitle}
         </h2>
-        <p className="text-sm text-muted-foreground">{s.loginSoon}</p>
+        <LinkedLogin kind="parent" id={parent.id} login={parent.login} canManage={can(actor, "parents.edit")} />
       </section>
     </>
   );

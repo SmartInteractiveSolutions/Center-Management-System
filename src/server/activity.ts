@@ -48,13 +48,19 @@ export type ActivityAction =
   | "student.deactivate"
   | "student.delete"
   | "student.restore"
+  | "student.card_replace"
+  | "student.card_reprint"
   | "parent.create"
   | "parent.update"
   | "parent.restore"
   | "parent.delete"
   | "enrollment.create"
   | "enrollment.end"
-  | "enrollment.fee";
+  | "enrollment.fee"
+  | "login.create"
+  | "login.password_reset"
+  | "login.activate"
+  | "login.deactivate";
 
 export type ActivityEntry = {
   actor: Actor | null;

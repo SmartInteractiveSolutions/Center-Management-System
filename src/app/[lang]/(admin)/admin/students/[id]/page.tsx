@@ -3,12 +3,14 @@ import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { Suspense } from "react";
 import { AdminNotFound } from "@/components/AdminNotFound";
-import { Badge } from "@/components/ui/badge";
+import { StudentProfile } from "@/components/students/StudentProfile";
 import { db } from "@/db/client";
 import { DEFAULT_LOCALE, isLocale, localizePath } from "@/i18n/config";
 import { currentLocale } from "@/i18n/current-locale";
 import { getDictionary } from "@/i18n/get-dictionary";
+import { can } from "@/lib/permissions";
 import { guardPage, loadOrNull } from "@/server/guard";
+import { studentBranchOptions, studentHistory } from "@/server/students/student-reads";
 import { getStudent } from "@/server/students/students";
 
 type Props = PageProps<"/[lang]/admin/students/[id]">;
@@ -20,8 +22,8 @@ export async function generateMetadata({ params }: Pick<Props, "params">): Promi
 }
 
 /**
- * One student: for now the name and ID, which every link to a student opens (the full profile,
- * with its tabs, comes next). The shell is static; the id is read under Suspense (see layout).
+ * The student profile (spec §8.2): header, tabs, the lost card and the logins. The shell is
+ * static; the id is read under Suspense (see layout).
  */
 export default function StudentPage({ params }: Pick<Props, "params">) {
   return (
@@ -36,11 +38,17 @@ export default function StudentPage({ params }: Pick<Props, "params">) {
 async function Student({ params }: Pick<Props, "params">) {
   const guard = await guardPage("students.view");
   if (!guard) return <AdminNotFound />;
+  const { actor, scope } = guard;
   const { id } = await params;
-  const student = await loadOrNull(() => getStudent(db, guard.actor, guard.scope, id));
+  const student = await loadOrNull(() => getStudent(db, actor, scope, id));
   if (!student) return <AdminNotFound />;
 
-  const locale = await currentLocale();
+  const canEdit = can(actor, "students.edit");
+  const [history, options, locale] = await Promise.all([
+    studentHistory(db, actor, scope, student.id),
+    canEdit ? studentBranchOptions(db, actor, scope, student.centerId) : null,
+    currentLocale(),
+  ]);
   const s = (await getDictionary(locale)).client.students;
 
   return (
@@ -53,24 +61,18 @@ async function Student({ params }: Pick<Props, "params">) {
         {s.back}
       </Link>
 
-      <header className="flex flex-col gap-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <h1 className="me-auto text-2xl font-black">
-            <bdi>{student.fullName}</bdi>
-          </h1>
-          {student.deleted ? (
-            <Badge variant="destructive">{s.deletedStudent}</Badge>
-          ) : (
-            student.status === "inactive" && <Badge variant="secondary">{s.inactive}</Badge>
-          )}
-        </div>
-        <p className="text-lg font-bold text-brand-800 dark:text-brand-300">
-          <span className="sr-only">{s.studentId} </span>
-          <bdi>{student.code}</bdi>
-        </p>
-      </header>
-
-      <p className="text-sm text-muted-foreground">{s.profileSoon}</p>
+      <StudentProfile
+        student={student}
+        history={history}
+        options={options}
+        permissions={{
+          edit: canEdit,
+          delete: can(actor, "students.delete"),
+          parentsView: can(actor, "parents.view"),
+          parentsEdit: can(actor, "parents.edit"),
+        }}
+        showBranch={scope.kind === "all"}
+      />
     </>
   );
 }

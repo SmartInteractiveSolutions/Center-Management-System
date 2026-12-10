@@ -11,6 +11,7 @@ import { formatError } from "@/i18n/format-error";
 import { formatNumber } from "@/i18n/format";
 import { useI18n } from "@/i18n/I18nProvider";
 import { interpolate, isolate } from "@/i18n/interpolate";
+import type { ActionResult } from "@/lib/action-result";
 import type { ErrorPayload } from "@/lib/errors";
 import type { PrintFile, PrintProgress } from "@/lib/cards/print-files";
 
@@ -236,29 +237,49 @@ export function PrintFilesButton({
   );
 }
 
-/** Reprints one card: `card-M-000123.pdf`, its front and back. */
+/** What a single card's file needs; `branchPhone` null means the branch has none yet. */
+export type SingleCardData = { code: string; branchName: string; branchPhone: string | null };
+
+/**
+ * Reprints one card: `card-M-000123.pdf`, its front and back. `load`, when given, fetches the
+ * card's data fresh at the click (the profile's current card), replacing `code`, `branchName`
+ * and `branchPhone`; `onPrinted` runs once the file is built and saved (to record the reprint).
+ * A branch without a phone builds nothing and says where to add one.
+ */
 export function PrintSingleCardButton({
   code,
   branchName,
   branchPhone,
-}: {
-  code: string;
-  branchName: string;
-  branchPhone: string | null;
+  load,
+  onPrinted,
+}: SingleCardData & {
+  load?: () => Promise<ActionResult<SingleCardData>>;
+  onPrinted?: () => Promise<void>;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const s = t.cards;
   const job = usePrintJob();
 
   const onClick = () =>
     job.run(async () => {
-      if (!branchPhone) {
+      let card: SingleCardData = { code, branchName, branchPhone };
+      if (load) {
+        const res = await load();
+        if (!res.ok) {
+          toast.error(formatError(t.errors, locale, res.error));
+          return null;
+        }
+        card = res.data;
+      }
+      const phone = card.branchPhone;
+      if (!phone) {
         job.setPhoneMissing(true);
         return null;
       }
       job.setStatus(s.progressFront);
       const builder = await loadBuilder();
-      saveNow(await builder.buildSingleCardFile({ code, branchName, branchPhone }));
+      saveNow(await builder.buildSingleCardFile({ code: card.code, branchName: card.branchName, branchPhone: phone }));
+      await onPrinted?.();
       return s.cardDownloaded;
     });
 
