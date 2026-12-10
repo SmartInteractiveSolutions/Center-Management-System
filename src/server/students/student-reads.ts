@@ -7,17 +7,20 @@ import {
   parents,
   studentCards,
   students,
+  subjects,
+  teachers,
   user,
 } from "@/db/schema";
 import type { Db } from "@/db/types";
-import { NotFoundError } from "@/lib/errors";
-import { requirePermission } from "@/lib/permissions";
+import { ForbiddenError, NotFoundError } from "@/lib/errors";
+import { canAny, requirePermission } from "@/lib/permissions";
 import { formatStudentCode, parseScannedCode } from "@/lib/student-code";
 import type { Actor } from "../actor";
-import { assertInScope, centerFilter, isUuid, type CenterScope } from "../scope";
+import { assertInScope, centerFilter, isUuid, requireWriteCenter, type CenterScope } from "../scope";
 import {
   enrollmentQuery,
   groupCenter,
+  groupParts,
   studentEnrollments,
   toGroupParts,
   type EnrollmentRow,
@@ -367,4 +370,43 @@ export async function enrolCandidates(
     );
   const enrolled = new Set(open.map((o) => o.studentId));
   return rows.map((r) => ({ ...r, enrolled: enrolled.has(r.id) }));
+}
+
+/** A level the student form and the list's filter offer. */
+export type LevelOption = { id: string; name: string; nameEn: string | null };
+
+/** A group the student form and the list's filter offer; the popup offers only active ones. */
+export type GroupOption = { id: string; levelId: string; active: boolean; group: GroupNameParts };
+
+/**
+ * The scope's one branch's levels and groups for the Students page filters and the «طالب
+ * جديد» popup. Needs `students.view` or `students.add`, not `levels.view` or `groups.view`: the
+ * front desk registers students without managing the timetable. "All branches" is `chooseBranch`.
+ */
+export async function studentFormOptions(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+): Promise<{ levels: LevelOption[]; groups: GroupOption[] }> {
+  if (!canAny(actor, ["students.view", "students.add"])) throw new ForbiddenError();
+  const centerId = requireWriteCenter(scope);
+  const [lv, gs] = await Promise.all([
+    db
+      .select({ id: levels.id, name: levels.name, nameEn: levels.nameEn })
+      .from(levels)
+      .where(eq(levels.centerId, centerId))
+      .orderBy(asc(levels.name), asc(levels.id)),
+    db
+      .select({ id: groups.id, levelId: groups.levelId, active: groups.active, ...groupParts })
+      .from(groups)
+      .innerJoin(levels, and(eq(levels.id, groups.levelId), eq(levels.centerId, groups.centerId)))
+      .innerJoin(subjects, and(eq(subjects.id, groups.subjectId), eq(subjects.centerId, groups.centerId)))
+      .innerJoin(teachers, and(eq(teachers.id, groups.teacherId), eq(teachers.centerId, groups.centerId)))
+      .where(eq(groups.centerId, centerId))
+      .orderBy(asc(levels.name), asc(subjects.name), asc(groups.startTime), asc(groups.id)),
+  ]);
+  return {
+    levels: lv,
+    groups: gs.map((g) => ({ id: g.id, levelId: g.levelId, active: g.active, group: toGroupParts(g) })),
+  };
 }

@@ -60,7 +60,8 @@ export type Occupancy = { enrolled: number; capacity: number };
 
 // ---- Group names ----
 
-const groupParts = {
+/** The columns `toGroupParts` reads; needs `groups`, `levels`, `subjects` and `teachers` joined. */
+export const groupParts = {
   levelName: levels.name,
   levelNameEn: levels.nameEn,
   subjectName: subjects.name,

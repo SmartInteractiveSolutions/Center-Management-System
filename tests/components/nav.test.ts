@@ -19,13 +19,25 @@ const keys = (groups: ReturnType<typeof visibleNav>) =>
   groups.flatMap((g) => g.items.map((i) => i.key));
 
 describe("visibleNav with the real NAV_GROUPS", () => {
-  it("developer and owner see all 18 items; exactly the eight built ones plus the dashboard have soon: false", () => {
-    const built = ["dashboard", "teachers", "staff", "groups", "rooms", "branches", "permissionSets", "cards", "settings"];
+  it("developer and owner see all 18 items; exactly the ten built ones plus the dashboard have soon: false", () => {
+    const built = [
+      "dashboard",
+      "students",
+      "parents",
+      "teachers",
+      "staff",
+      "groups",
+      "rooms",
+      "branches",
+      "permissionSets",
+      "cards",
+      "settings",
+    ];
     for (const role of ["developer", "owner"] as const) {
       const items = visibleNav(holder(role)).flatMap((g) => g.items);
       expect(items).toHaveLength(18);
       for (const i of items) expect(i.soon, i.key).toBe(!built.includes(i.key));
-      expect(items.filter((i) => !i.soon)).toHaveLength(9);
+      expect(items.filter((i) => !i.soon)).toHaveLength(11);
     }
   });
 
@@ -52,6 +64,8 @@ describe("visibleNav with the real NAV_GROUPS", () => {
       const i = items.find((x) => x.key === k)!;
       return [i.href, i.icon, i.built];
     };
+    expect(pick("students")).toEqual(["/admin/students", "GraduationCap", true]);
+    expect(pick("parents")).toEqual(["/admin/parents", "Users", true]);
     expect(pick("teachers")).toEqual(["/admin/teachers", "UserRoundPen", true]);
     expect(pick("staff")).toEqual(["/admin/staff", "IdCard", true]);
     expect(pick("groups")).toEqual(["/admin/groups", "UsersRound", true]);
@@ -62,9 +76,11 @@ describe("visibleNav with the real NAV_GROUPS", () => {
     expect(pick("settings")).toEqual(["/admin/settings", "Settings", true]);
   });
 
-  it("a manager sees dashboard, teachers, staff, groups, rooms, permission sets, cards and settings, and not branches", () => {
+  it("a manager sees dashboard, students, parents, teachers, staff, groups, rooms, permission sets, cards and settings, and not branches", () => {
     expect(keys(visibleNav(holder("manager")))).toEqual([
       "dashboard",
+      "students",
+      "parents",
       "teachers",
       "staff",
       "groups",

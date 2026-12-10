@@ -64,6 +64,8 @@ describe("GroupRoster", () => {
     expect(html).toContain(interpolate(s.occupancy, { enrolled: "32", capacity: "30" }));
     expect(html).toContain("<bdi>M-000123</bdi>");
     expect(html).toContain("<bdi>سلمى أحمد</bdi>");
+    // The name opens the student.
+    expect(html).toMatch(/href="\/en\/admin\/students\/s1"[^>]*><bdi>سلمى أحمد<\/bdi><\/a>/);
     expect(html).toContain("<bdi>01012345678</bdi>");
     expect(hasButton(html, s.addStudent)).toBe(true);
     expect(hasButton(html, s.end)).toBe(true);

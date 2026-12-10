@@ -1,6 +1,7 @@
 "use client";
 
-import { Fragment, useActionState, useCallback, useEffect, useId, useState, useTransition, type ReactNode } from "react";
+import Link from "next/link";
+import { useActionState, useCallback, useEffect, useId, useState, useTransition } from "react";
 import { UserPlusIcon } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -13,6 +14,7 @@ import { ConfirmDialog } from "@/components/forms/ConfirmDialog";
 import { FormField } from "@/components/forms/FormField";
 import { SubmitButton } from "@/components/forms/SubmitButton";
 import { useResultToast } from "@/components/forms/useResultToast";
+import { ScanField } from "@/components/scan/ScanField";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -24,7 +26,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { localizePath } from "@/i18n/config";
+import { fill } from "@/i18n/fill";
 import { formatDate } from "@/i18n/format";
 import { formatError } from "@/i18n/format-error";
 import { useI18n } from "@/i18n/I18nProvider";
@@ -36,56 +39,11 @@ import type { Occupancy, RosterRow } from "@/server/students/enrollments";
 import type { EnrolCandidate } from "@/server/students/student-reads";
 import { CapacityBadge } from "./CapacityBadge";
 
-/** Fills `{name}` tokens with nodes, so user data can sit inside `<bdi>` within translated text. */
-function fill(template: string, vars: Record<string, ReactNode>): ReactNode {
-  return template.split(/(\{\w+\})/).map((part, i) => {
-    const name = /^\{(\w+)\}$/.exec(part)?.[1];
-    return <Fragment key={i}>{name !== undefined && Object.hasOwn(vars, name) ? vars[name] : part}</Fragment>;
-  });
-}
-
 /** A `YYYY-MM-DD` date (Cairo) as a Date at noon UTC, which is the same day in Cairo. */
 const dayOf = (d: string) => new Date(`${d}T12:00:00Z`);
 
 /** Piasters as the pounds a person would type back ("150.50", "200"); empty for none. */
 const toPounds = (p: number | null) => (p === null ? "" : p % 100 === 0 ? String(p / 100) : (p / 100).toFixed(2));
-
-/**
- * The «ضيف طالب» finder: an ID or a name, typed. This is the seam for `ScanField` (Task 7),
- * which adds the card scanner; the dialog only needs `onFind(q)`.
- */
-function StudentFinder({ onFind, pending }: { onFind: (q: string) => void; pending: boolean }) {
-  const { t } = useI18n();
-  const s = t.groups;
-  const uid = useId();
-  const [q, setQ] = useState("");
-  return (
-    <form
-      role="search"
-      className="flex items-end gap-2"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (q.trim()) onFind(q.trim());
-      }}
-    >
-      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-        <Label htmlFor={`${uid}-q`}>{s.studentSearch}</Label>
-        <Input
-          id={`${uid}-q`}
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          maxLength={80}
-          dir="auto"
-          autoComplete="off"
-          autoFocus
-        />
-      </div>
-      <Button type="submit" variant="outline" disabled={pending} aria-busy={pending}>
-        {pending ? s.searching : s.searchButton}
-      </Button>
-    </form>
-  );
-}
 
 /** The picked student's start date and fee override, then «ضيفه للمجموعة». */
 function EnrolForm({
@@ -199,7 +157,7 @@ function AddStudentDialog({ groupId, groupFee, onDone }: { groupId: string; grou
         <EnrolForm groupId={groupId} groupFee={groupFee} student={picked} onBack={() => setPicked(null)} onDone={onDone} />
       ) : (
         <div className="grid gap-3">
-          <StudentFinder onFind={find} pending={pending} />
+          <ScanField onCode={(raw) => find(raw.trim())} label={s.studentSearch} autoFocus pending={pending} />
           {results !== null &&
             (results.length === 0 ? (
               <p role="status" className="text-sm text-muted-foreground">
@@ -395,9 +353,12 @@ export function GroupRoster({
             >
               <div className="min-w-0 text-sm">
                 <p>
-                  <span className="font-bold">
+                  <Link
+                    href={localizePath(locale, `/admin/students/${r.studentId}`)}
+                    className="font-bold underline-offset-4 hover:underline"
+                  >
                     <bdi>{r.fullName}</bdi>
-                  </span>{" "}
+                  </Link>{" "}
                   · <span className="sr-only">{s.studentId} </span>
                   <bdi>{r.code}</bdi>
                 </p>

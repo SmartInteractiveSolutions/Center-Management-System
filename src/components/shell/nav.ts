@@ -77,8 +77,8 @@ export const NAV_GROUPS: readonly NavGroup[] = [
   {
     key: "people",
     items: [
-      { key: "students", href: "/admin/students", icon: "GraduationCap", anyOf: ["students.view"], built: false },
-      { key: "parents", href: "/admin/parents", icon: "Users", anyOf: ["parents.view"], built: false },
+      { key: "students", href: "/admin/students", icon: "GraduationCap", anyOf: ["students.view"], built: true },
+      { key: "parents", href: "/admin/parents", icon: "Users", anyOf: ["parents.view"], built: true },
       { key: "teachers", href: "/admin/teachers", icon: "UserRoundPen", anyOf: ["teachers.view"], built: true },
       { key: "staff", href: "/admin/staff", icon: "IdCard", anyOf: ["staff.view"], built: true },
     ],
