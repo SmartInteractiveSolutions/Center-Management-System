@@ -6,6 +6,8 @@ export type SiteBranch = Named & {
   address: string | null;
   addressEn: string | null;
   mapUrl: string | null;
+  /** Free text as the owner typed it (several numbers, separated by a comma, a slash or a dash). */
+  phones: string | null;
 };
 
 export type SiteTeacher = Named & {

@@ -32,6 +32,9 @@ describe("locale proxy", () => {
   it("lets localized paths through", () => {
     expect(proxy(new NextRequest("http://localhost/ar/login"))).toBeUndefined();
     expect(proxy(new NextRequest("http://localhost/en"))).toBeUndefined();
+    // The card's QR code opens these: public, no sign-in.
+    expect(proxy(new NextRequest("http://localhost/ar/links"))).toBeUndefined();
+    expect(proxy(new NextRequest("http://localhost/en/links"))).toBeUndefined();
   });
 
   describe("matcher", () => {

@@ -1,6 +1,7 @@
 import { cacheLife, cacheTag, revalidateTag } from "next/cache";
 import { db } from "@/db/client";
 import { listSiteBranches, listSiteTeachers, listSiteTimetable } from "./queries";
+import { listSocialLinks, type SocialLink } from "./social-links";
 import type { SiteBranch, SiteGroup, SiteTeacher } from "./types";
 
 /** Every cached public read carries this tag; an admin save refreshes them all. */
@@ -15,6 +16,14 @@ export async function getSiteBranches(): Promise<SiteBranch[]> {
   cacheLife(SITE_LIFE);
   cacheTag(SITE_CACHE_TAG);
   return listSiteBranches(db);
+}
+
+/** The centre's social links, in the owner's order (the public `/links` page). */
+export async function getSiteLinks(): Promise<SocialLink[]> {
+  "use cache";
+  cacheLife(SITE_LIFE);
+  cacheTag(SITE_CACHE_TAG);
+  return listSocialLinks(db);
 }
 
 export async function getSiteTeachers(): Promise<SiteTeacher[]> {

@@ -26,6 +26,7 @@ function branch(over: Partial<SiteBranch> = {}): SiteBranch {
     address: null,
     addressEn: null,
     mapUrl: null,
+    phones: null,
     ...over,
   };
 }

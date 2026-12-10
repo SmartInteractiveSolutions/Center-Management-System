@@ -23,6 +23,7 @@ export async function listSiteBranches(db: Db): Promise<SiteBranch[]> {
       address: centers.address,
       addressEn: centers.addressEn,
       mapUrl: centers.mapUrl,
+      phones: centers.phones,
     })
     .from(centers)
     .where(visibleBranch)

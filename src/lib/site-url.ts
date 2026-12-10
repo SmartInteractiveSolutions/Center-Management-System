@@ -9,10 +9,10 @@ export function siteUrl(): URL {
   return new URL(process.env.SITE_URL || "http://localhost:3000");
 }
 
-/** The canonical path and `hreflang` alternates (relative paths) for a page. */
+/** The canonical path (`/links` is the card's QR landing page: it has alternates but is left out of the sitemap) and `hreflang` alternates (relative paths) for a page. */
 export function siteAlternates(
   lang: Locale,
-  page: SitePage,
+  page: SitePage | "/links",
 ): { canonical: string; languages: Record<"ar" | "en" | "x-default", string> } {
   const [ar, en] = LOCALES.map((l) => localizePath(l, page));
   return { canonical: localizePath(lang, page), languages: { ar, en, "x-default": ar } };

@@ -18,6 +18,7 @@ function branch(over: Partial<SiteBranch> = {}): SiteBranch {
     address: "شارع ٩، المعادي",
     addressEn: "9 Street, Maadi",
     mapUrl: "https://maps.app.goo.gl/abc",
+    phones: null,
     ...over,
   };
 }
@@ -103,7 +104,7 @@ describe("BranchList", () => {
   });
 
   it("never renders phones, even when a row carries them", () => {
-    const withPhones = { ...branch(), phones: ["01012345678"] } as SiteBranch;
+    const withPhones = { ...branch(), phones: ["01012345678"] } as unknown as SiteBranch;
     for (const locale of ["ar", "en"] as const) {
       const html = render([withPhones], locale);
       expect(html).not.toContain("phones");

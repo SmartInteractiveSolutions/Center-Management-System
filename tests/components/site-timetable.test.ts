@@ -214,6 +214,7 @@ describe("TimetableBranches", () => {
     address: null,
     addressEn: null,
     mapUrl: null,
+    phones: null,
   };
   const NASR: SiteBranch = { ...MIAMI, id: "b2", code: "nasr & co", name: "فرع مدينة نصر", nameEn: null };
 

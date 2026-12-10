@@ -10,6 +10,7 @@ const branch = (code: string): SiteBranch => ({
   address: null,
   addressEn: null,
   mapUrl: null,
+  phones: null,
 });
 const branches = [branch("miami"), branch("seouf")];
 const optionsFor = (b: SiteBranch) =>

@@ -19,7 +19,7 @@ export type BranchListItem = {
 };
 
 /** In English the trimmed `addressEn` when filled, otherwise the Arabic `address`. */
-function localAddress(b: BranchListItem, locale: Locale): string | null {
+export function localAddress(b: Pick<BranchListItem, "address" | "addressEn">, locale: Locale): string | null {
   if (locale === "en") {
     const en = b.addressEn?.trim();
     if (en) return en;

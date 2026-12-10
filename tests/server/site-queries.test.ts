@@ -182,10 +182,10 @@ describe("listSiteTimetable", () => {
 });
 
 describe("listSiteBranches and branch visibility (runs last: it mutates branches)", () => {
-  it("lists both branches with exactly the public keys", async () => {
+  it("lists both branches with exactly the public keys (the phones show on the links page)", async () => {
     const list = await listSiteBranches(fx.db);
     expect(list.map((b) => b.code).sort()).toEqual(["miami", "seouf"]);
-    expect(Object.keys(list[0]).sort()).toEqual(["address", "addressEn", "code", "id", "mapUrl", "name", "nameEn"]);
+    expect(Object.keys(list[0]).sort()).toEqual(["address", "addressEn", "code", "id", "mapUrl", "name", "nameEn", "phones"]);
     expect(list.find((b) => b.code === "miami")?.mapUrl).toBe("https://maps.app.goo.gl/abc");
   });
 

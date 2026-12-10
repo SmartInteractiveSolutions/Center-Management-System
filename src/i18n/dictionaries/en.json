@@ -20,13 +20,15 @@
       "siteTimetable": "Timetable",
       "students": "Students",
       "parents": "Parents",
-      "newTerm": "New term"
+      "newTerm": "New term",
+      "siteLinks": "Saqr Center links"
     },
     "descriptions": {
       "home": "Saqr Educational Center: great teachers, clear schedules, and a branch near you.",
       "siteBranches": "The branches of Saqr Educational Center, with their addresses and map links.",
       "siteTeachers": "Meet the teachers at each branch and the subjects they teach.",
-      "siteTimetable": "Group times at each branch: subject, level, teacher, days and time."
+      "siteTimetable": "Group times at each branch: subject, level, teacher, days and time.",
+      "siteLinks": "Links of Saqr Educational Center: WhatsApp, Facebook, Instagram, TikTok, YouTube and branch phone numbers."
     }
   },
   "notFound": {
@@ -137,6 +139,7 @@
       "prefixUsed": "A branch used that prefix before. Pick another so no student ID is reused.",
       "codeFormat": "Code: 2–30 lowercase letters, digits or dashes, starting with a letter.",
       "prefixFormat": "Prefix: 1–3 capital letters.",
+      "httpsUrl": "Enter a link that starts with https.",
       "mapUrl": "Paste a Google Maps link that starts with https.",
       "capacityRange": "Capacity must be 1–500 students.",
       "roomBusy": "{room} is booked on {day} from {from} to {to} by {group}.",
@@ -265,6 +268,33 @@
         "empty": "No subjects yet.",
         "deleteTitle": "Delete this subject?",
         "deleteBody": "The subject {name} will be deleted. A subject used by a group or a teacher can't be deleted."
+      },
+      "socialLinks": {
+        "title": "Social links",
+        "description": "These show on the links page that the QR code on the back of the card opens. Change them any time without reprinting the cards.",
+        "add": "Add a link",
+        "addTitle": "Add a link",
+        "editTitle": "Edit link",
+        "editDescription": "Change the link's name, type or address.",
+        "label": "Link name",
+        "labelHint": "For example \"Grade 12 channel\" or \"Facebook page\". It shows as you type it.",
+        "kind": "Type",
+        "url": "Address",
+        "urlHint": "Must start with https.",
+        "empty": "No links yet.",
+        "open": "Open link",
+        "moveUp": "Move up",
+        "moveDown": "Move down",
+        "deleteTitle": "Delete this link?",
+        "deleteBody": "The link {name} will be removed from the links page.",
+        "kinds": {
+          "whatsapp": "WhatsApp",
+          "tiktok": "TikTok",
+          "facebook": "Facebook",
+          "instagram": "Instagram",
+          "youtube": "YouTube",
+          "website": "Website"
+        }
       }
     },
     "rooms": {
@@ -1042,6 +1072,15 @@
     "footer": {
       "rights": "Saqr Educational Center. All rights reserved.",
       "nav": "Site links"
+    },
+    "links": {
+      "title": "Our links",
+      "lead": "Follow us and reach us on these pages and numbers.",
+      "empty": "No links yet",
+      "branches": "Our branches",
+      "call": "Call: {phone}",
+      "noContact": "The branch details will appear here soon.",
+      "list": "Social links"
     }
   },
   "studentsExport": {

@@ -63,7 +63,11 @@ export type ActivityAction =
   | "login.deactivate"
   | "term_cleanup.start"
   | "term_cleanup.undo"
-  | "term_cleanup.purge";
+  | "term_cleanup.purge"
+  | "social_link.create"
+  | "social_link.update"
+  | "social_link.delete"
+  | "social_link.move";
 
 export type ActivityEntry = {
   actor: Actor | null;

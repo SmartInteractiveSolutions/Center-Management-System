@@ -2,8 +2,16 @@
 
 import { db } from "@/db/client";
 import type { ActionResult } from "@/lib/action-result";
+import { hasAllPermissions } from "@/lib/permissions";
+import type { Actor } from "@/server/actor";
 import { authorize, parseId, runAction } from "@/server/guard";
 import { refreshSite } from "@/server/site/cached";
+import {
+  createSocialLink,
+  deleteSocialLink,
+  moveSocialLink,
+  updateSocialLink,
+} from "@/server/site/social-links";
 import { createLevel, deleteLevel, updateLevel } from "@/server/setup/levels";
 import { createSubject, deleteSubject, updateSubject } from "@/server/setup/subjects";
 
@@ -81,6 +89,53 @@ export async function deleteSubjectAction(id: string): Promise<ActionResult> {
   return runAction(async () => {
     const { actor, scope } = await authorize("levels.delete");
     await deleteSubject(db, actor, scope, parseId(id));
+    refreshSite();
+  });
+}
+
+/** Owner, manager and developer: the roles that hold every permission (the service checks the same rule). */
+const canManageLinks = (actor: Actor) => hasAllPermissions(actor.role);
+
+function linkFields(form: FormData) {
+  return { label: text(form, "label"), url: text(form, "url"), kind: text(form, "kind") };
+}
+
+export async function createSocialLinkAction(
+  _prev: ActionResult<unknown> | null,
+  form: FormData,
+): Promise<ActionResult<{ id: string }>> {
+  return runAction(async () => {
+    const { actor } = await authorize(canManageLinks);
+    const result = await createSocialLink(db, actor, linkFields(form));
+    refreshSite();
+    return result;
+  });
+}
+
+export async function updateSocialLinkAction(
+  id: string,
+  _prev: ActionResult<unknown> | null,
+  form: FormData,
+): Promise<ActionResult> {
+  return runAction(async () => {
+    const { actor } = await authorize(canManageLinks);
+    await updateSocialLink(db, actor, parseId(id), linkFields(form));
+    refreshSite();
+  });
+}
+
+export async function deleteSocialLinkAction(id: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { actor } = await authorize(canManageLinks);
+    await deleteSocialLink(db, actor, parseId(id));
+    refreshSite();
+  });
+}
+
+export async function moveSocialLinkAction(id: string, direction: "up" | "down"): Promise<ActionResult> {
+  return runAction(async () => {
+    const { actor } = await authorize(canManageLinks);
+    await moveSocialLink(db, actor, parseId(id), direction === "up" ? "up" : "down");
     refreshSite();
   });
 }

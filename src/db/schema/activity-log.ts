@@ -14,5 +14,9 @@ export const activityLog = pgTable(
     details: jsonb("details").notNull().default({}),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index("activity_log_center_created_idx").on(table.centerId, table.createdAt)],
+  (table) => [
+    index("activity_log_center_created_idx").on(table.centerId, table.createdAt),
+    // Serves a record's history tab (entity + id, newest first).
+    index("activity_log_entity_idx").on(table.entity, table.entityId, table.createdAt),
+  ],
 );
