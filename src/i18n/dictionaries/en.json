@@ -282,7 +282,6 @@
         "url": "Address",
         "urlHint": "Must start with https.",
         "empty": "No links yet.",
-        "open": "Open link",
         "moveUp": "Move up",
         "moveDown": "Move down",
         "deleteTitle": "Delete this link?",
@@ -1074,7 +1073,6 @@
       "nav": "Site links"
     },
     "links": {
-      "title": "Our links",
       "lead": "Follow us and reach us on these pages and numbers.",
       "empty": "No links yet",
       "branches": "Our branches",

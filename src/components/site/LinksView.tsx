@@ -6,6 +6,7 @@ import type { Locale } from "@/i18n/config";
 import type { Dictionary } from "@/i18n/get-dictionary";
 import { interpolate } from "@/i18n/interpolate";
 import { localName } from "@/i18n/local-name";
+import { splitBranchPhones } from "@/lib/phone";
 
 /** The fields of a link this view reads (`SocialLink` from `@/server/site/social-links` fits it). */
 export type LinkItem = { id: string; label: string; url: string; kind: SocialIconKind };
@@ -15,25 +16,12 @@ export type LinksBranch = Pick<BranchListItem, "id" | "name" | "nameEn" | "addre
   phones: string | null;
 };
 
-/** The Arabic-Indic digits U+0660..U+0669, as code points (no Arabic text in code). */
-const ARABIC_INDIC_ZERO = 0x0660;
-
-/**
- * The numbers in a branch's free-text phones field (split on a comma, an Arabic comma or semicolon, `;`, `/`, `|`,
- * a line break or a spaced dash), each with its text as typed and a `tel:` target of digits
- * and a leading `+`.
- */
+/** The numbers of a branch with a `tel:` target (digits only; `+` kept when typed first). */
 export function branchPhones(raw: string | null): { text: string; href: string }[] {
-  if (!raw) return [];
-  const out: { text: string; href: string }[] = [];
-  for (const part of raw.split(/[,\u060C;\u061B/|\n]+|\s-\s/)) {
-    const text = part.trim();
-    const latin = text.replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - ARABIC_INDIC_ZERO));
-    const digits = latin.replace(/\D/g, "");
-    if (digits.length < 5) continue;
-    out.push({ text, href: `tel:${latin.trimStart().startsWith("+") ? "+" : ""}${digits}` });
-  }
-  return out;
+  return splitBranchPhones(raw).map((p) => ({
+    text: p.text,
+    href: `tel:${p.text.trimStart().startsWith("+") ? "+" : ""}${p.digits}`,
+  }));
 }
 
 /** The page's top: the emblem, the centre's name (the page's `h1`) and a short line. Static. */
@@ -86,7 +74,7 @@ export function LinksView({
               <a
                 href={link.url}
                 target="_blank"
-                rel="noopener"
+                rel="noopener noreferrer"
                 className="flex min-h-14 w-full items-center gap-4 rounded-2xl bg-white px-5 py-3 text-lg font-bold text-espresso shadow-[0_6px_18px_rgba(60,30,10,.1)] ring-1 ring-brown-500/15 outline-none transition-shadow hover:shadow-[0_10px_26px_rgba(60,30,10,.16)] focus-visible:ring-3 focus-visible:ring-ring/60"
               >
                 <SocialIcon kind={link.kind} className="size-7 shrink-0 text-brown-500" />

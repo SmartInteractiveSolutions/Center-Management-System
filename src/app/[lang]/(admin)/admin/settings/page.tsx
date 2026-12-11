@@ -36,12 +36,12 @@ async function Settings() {
   const guard = await guardPage("levels.view");
   if (!guard) return <AdminNotFound />;
   const { actor, scope } = guard;
-  const [levels, subjects] = await Promise.all([
+  // The centre-wide social links: owner, manager and developer only.
+  const [levels, subjects, links] = await Promise.all([
     listLevels(db, actor, scope),
     listSubjects(db, actor, scope),
+    hasAllPermissions(actor.role) ? listSocialLinks(db) : Promise.resolve([]),
   ]);
-  // The centre-wide social links: owner, manager and developer only.
-  const links = hasAllPermissions(actor.role) ? await listSocialLinks(db) : [];
   const dict = await getDictionary(await currentLocale());
   const canAdd = scope.kind === "one";
   const rights = areaRights(actor, "levels");

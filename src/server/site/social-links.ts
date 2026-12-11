@@ -65,6 +65,8 @@ export async function createSocialLink(db: Db, actor: Actor, input: unknown): Pr
   assertCanManage(actor);
   const data = parseInput(schema, input, { maxLengths: MAX });
   return db.transaction(async (tx) => {
+    // Serialises creates, so two of them never take the same position.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('social_links'))`);
     const [{ next }] = await tx
       .select({ next: sql<number>`coalesce(max(${socialLinks.sortOrder}), -1) + 1` })
       .from(socialLinks);
@@ -143,7 +145,8 @@ export async function moveSocialLink(
     const rows = await tx
       .select({ id: socialLinks.id, sortOrder: socialLinks.sortOrder, label: socialLinks.label })
       .from(socialLinks)
-      .orderBy(...ordered);
+      .orderBy(...ordered)
+      .for("update");
     const at = rows.findIndex((r) => r.id === id);
     if (at === -1) throw new NotFoundError();
     const to = direction === "up" ? at - 1 : at + 1;

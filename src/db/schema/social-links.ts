@@ -20,6 +20,7 @@ export const socialLinks = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
+    check("social_links_url_check", sql`${table.url} like 'https://%'`),
     check(
       "social_links_kind_check",
       sql`${table.kind} in ('whatsapp','tiktok','facebook','instagram','youtube','website')`,

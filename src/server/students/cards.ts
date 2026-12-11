@@ -2,9 +2,10 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { cardBatches, centers, codePrefixes, studentCards, students, user } from "@/db/schema";
 import type { Db, Executor } from "@/db/types";
-import { toWesternDigits, parseWholeNumber } from "@/lib/digits";
+import { parseWholeNumber } from "@/lib/digits";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { canAny, canManageCards, requirePermission } from "@/lib/permissions";
+import { splitBranchPhones } from "@/lib/phone";
 import { MAX_CODE_NUMBER, formatStudentCode, parseScannedCode } from "@/lib/student-code";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
@@ -205,21 +206,9 @@ export async function branchCardSummary(db: Db, actor: Actor, scope: CenterScope
   return { blank: row?.blank ?? 0, active: row?.active ?? 0, retired: row?.retired ?? 0 };
 }
 
-/**
- * Separators between the numbers in `centers.phones`: slash, comma, Arabic comma (U+060C),
- * semicolon, Arabic semicolon (U+061B) and newlines. The Arabic marks are built from their
- * code points so no Arabic text lives outside the dictionaries.
- */
-const PHONE_SEPARATORS = new RegExp(`[/,;\r\n${String.fromCharCode(0x060c, 0x061b)}]`);
-
-/** The first number in a branch's phones with 8-15 digits, as digits only; null if none. */
+/** The first number in a branch's phones (8-15 digits), as digits only; null if none. */
 export function firstBranchPhone(phones: string | null): string | null {
-  if (!phones) return null;
-  for (const piece of phones.split(PHONE_SEPARATORS)) {
-    const digits = toWesternDigits(piece).replace(/\D/g, "");
-    if (digits.length >= 8 && digits.length <= 15) return digits;
-  }
-  return null;
+  return splitBranchPhones(phones)[0]?.digits ?? null;
 }
 
 /** What the browser needs to build a batch's print files; another branch's batch is not found. */

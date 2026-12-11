@@ -6,6 +6,7 @@ CREATE TABLE "social_links" (
 	"sort_order" integer DEFAULT 0 NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "social_links_url_check" CHECK ("social_links"."url" like 'https://%'),
 	CONSTRAINT "social_links_kind_check" CHECK ("social_links"."kind" in ('whatsapp','tiktok','facebook','instagram','youtube','website'))
 );
 --> statement-breakpoint

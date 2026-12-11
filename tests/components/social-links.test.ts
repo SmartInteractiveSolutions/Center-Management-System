@@ -81,7 +81,7 @@ describe("links page", () => {
       const a = anchors.find((x) => x.includes(`href="${l.url}"`));
       expect(a, l.url).toBeDefined();
       expect(a).toContain('target="_blank"');
-      expect(a).toContain('rel="noopener"');
+      expect(a).toContain('rel="noopener noreferrer"');
       expect(html).toContain(`<bdi>${l.label}</bdi>`);
     }
     expect(html).toContain('data-kind="whatsapp"');
@@ -101,9 +101,10 @@ describe("links page", () => {
 
   it("splits phones and builds tel targets, Arabic digits and a plus included", () => {
     expect(branchPhones(null)).toEqual([]);
-    expect(branchPhones("٠١٠٠٠٠٠٠٠٠١ ، +20 10 0000 0002 / 123")).toEqual([
+    expect(branchPhones("٠١٠٠٠٠٠٠٠٠١ ، +20 10 0000 0002 / 123 ; 03/5500161")).toEqual([
       { text: "٠١٠٠٠٠٠٠٠٠١", href: "tel:01000000001" },
       { text: "+20 10 0000 0002", href: "tel:+201000000002" },
+      { text: "03/5500161", href: "tel:035500161" },
     ]);
   });
 

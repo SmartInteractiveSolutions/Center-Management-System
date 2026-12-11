@@ -1,5 +1,5 @@
 {
-  "id": "e1d6ae23-4711-4085-b3f3-3d1483a879db",
+  "id": "e817b4de-22b8-44f7-ae65-9ccdca0e2ece",
   "prevId": "6edf4377-5565-4c62-bc67-e0fde2488d41",
   "version": "7",
   "dialect": "postgresql",
@@ -3209,6 +3209,10 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
+        "social_links_url_check": {
+          "name": "social_links_url_check",
+          "value": "\"social_links\".\"url\" like 'https://%'"
+        },
         "social_links_kind_check": {
           "name": "social_links_kind_check",
           "value": "\"social_links\".\"kind\" in ('whatsapp','tiktok','facebook','instagram','youtube','website')"

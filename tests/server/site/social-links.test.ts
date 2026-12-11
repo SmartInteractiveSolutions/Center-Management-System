@@ -99,6 +99,22 @@ describe("social links service", () => {
     expect(await listSocialLinks(fx.db)).toEqual([]);
   });
 
+  it("rejects a bad url on the update path too, leaving the link unchanged", async () => {
+    const { id } = await createSocialLink(fx.db, owner, link({ label: "keep" }));
+    for (const url of ["http://a.example", "javascript:alert(1)", "data:text/html,x", `https://a.example/${"x".repeat(490)}`]) {
+      expect(Object.keys((await fieldError(updateSocialLink(fx.db, owner, id, link({ url })))) ?? {})).toEqual(["url"]);
+    }
+    expect((await listSocialLinks(fx.db)).map((l) => [l.label, l.url])).toEqual([["keep", "https://wa.me/201000000000"]]);
+    expect((await logs()).filter((r) => r.action === "social_link.update")).toEqual([]);
+    await deleteSocialLink(fx.db, owner, id);
+  });
+
+  it("the database itself refuses a url that is not https", async () => {
+    await expect(
+      fx.db.insert(socialLinks).values({ label: "x", url: "http://a.example", kind: "website" }),
+    ).rejects.toThrow();
+  });
+
   it("rejects an unknown kind", async () => {
     expect(Object.keys((await fieldError(createSocialLink(fx.db, owner, link({ kind: "myspace" })))) ?? {})).toEqual(["kind"]);
   });
