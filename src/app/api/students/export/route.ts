@@ -1,4 +1,5 @@
 import ExcelJS from "exceljs";
+import { unstable_rethrow } from "next/navigation";
 import { db } from "@/db/client";
 import type { Locale } from "@/i18n/config";
 import { getDictionary, type Dictionary } from "@/i18n/get-dictionary";
@@ -103,6 +104,8 @@ export async function GET(request: Request): Promise<Response> {
       },
     });
   } catch (err) {
+    // Next's prerender bail-out (headers() during the build) is not a failure: let it through.
+    unstable_rethrow(err);
     if (err instanceof AppError) return notFound();
     logServerError("students export", err);
     return new Response(null, { status: 500, headers: { "Cache-Control": NO_STORE } });
