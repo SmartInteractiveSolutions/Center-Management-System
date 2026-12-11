@@ -176,16 +176,16 @@ describe("startTermCleanup", () => {
     const expected = { students: 5, parents: 5, enrollments: 1, cards: 5, studentLogins: 3, parentLogins: 1 };
     expect(await termCleanupPreview(fx.db, owner, miami)).toEqual(expected);
     // Visible before: the four not deleted (inactive included) and the dashboard's three active ones.
-    expect(await listStudents(fx.db, owner, miami)).toHaveLength(4);
+    expect((await listStudents(fx.db, owner, miami)).rows).toHaveLength(4);
     expect(await dashboardCounts(fx.db, miami)).toEqual({ students: 3 });
 
     const before = Date.now();
     const id = await start(w);
 
     // Hidden from every list, search, roster, count and lookup.
-    expect(await listStudents(fx.db, owner, miami)).toEqual([]);
-    expect(await listStudents(fx.db, owner, miami, { status: "deleted" })).toEqual([]);
-    expect(await listParents(fx.db, owner, miami)).toEqual([]);
+    expect((await listStudents(fx.db, owner, miami)).rows).toEqual([]);
+    expect((await listStudents(fx.db, owner, miami, { status: "deleted" })).rows).toEqual([]);
+    expect((await listParents(fx.db, owner, miami)).rows).toEqual([]);
     for (const s of miamiStudents(w)) {
       expect(await searchStudents(fx.db, owner, miami, s.code)).toEqual({ exact: null, results: [] });
       expect(await lookupCard(fx.db, owner, miami, s.code)).toEqual({
@@ -245,7 +245,7 @@ describe("startTermCleanup", () => {
     expect(await listTermCleanups(fx.db, owner, w.seouf)).toEqual([]);
 
     // Seouf untouched.
-    expect((await listStudents(fx.db, owner, w.seouf)).map((s) => s.id)).toEqual([w.seoufStudent.id]);
+    expect((await listStudents(fx.db, owner, w.seouf)).rows.map((s) => s.id)).toEqual([w.seoufStudent.id]);
     expect(await cardOf(w, w.seoufStudent.code)).toMatchObject({ status: "active", studentId: w.seoufStudent.id });
     expect((await userRow(w, w.seoufLogin)).banned).not.toBe(true);
     expect(await fx.db.select().from(session).where(eq(session.userId, w.seoufLogin))).toHaveLength(1);
@@ -276,7 +276,7 @@ describe("startTermCleanup", () => {
     expect((allErr as ForbiddenError).payload.code).toBe("chooseBranch");
     expect(await failure(termCleanupPreview(fx.db, owner, w.all))).toBeInstanceOf(ForbiddenError);
     expect(await fx.db.select().from(termCleanups)).toEqual([]);
-    expect(await listStudents(fx.db, owner, miami)).toHaveLength(4);
+    expect((await listStudents(fx.db, owner, miami)).rows).toHaveLength(4);
 
     // The English name works too, trimmed; a manager may run it.
     await fx.db.update(centers).set({ nameEn: "Miami" }).where(eq(centers.id, fx.miamiId));
@@ -318,7 +318,7 @@ describe("startTermCleanup", () => {
     );
     expect((old as ValidationError).payload.code).toBe("cardRetired");
     expect(await cardOf(w, w.active.code)).toMatchObject({ status: "retired", retiredReason: "term", studentId: w.active.id });
-    expect((await listStudents(fx.db, owner, miami)).map((s) => s.id)).toEqual([result.id]);
+    expect((await listStudents(fx.db, owner, miami)).rows.map((s) => s.id)).toEqual([result.id]);
     expect(await groupRoster(fx.db, owner, miami, w.groupId)).toHaveLength(1);
     expect(await dashboardCounts(fx.db, miami)).toEqual({ students: 1 });
   });
@@ -334,10 +334,10 @@ describe("undoTermCleanup", () => {
 
     expect(await fx.db.select().from(students).where(eq(students.cleanupId, id))).toEqual([]);
     expect(await fx.db.select().from(parents).where(eq(parents.cleanupId, id))).toEqual([]);
-    expect(await listStudents(fx.db, owner, miami)).toHaveLength(4);
-    expect((await listStudents(fx.db, owner, miami, { status: "inactive" })).map((s) => s.id)).toEqual([w.inactive.id]);
-    expect((await listStudents(fx.db, owner, miami, { status: "deleted" })).map((s) => s.id)).toEqual([w.deleted.id]);
-    expect(await listParents(fx.db, owner, miami)).toHaveLength(4);
+    expect((await listStudents(fx.db, owner, miami)).rows).toHaveLength(4);
+    expect((await listStudents(fx.db, owner, miami, { status: "inactive" })).rows.map((s) => s.id)).toEqual([w.inactive.id]);
+    expect((await listStudents(fx.db, owner, miami, { status: "deleted" })).rows.map((s) => s.id)).toEqual([w.deleted.id]);
+    expect((await listParents(fx.db, owner, miami)).rows).toHaveLength(4);
     const [gone] = await fx.db.select().from(parents).where(eq(parents.id, w.deletedParentId));
     expect(gone.deletedAt).not.toBeNull();
     expect(await dashboardCounts(fx.db, miami)).toEqual({ students: 3 });
@@ -368,9 +368,9 @@ describe("undoTermCleanup", () => {
     // Undoing twice changes nothing; an undone clean-up is never purged; a new one may start.
     await undoTermCleanup(fx.db, owner, miami, id);
     expect(await purgeTermCleanups(fx.db, new Date(Date.now() + 8 * DAY))).toEqual({ purged: 0, failed: 0 });
-    expect(await listStudents(fx.db, owner, miami)).toHaveLength(4);
+    expect((await listStudents(fx.db, owner, miami)).rows).toHaveLength(4);
     await start(w);
-    expect(await listStudents(fx.db, owner, miami)).toEqual([]);
+    expect((await listStudents(fx.db, owner, miami)).rows).toEqual([]);
   });
 
   it("a student made inactive keeps its own ban through start and undo", async () => {
@@ -423,7 +423,7 @@ describe("undoTermCleanup", () => {
       .where(eq(students.id, back.id));
     await updateParent(fx.db, owner, miami, newFamily.id, { name: "أسرة أحمد", phone: "01011110055" });
     await undoTermCleanup(fx.db, owner, miami, id);
-    expect(await listStudents(fx.db, owner, miami)).toHaveLength(5);
+    expect((await listStudents(fx.db, owner, miami)).rows).toHaveLength(5);
   });
 
   it("undo after purgeAfter → undoExpired", async () => {
@@ -527,6 +527,75 @@ describe("purgeTermCleanups", () => {
     );
     const batch = await createCardBatch(fx.db, owner, miami, { count: 2 });
     expect(batch.firstCode).toBe(`M-${String(highest + 1).padStart(6, "0")}`);
+  });
+
+  it("the purge scrubs names and usernames from the log of everyone it erased; the rows, ids and actions stay", async () => {
+    const w = await world();
+    const { fx, owner, miami } = w;
+    const id = await start(w);
+    const [row] = await fx.db.select().from(termCleanups).where(eq(termCleanups.id, id));
+    // A family that came back in the window, and Seouf, keep their names.
+    const [fresh] = (await makeBatch(fx, "miami", 1)).codes;
+    const back = await registerStudent(fx.db, owner, miami, {
+      code: fresh,
+      fullName: "أحمد",
+      levelId: w.active.levelId,
+      parent: { mode: "new", name: "أسرة أحمد", phone: "01011110001" },
+      groups: [],
+    });
+    const [family] = await fx.db.select({ id: students.parentId }).from(students).where(eq(students.id, w.active.id));
+    const logged = (entity: string, entityId: string, details: Record<string, unknown>) => ({
+      centerId: fx.miamiId,
+      action: "test.note",
+      entity,
+      entityId,
+      details,
+    });
+    await fx.db.insert(activityLog).values([
+      logged("student", w.active.id, { code: w.active.code, name: "أحمد", groups: 1 }),
+      logged("parent", family.id, { name: "أسرة أحمد" }),
+      logged("student", w.deleted.id, { kind: "student", username: "kid.deleted" }),
+      logged("account", w.parentLogin, { username: "dad.active", name: "أسرة أحمد" }),
+      { ...logged("student", w.seoufStudent.id, { name: "سيف" }), centerId: fx.seoufId },
+    ]);
+    const before = await fx.db.select().from(activityLog);
+
+    expect(await purgeTermCleanups(fx.db, row.purgeAfter)).toEqual({ purged: 1, failed: 0 });
+    const after = new Map((await fx.db.select().from(activityLog)).map((r) => [r.id, r]));
+    // Every row is kept (plus the purge's own), with its ids and action.
+    expect(after.size).toBe(before.length + 1);
+    const erased = new Set([
+      ...miamiStudents(w).map((s) => s.id),
+      family.id,
+      w.deletedParentId,
+      w.activeLogin,
+      w.parentLogin,
+      w.deletedLogin,
+      w.deactivatedLogin,
+    ]);
+    let scrubbed = 0;
+    for (const b of before) {
+      const a = after.get(b.id)!;
+      expect(a).toMatchObject({ action: b.action, entity: b.entity, entityId: b.entityId, centerId: b.centerId });
+      const { name, username, ...rest } = b.details as Record<string, unknown>;
+      const personal = name !== undefined || username !== undefined;
+      if (erased.has(b.entityId ?? "") && b.entity !== "term_cleanup") {
+        expect(a.details, `${b.action} ${b.entity}`).toEqual(rest);
+        if (personal) scrubbed++;
+      } else {
+        expect(a.details, `${b.action} ${b.entity}`).toEqual(b.details);
+      }
+    }
+    // The inserted rows, plus the services' own (deleting the family «ولي محذوف», the deactivated login).
+    expect(scrubbed).toBeGreaterThanOrEqual(6);
+    const text = JSON.stringify([...after.values()].filter((r) => erased.has(r.entityId ?? "")).map((r) => r.details));
+    for (const gone of ["ولي محذوف", "kid.deleted", "kid.deactivated", "dad.active", "أسرة أحمد"]) {
+      expect(text).not.toContain(gone);
+    }
+    // The returning family's own log still names it; Seouf's row is untouched.
+    const backLog = [...after.values()].filter((r) => r.entityId === back.id);
+    expect(backLog[0]?.details).toMatchObject({ name: "أحمد" });
+    expect([...after.values()].find((r) => r.entityId === w.seoufStudent.id)?.details).toEqual({ name: "سيف" });
   });
 
   it("one clean-up that fails is logged and rolled back; the others are still purged, and it is retried next run", async () => {

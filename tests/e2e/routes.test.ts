@@ -155,6 +155,7 @@ describe.skipIf(!BASE)(
           "admin/staff",
           "admin/branches",
           "admin/settings",
+          "admin/new-term",
           "admin/account/password",
         ];
         for (const area of signedOutPaths) {

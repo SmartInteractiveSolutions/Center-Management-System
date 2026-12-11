@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
 import { AdminNotFound } from "@/components/AdminNotFound";
+import { ParentsPageHeader } from "@/components/parents/ParentHeaders";
 import { ParentsList } from "@/components/parents/ParentsList";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,6 +11,7 @@ import { db } from "@/db/client";
 import { DEFAULT_LOCALE, isLocale, localizePath } from "@/i18n/config";
 import { currentLocale } from "@/i18n/current-locale";
 import { getDictionary } from "@/i18n/get-dictionary";
+import { can } from "@/lib/permissions";
 import { guardPage } from "@/server/guard";
 import { listParents } from "@/server/students/parents";
 
@@ -21,7 +23,7 @@ export async function generateMetadata({
   return { title: dict.meta.titles.parents };
 }
 
-/** Parents with search and a "no students" filter. The shell is static; the guard and the data sit under Suspense (see layout). */
+/** Parents with search, a "no students" filter and «ولي أمر جديد». The shell is static; the guard and the data sit under Suspense (see layout). */
 export default function ParentsPage({ searchParams }: Pick<PageProps<"/[lang]/admin/parents">, "searchParams">) {
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-5 md:px-8 md:py-8">
@@ -47,13 +49,11 @@ async function Parents({ searchParams }: Pick<PageProps<"/[lang]/admin/parents">
   const sp = await searchParams;
   const filters = { q: first(sp.q)?.trim().slice(0, 80) ?? "", withoutStudents: first(sp.without) === "1" };
   const filtered = !!(filters.q || filters.withoutStudents);
-  const rows = await listParents(db, actor, scope, filters);
+  const { rows, truncated } = await listParents(db, actor, scope, filters);
 
   return (
     <section aria-labelledby="parents-heading" className="flex flex-col gap-4">
-      <h1 id="parents-heading" className="text-2xl font-black">
-        {s.title}
-      </h1>
+      <ParentsPageHeader title={s.title} canAdd={can(actor, "parents.add")} canWrite={scope.kind === "one"} />
 
       <form
         method="get"
@@ -99,7 +99,7 @@ async function Parents({ searchParams }: Pick<PageProps<"/[lang]/admin/parents">
       {rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">{filtered ? s.emptyFiltered : s.empty}</p>
       ) : (
-        <ParentsList rows={rows} locale={locale} t={s} showBranch={scope.kind === "all"} />
+        <ParentsList rows={rows} locale={locale} t={s} showBranch={scope.kind === "all"} truncated={truncated} />
       )}
     </section>
   );

@@ -6,6 +6,8 @@ import { StudentsList, resolveSearchScan } from "@/components/students/StudentsL
 import { I18nProvider } from "@/i18n/I18nProvider";
 import ar from "@/i18n/dictionaries/ar.json";
 import en from "@/i18n/dictionaries/en.json";
+import { formatNumber } from "@/i18n/format";
+import { interpolate } from "@/i18n/interpolate";
 import { groupDisplayName } from "@/lib/group-name";
 import type { StudentRow } from "@/server/students/student-reads";
 
@@ -188,6 +190,14 @@ describe.each(["ar", "en"] as const)("StudentsList (%s)", (locale) => {
     expect(filtered).toContain(s.emptyFiltered);
     expect(filtered).toContain("<bdi>سلمى</bdi>");
     expect(filtered).toContain(`>${s.clearSearch}</a>`);
+  });
+
+  it("says the list stops at 200 only when more matched, with the number formatted for the language", () => {
+    const rows = Array.from({ length: 200 }, (_, i) => row({ id: `s${i}` }));
+    const line = interpolate(s.truncated, { count: formatNumber(200, locale) });
+    expect(list({ rows }, locale)).not.toContain(line);
+    expect(list({ rows, truncated: true }, locale)).toContain(line);
+    expect(line).toContain(locale === "en" ? "Showing the first 200" : "بيظهر أول 200");
   });
 
   it("has level, group and status filters for one branch, and only status in all branches", () => {

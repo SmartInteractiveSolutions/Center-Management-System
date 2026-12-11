@@ -17,7 +17,7 @@ export type LinksBranch = Pick<BranchListItem, "id" | "name" | "nameEn" | "addre
 };
 
 /** The numbers of a branch with a `tel:` target (digits only; `+` kept when typed first). */
-export function branchPhones(raw: string | null): { text: string; href: string }[] {
+export function phoneLinks(raw: string | null): { text: string; href: string }[] {
   return splitBranchPhones(raw).map((p) => ({
     text: p.text,
     href: `tel:${p.text.trimStart().startsWith("+") ? "+" : ""}${p.digits}`,
@@ -97,7 +97,7 @@ export function LinksView({
           </h2>
           <ul className="flex flex-col gap-4">
             {branches.map((b) => {
-              const phones = branchPhones(b.phones);
+              const phones = phoneLinks(b.phones);
               const address = localAddress(b, locale);
               return (
                 <li

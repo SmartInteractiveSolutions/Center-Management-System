@@ -58,7 +58,7 @@ async function Students({ searchParams }: Pick<PageProps<"/[lang]/admin/students
     status: STATUSES.find((x) => x === status) ?? "",
   };
 
-  const [rows, options] = await Promise.all([
+  const [{ rows, truncated }, options] = await Promise.all([
     listStudents(db, actor, scope, {
       q: filters.q,
       levelId: filters.levelId || undefined,
@@ -71,6 +71,7 @@ async function Students({ searchParams }: Pick<PageProps<"/[lang]/admin/students
   return (
     <StudentsList
       rows={rows}
+      truncated={truncated}
       filters={filters}
       levels={options.levels}
       groups={options.groups}

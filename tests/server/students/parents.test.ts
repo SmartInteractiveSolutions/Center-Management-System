@@ -174,15 +174,36 @@ describe("listParents and getParent", () => {
     const none = await makeParent(fx, "miami", { name: "زين وحيد", phone: "01088880004" });
 
     const names = async (withoutStudents?: boolean) =>
-      (await listParents(fx.db, parentViewer, miami, { q: "زين", withoutStudents })).map((p) => p.id);
+      (await listParents(fx.db, parentViewer, miami, { q: "زين", withoutStudents })).rows.map((p) => p.id);
     expect((await names()).sort()).toEqual([withKid.id, onlyDeleted.id, onlyHidden.id, none.id].sort());
     expect((await names(true)).sort()).toEqual([onlyDeleted.id, onlyHidden.id, none.id].sort());
 
-    const rows = await listParents(fx.db, parentViewer, miami, { q: "0108888 0001" });
+    const rows = (await listParents(fx.db, parentViewer, miami, { q: "0108888 0001" })).rows;
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ id: withKid.id, phone: "01088880001", studentCount: 1 });
-    expect(await listParents(fx.db, parentViewer, seouf, { q: "زين" })).toEqual([]);
+    expect((await listParents(fx.db, parentViewer, seouf, { q: "زين" })).rows).toEqual([]);
     expect(await failure(listParents(fx.db, plain, miami, {}))).toBeInstanceOf(ForbiddenError);
+  });
+
+  it("listParents shows at most 200 and says when more matched: 200 is the whole list, 201 is truncated", async () => {
+    const more = (from: number, to: number) =>
+      fx.db.insert(parents).values(
+        Array.from({ length: to - from }, (_, i) => ({
+          centerId: fx.miamiId,
+          name: `عيلة كبيرة ${String(from + i).padStart(3, "0")}`,
+          phone: `0155${String(from + i).padStart(7, "0")}`,
+        })),
+      );
+    await more(0, 200);
+    const page = await listParents(fx.db, parentViewer, miami, { q: "عيلة كبيرة" });
+    expect(page.rows).toHaveLength(200);
+    expect(page.truncated).toBe(false);
+
+    await more(200, 201);
+    const over = await listParents(fx.db, parentViewer, miami, { q: "عيلة كبيرة" });
+    expect(over.rows).toHaveLength(200);
+    expect(over.truncated).toBe(true);
+    expect(over.rows.at(-1)?.name).toBe("عيلة كبيرة 199");
   });
 
   it("getParent lists the children and the login; another branch's parent is not found", async () => {

@@ -40,6 +40,6 @@ export async function getBatchPrintDataAction(batchId: string): Promise<ActionRe
 export async function lookupCardAction(raw: string): Promise<ActionResult<CardLookup>> {
   return runQuery(async () => {
     const { actor, scope } = await authorize((a) => can(a, "students.view") || can(a, "students.add"));
-    return lookupCard(db, actor, scope, raw);
+    return lookupCard(db, actor, scope, typeof raw === "string" ? raw.slice(0, 40) : "");
   });
 }

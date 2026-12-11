@@ -99,4 +99,52 @@ describe("student search controller", () => {
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
     expect(calls).toHaveLength(2);
   });
+
+  it("lookupCode: a student ID with no student in the branch is notFound, so the panel says so instead of staying silent", async () => {
+    const { calls, controller, found } = setup();
+    const pending = controller.lookupCode("M-000999");
+    expect(calls.map((c) => c.q)).toEqual(["M-000999"]);
+    calls[0].resolve(miss);
+    await expect(pending).resolves.toEqual({ kind: "notFound", q: "M-000999" });
+    expect(found.at(-1)).toMatchObject({ q: "M-000999", exact: null, failed: false });
+  });
+
+  it("lookupCode: text that isn't a student ID is invalid at once, without asking the server", async () => {
+    const { search, controller } = setup();
+    await expect(controller.lookupCode("M-12")).resolves.toEqual({ kind: "invalid", q: "M-12" });
+    await expect(controller.lookupCode("M-000000")).resolves.toEqual({ kind: "invalid", q: "M-000000" });
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it("lookupCode: a match opens with the code as an ID (an Arabic-layout scan included)", async () => {
+    const { calls, controller } = setup();
+    const scan = `${String.fromCharCode(0x0629)}-000123`; // what the M key types on an Arabic layout
+    const pending = controller.lookupCode(scan);
+    calls[0].resolve(hit("s1"));
+    await expect(pending).resolves.toEqual({
+      kind: "open",
+      exact: { studentId: "s1", retired: false },
+      code: "M-000123",
+    });
+  });
+
+  it("lookupCode: no message after a failed look-up (the list says it failed), a changed box or a closed dialog", async () => {
+    const failed = setup();
+    const p1 = failed.controller.lookupCode("M-000123");
+    failed.calls[0].resolve({ ok: false, error: { code: "unknown" } });
+    await expect(p1).resolves.toBeNull();
+    expect(failed.found.at(-1)).toMatchObject({ failed: true });
+
+    const changed = setup();
+    const p2 = changed.controller.lookupCode("M-000123");
+    changed.controller.type("M-0001");
+    changed.calls[0].resolve(miss);
+    await expect(p2).resolves.toBeNull();
+
+    const closed = setup();
+    const p3 = closed.controller.lookupCode("M-000123");
+    closed.controller.dispose();
+    closed.calls[0].resolve(miss);
+    await expect(p3).resolves.toBeNull();
+  });
 });

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { AdminNotFound } from "@/components/AdminNotFound";
 import { ParentEditor } from "@/components/parents/ParentEditor";
+import { ParentPageHeader } from "@/components/parents/ParentHeaders";
 import { LinkedLogin } from "@/components/students/LinkedLogin";
 import { Badge } from "@/components/ui/badge";
 import { db } from "@/db/client";
@@ -23,7 +24,7 @@ export async function generateMetadata({ params }: Pick<Props, "params">): Promi
   return { title: dict.meta.titles.parents };
 }
 
-/** One family: its children, its name and phones, and its login. The shell is static; the id is read under Suspense. */
+/** One family: its children, its name and phones, its login, and «امسح ولي الأمر». The shell is static; the id is read under Suspense. */
 export default function ParentPage({ params }: Pick<Props, "params">) {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-5 md:px-8 md:py-8">
@@ -59,16 +60,12 @@ async function Parent({ params }: Pick<Props, "params">) {
         {s.back}
       </Link>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <h1 className="me-auto text-2xl font-black">
-          <bdi>{parent.name}</bdi>
-        </h1>
-        {scope.kind === "all" && (
-          <Badge variant="outline">
-            <bdi>{localName({ name: parent.centerName, nameEn: parent.centerNameEn }, locale)}</bdi>
-          </Badge>
-        )}
-      </div>
+      <ParentPageHeader
+        id={parent.id}
+        name={parent.name}
+        branch={scope.kind === "all" ? localName({ name: parent.centerName, nameEn: parent.centerNameEn }, locale) : null}
+        canDelete={can(actor, "parents.delete")}
+      />
 
       <section aria-labelledby="parent-children" className={sectionClass}>
         <h2 id="parent-children" className="text-lg font-bold">

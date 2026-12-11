@@ -9,12 +9,12 @@ import { ScanField } from "@/components/scan/ScanField";
 import { localizePath } from "@/i18n/config";
 import { useI18n } from "@/i18n/I18nProvider";
 import { localName } from "@/i18n/local-name";
-import { formatStudentCode, parseScannedCode } from "@/lib/student-code";
+import { parseScannedCode } from "@/lib/student-code";
 import type { StudentSearchResult } from "@/server/students/search";
 import { cn } from "@/lib/utils";
 import { NamedIcon } from "./icons";
 import { searchPages, type PageEntry } from "./page-search";
-import { createSearchController, type Found } from "./student-search-controller";
+import { createSearchController, type CodeOutcome, type Found } from "./student-search-controller";
 
 export interface SearchEntry extends PageEntry {
   icon: string;
@@ -128,6 +128,8 @@ export function SearchPanel({
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [found, setFound] = useState<Found | null>(null);
+  // A code that opened nothing: said in the panel while the box still holds it.
+  const [notice, setNotice] = useState<Extract<CodeOutcome, { q: string }> | null>(null);
   const [controller] = useState(() =>
     createSearchController({ search: (q) => searchStudentsAction(q), onFound: setFound }),
   );
@@ -140,6 +142,12 @@ export function SearchPanel({
   const students = canSearchStudents && found && found.q === trimmed ? found.results : [];
   const failed = found !== null && found.q === trimmed && found.failed;
   const settled = !canSearchStudents || trimmed === "" || (found !== null && found.q === trimmed);
+  const noticeText =
+    notice && notice.q === trimmed
+      ? notice.kind === "notFound"
+        ? t.search.noStudentWithCode
+        : t.students.lookupInvalid
+      : null;
   const options: Option[] = [
     ...searchPages(entries, query).map((entry): Option => ({ kind: "page", entry })),
     ...students.map((student): Option => ({ kind: "student", student })),
@@ -170,28 +178,34 @@ export function SearchPanel({
     else onOpenStudent({ studentId: option.student.id, retired: false, code: option.student.code });
   }
 
-  /** Opens the student a code resolves to; false when it resolves to none (or the dialog closed). */
-  async function openExact(raw: string): Promise<boolean> {
-    const exact = await controller.resolve(raw);
-    if (!exact || !controller.isActive()) return false;
-    const parsed = parseScannedCode(raw);
-    const code = parsed ? formatStudentCode(parsed.prefix, parsed.number) : raw;
-    onOpenStudent({ studentId: exact.studentId, retired: exact.retired, code });
-    return true;
+  /**
+   * Looks a code up now: opens its student (true), or says why nothing opened. False when
+   * nothing opened, or the dialog closed meanwhile.
+   */
+  async function openCode(code: string): Promise<boolean> {
+    const outcome = await controller.lookupCode(code);
+    if (!controller.isActive()) return false;
+    if (outcome?.kind === "open") {
+      onOpenStudent({ studentId: outcome.exact.studentId, retired: outcome.exact.retired, code: outcome.code });
+      return true;
+    }
+    setNotice(outcome);
+    return false;
   }
 
   async function submit() {
-    // A card scanned (or its ID typed) into Ctrl+K opens that student, not a list.
+    // A card scanned (or its ID typed) into Ctrl+K opens that student (inactive and deleted
+    // ones too), not a list; a student ID that opens nobody says so.
     if (canSearchStudents && parseScannedCode(trimmed)) {
-      if (await openExact(trimmed)) return;
-      if (!controller.isActive()) return;
+      await openCode(trimmed);
+      return;
     }
     if (current >= 0) open(options[current]);
   }
 
   async function onScan(raw: string) {
     const code = raw.trim();
-    if (await openExact(code)) return;
+    if (await openCode(code)) return;
     if (!controller.isActive()) return;
     setQuery(code);
     setActive(0);
@@ -326,7 +340,11 @@ export function SearchPanel({
         })}
       </ul>
 
-      {empty ? (
+      {noticeText ? (
+        <p role="alert" className="px-4 py-10 text-center text-sm font-semibold text-brown-500 dark:text-muted-foreground">
+          {noticeText}
+        </p>
+      ) : empty ? (
         <p
           role="status"
           className="px-4 py-10 text-center text-sm font-semibold text-brown-500 dark:text-muted-foreground"

@@ -2,7 +2,7 @@ import { createElement, type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { SocialLinksSection } from "@/components/settings/SocialLinksManager";
-import { branchPhones, LinksHeader, LinksView, type LinkItem, type LinksBranch } from "@/components/site/LinksView";
+import { phoneLinks, LinksHeader, LinksView, type LinkItem, type LinksBranch } from "@/components/site/LinksView";
 import { SocialIcon } from "@/components/site/SocialIcon";
 import { I18nProvider } from "@/i18n/I18nProvider";
 import ar from "@/i18n/dictionaries/ar.json";
@@ -100,8 +100,8 @@ describe("links page", () => {
   });
 
   it("splits phones and builds tel targets, Arabic digits and a plus included", () => {
-    expect(branchPhones(null)).toEqual([]);
-    expect(branchPhones("٠١٠٠٠٠٠٠٠٠١ ، +20 10 0000 0002 / 123 ; 03/5500161")).toEqual([
+    expect(phoneLinks(null)).toEqual([]);
+    expect(phoneLinks("٠١٠٠٠٠٠٠٠٠١ ، +20 10 0000 0002 / 123 ; 03/5500161")).toEqual([
       { text: "٠١٠٠٠٠٠٠٠٠١", href: "tel:01000000001" },
       { text: "+20 10 0000 0002", href: "tel:+201000000002" },
       { text: "03/5500161", href: "tel:035500161" },

@@ -19,7 +19,16 @@ import { notHiddenStudent, visibleParent, visibleStudent } from "./visible";
 // digits only and are unique among the branch's visible parents.
 
 export const PARENT_NAME_MAX = 80;
+/** The most rows the Students and Parents lists show; past it the page says to search or filter. */
 export const LIST_LIMIT = 200;
+
+/** One page of a list: at most `LIST_LIMIT` rows; `truncated` when more matched. */
+export type ListPage<T> = { rows: T[]; truncated: boolean };
+
+/** Rows fetched with `.limit(LIST_LIMIT + 1)` as a page: the extra row only says there were more. */
+export function toListPage<T>(rows: T[]): ListPage<T> {
+  return rows.length > LIST_LIMIT ? { rows: rows.slice(0, LIST_LIMIT), truncated: true } : { rows, truncated: false };
+}
 
 /**
  * A student's or parent's login. `banned`: it can't sign in; `deactivated`: staff turned it
@@ -246,13 +255,16 @@ const studentCount = sql<number>`(
     and ${students.deletedAt} is null and ${students.cleanupId} is null
 )`.mapWith(Number);
 
-/** The scope's visible parents by name (at most 200); `q` matches the name or a phone. */
+/**
+ * The scope's visible parents by name, at most 200 (`truncated` when more matched); `q`
+ * matches the name or a phone.
+ */
 export async function listParents(
   db: Db,
   actor: Actor,
   scope: CenterScope,
   filter: { q?: string; withoutStudents?: boolean } = {},
-): Promise<ParentRow[]> {
+): Promise<ListPage<ParentRow>> {
   requirePermission(actor, "parents.view");
   const conds: (SQL | undefined)[] = [centerFilter(parents.centerId, scope), visibleParent()];
   if (filter.withoutStudents) conds.push(sql`${studentCount} = 0`);
@@ -263,7 +275,7 @@ export async function listParents(
     );
     conds.push(matches.length ? or(...matches) : sql`false`);
   }
-  return db
+  const rows = await db
     .select({
       id: parents.id,
       centerId: parents.centerId,
@@ -278,7 +290,8 @@ export async function listParents(
     .innerJoin(centers, eq(centers.id, parents.centerId))
     .where(and(...conds))
     .orderBy(asc(parents.name), asc(parents.id))
-    .limit(LIST_LIMIT);
+    .limit(LIST_LIMIT + 1);
+  return toListPage(rows);
 }
 
 /** One visible parent of the scope with its children and login; anything else is not found. */

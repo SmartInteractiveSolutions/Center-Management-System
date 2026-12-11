@@ -60,7 +60,8 @@
       "emptyStudents": "Nothing matches that",
       "scanLabel": "Scan a student card",
       "searching": "Searching…",
-      "failed": "Couldn't search students right now. Try again."
+      "failed": "Couldn't search students right now. Try again.",
+      "noStudentWithCode": "No student with that ID in this branch"
     },
     "theme": {
       "toDark": "Switch to dark mode",
@@ -690,7 +691,7 @@
       "undo": "Undo",
       "undone": "Undone. The students and parents are back.",
       "clashesTitle": "Undo stopped",
-      "clashesBody": "These phone numbers were registered again for a new parent during the new term. Change or delete each new parent first, then press Undo again.",
+      "clashesBody": "These phone numbers were registered again for a new parent during the new term. Open each new parent and change their phone first, then press Undo again.",
       "clashPhone": "Phone {phone} was registered again for a new parent.",
       "findParent": "Find this parent",
       "historyTitle": "Past clean-ups",
@@ -735,6 +736,7 @@
       "clearFilters": "Clear filters",
       "empty": "No students yet. Scan a blank card to register the first one.",
       "emptyFiltered": "No students match.",
+      "truncated": "Showing the first {count} — search or filter to narrow it",
       "listLabel": "Students list",
       "studentId": "Student ID",
       "parentPhone": "Parent's phone",
@@ -901,7 +903,17 @@
       "editNote": "Changes apply to every sibling.",
       "openOtherParent": "Open that parent",
       "inactive": "Inactive",
-      "deleted": "Deleted"
+      "deleted": "Deleted",
+      "truncated": "Showing the first {count} — search or filter to narrow it",
+      "add": "New parent",
+      "addTitle": "New parent",
+      "addDescription": "Name and phone. If another parent in this branch has the number, you'll be told.",
+      "addSubmit": "Add the parent",
+      "added": "Parent added.",
+      "delete": "Delete the parent",
+      "deleteTitle": "Delete this parent?",
+      "deleteBody": "{name} leaves the list and their login stops working. This only works when they have no students.",
+      "deletedDone": "Parent deleted."
     },
     "logins": {
       "studentTitle": "Student's login",
@@ -1100,6 +1112,7 @@
     "status": "Status",
     "active": "Active",
     "inactive": "Inactive",
+    "deleted": "Deleted",
     "parent": "Name",
     "phone": "Phone",
     "phone2": "Second phone",

@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { localizePath } from "@/i18n/config";
 import { fill } from "@/i18n/fill";
+import { formatNumber } from "@/i18n/format";
 import { formatError } from "@/i18n/format-error";
 import { useI18n } from "@/i18n/I18nProvider";
 import { interpolate } from "@/i18n/interpolate";
@@ -179,10 +180,12 @@ function StudentCard({ student, showBranch }: { student: StudentRow; showBranch:
 /**
  * The Students page body. `branchChosen` is false in "All branches": codes then only filter,
  * the level and group filters (one branch's) are hidden, and «طالب جديد» asks for a branch.
+ * `truncated`: more matched than are shown, so a line under the list says to narrow it.
  * `initialScan` is for tests: the state a search-box scan leaves behind.
  */
 export function StudentsList({
   rows,
+  truncated = false,
   filters,
   levels,
   groups,
@@ -193,6 +196,7 @@ export function StudentsList({
   initialScan,
 }: {
   rows: StudentRow[];
+  truncated?: boolean;
   filters: StudentFilters;
   levels: LevelOption[];
   groups: GroupOption[];
@@ -350,6 +354,11 @@ export function StudentsList({
             <StudentCard key={r.id} student={r} showBranch={showBranch} />
           ))}
         </ul>
+      )}
+      {truncated && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {interpolate(s.truncated, { count: formatNumber(rows.length, locale) })}
+        </p>
       )}
 
       {canAdd && (

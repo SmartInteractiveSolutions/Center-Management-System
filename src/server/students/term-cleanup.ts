@@ -23,7 +23,7 @@ import { assertInScope, centerFilter, isUuid, requireWriteCenter, type CenterSco
 import { parseInput } from "../validate";
 import { enrollmentQuery, toGroupParts, type GroupNameParts } from "./enrollments";
 import { banTermCleanupLogins, liftTermCleanupBans } from "./login-bans";
-import { visibleParent, visibleStudent } from "./visible";
+import { notHiddenParent, notHiddenStudent } from "./visible";
 
 // The new-term clean-up (spec §10). Starting one hides every student (inactive and deleted
 // ones too) and every parent of one branch at once: `cleanup_id` is set, their active cards
@@ -284,6 +284,7 @@ export async function listTermCleanups(
           .from(activityLog)
           .where(
             and(
+              eq(activityLog.entity, "term_cleanup"),
               eq(activityLog.action, "term_cleanup.purge"),
               inArray(
                 activityLog.entityId,
@@ -414,10 +415,14 @@ export async function undoTermCleanup(
   }
 }
 
-/** True for a clean-up the purge has not erased yet: it leaves one `term_cleanup.purge` row. */
+/**
+ * True for a clean-up the purge has not erased yet: it leaves one `term_cleanup.purge` row.
+ * The marker queries name the entity too, so `activity_log_entity_idx` serves them.
+ */
 const notPurged = (): SQL => sql`not exists (
   select 1 from ${activityLog}
-  where ${activityLog.action} = 'term_cleanup.purge' and ${activityLog.entityId} = ${termCleanups.id}::text
+  where ${activityLog.entity} = 'term_cleanup' and ${activityLog.entityId} = ${termCleanups.id}::text
+    and ${activityLog.action} = 'term_cleanup.purge'
 )`;
 
 /** True when the purge job has already erased `cleanupId` (its activity row exists). */
@@ -425,7 +430,13 @@ async function isPurged(ex: Executor, cleanupId: string): Promise<boolean> {
   const [row] = await ex
     .select({ id: activityLog.id })
     .from(activityLog)
-    .where(and(eq(activityLog.action, "term_cleanup.purge"), eq(activityLog.entityId, cleanupId)))
+    .where(
+      and(
+        eq(activityLog.entity, "term_cleanup"),
+        eq(activityLog.entityId, cleanupId),
+        eq(activityLog.action, "term_cleanup.purge"),
+      ),
+    )
     .limit(1);
   return row !== undefined;
 }
@@ -461,7 +472,10 @@ export async function purgeTermCleanups(
   return { purged, failed };
 }
 
-/** Erases one due clean-up in its own transaction; false when it was no longer due. */
+/**
+ * Erases one due clean-up in its own transaction; false when it was no longer due. Activity
+ * rows about its students, parents and their logins stay, without names or usernames.
+ */
 async function purgeOne(db: Db, id: string, due: SQL, now: Date): Promise<boolean> {
   return db.transaction(async (tx) => {
     // Re-check under a lock: an undo or a concurrent run may have got there first.
@@ -476,6 +490,28 @@ async function purgeOne(db: Db, id: string, due: SQL, now: Date): Promise<boolea
     // takes a fresh snapshot and sees it, so a clean-up is never purged (or logged) twice.
     if (await isPurged(tx, cleanup.id)) return false;
     const ids = studentsOf(tx, cleanup.id);
+    const [studentLogins, parentLogins] = loginsOf(tx, cleanup.id);
+
+    // The log outlives the people: their rows, ids and actions stay, their names and usernames go.
+    await tx
+      .update(activityLog)
+      .set({ details: sql`${activityLog.details} - 'name' - 'username'` })
+      .where(
+        or(
+          and(
+            eq(activityLog.entity, "student"),
+            sql`${activityLog.entityId} in (select ${students.id}::text from ${students} where ${students.cleanupId} = ${cleanup.id})`,
+          ),
+          and(
+            eq(activityLog.entity, "parent"),
+            sql`${activityLog.entityId} in (select ${parents.id}::text from ${parents} where ${parents.cleanupId} = ${cleanup.id})`,
+          ),
+          and(
+            eq(activityLog.entity, "account"),
+            or(inArray(activityLog.entityId, studentLogins), inArray(activityLog.entityId, parentLogins)),
+          ),
+        ),
+      );
 
     // No card of a hidden student can be active; if one ever were, retire it so the link can go.
     await tx
@@ -489,7 +525,6 @@ async function purgeOne(db: Db, id: string, due: SQL, now: Date): Promise<boolea
       .returning({ id: studentCards.id });
 
     // Logins first (their students' and parents' links set null); sessions and accounts cascade.
-    const [studentLogins, parentLogins] = loginsOf(tx, cleanup.id);
     const logins = await tx
       .delete(user)
       .where(
@@ -543,10 +578,12 @@ export type ExportStudent = {
   parentPhone: string;
   parentPhone2: string | null;
   phone: string | null;
-  status: "active" | "inactive";
+  /** `deleted`: soft-deleted, still in the branch until a clean-up erases it. */
+  status: "active" | "inactive" | "deleted";
 };
 
-export type ExportParent = { name: string; phone: string; phone2: string | null; children: number };
+/** `children` counts the family's students in the file (deleted ones too). */
+export type ExportParent = { name: string; phone: string; phone2: string | null; children: number; deleted: boolean };
 
 export type StudentsExport = {
   center: { code: string; name: string; nameEn: string | null };
@@ -556,8 +593,10 @@ export type StudentsExport = {
 
 /**
  * What the Excel export holds for branch `centerId` (`canRunTermCleanup`, the branch in
- * scope, else not found): its visible students (inactive ones too; never deleted or hidden)
- * with their open groups and parent, and its visible parents with their visible children.
+ * scope, else not found): every student and parent a clean-up would hide now, so the file
+ * matches the clean-up's counts and keeps a copy of what the purge erases. Inactive and
+ * soft-deleted rows are in it (marked); rows an earlier clean-up hid never are. Students
+ * come with their open groups and parent, parents with how many of those students are theirs.
  */
 export async function studentsExport(
   db: Db,
@@ -575,7 +614,7 @@ export async function studentsExport(
     .where(and(eq(centers.id, centerId), isNull(centers.deletedAt)));
   if (!center) throw new NotFoundError();
 
-  const visibleOfBranch = and(eq(students.centerId, centerId), visibleStudent())!;
+  const ofBranch = and(eq(students.centerId, centerId), notHiddenStudent())!;
   const [studentRows, parentRows, open] = await Promise.all([
     db
       .select({
@@ -589,20 +628,27 @@ export async function studentsExport(
         parentPhone2: parents.phone2,
         phone: students.phone,
         status: students.status,
+        deletedAt: students.deletedAt,
       })
       .from(students)
       .innerJoin(levels, and(eq(levels.id, students.levelId), eq(levels.centerId, students.centerId)))
       .innerJoin(parents, and(eq(parents.id, students.parentId), eq(parents.centerId, students.centerId)))
-      .where(visibleOfBranch)
+      .where(ofBranch)
       .orderBy(asc(students.fullName), asc(students.code)),
     db
-      .select({ name: parents.name, phone: parents.phone, phone2: parents.phone2, children: count(students.id) })
+      .select({
+        name: parents.name,
+        phone: parents.phone,
+        phone2: parents.phone2,
+        children: count(students.id),
+        deletedAt: parents.deletedAt,
+      })
       .from(parents)
       .leftJoin(
         students,
-        and(eq(students.parentId, parents.id), eq(students.centerId, parents.centerId), visibleStudent()),
+        and(eq(students.parentId, parents.id), eq(students.centerId, parents.centerId), notHiddenStudent()),
       )
-      .where(and(eq(parents.centerId, centerId), visibleParent()))
+      .where(and(eq(parents.centerId, centerId), notHiddenParent()))
       .groupBy(parents.id)
       .orderBy(asc(parents.name), asc(parents.phone)),
     enrollmentQuery(
@@ -610,7 +656,7 @@ export async function studentsExport(
       and(
         eq(enrollments.centerId, centerId),
         isNull(enrollments.endDate),
-        inArray(enrollments.studentId, db.select({ id: students.id }).from(students).where(visibleOfBranch)),
+        inArray(enrollments.studentId, db.select({ id: students.id }).from(students).where(ofBranch)),
       )!,
     ).orderBy(asc(enrollments.startDate), asc(enrollments.id)),
   ]);
@@ -623,11 +669,12 @@ export async function studentsExport(
   }
   return {
     center,
-    students: studentRows.map(({ id, levelName, levelNameEn, ...r }) => ({
+    students: studentRows.map(({ id, levelName, levelNameEn, deletedAt, status, ...r }) => ({
       ...r,
+      status: deletedAt ? "deleted" : status,
       level: { name: levelName, nameEn: levelNameEn },
       groups: groupsOf.get(id) ?? [],
     })),
-    parents: parentRows,
+    parents: parentRows.map(({ deletedAt, ...p }) => ({ ...p, deleted: deletedAt !== null })),
   };
 }

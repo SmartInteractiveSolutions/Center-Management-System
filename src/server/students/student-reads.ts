@@ -28,7 +28,7 @@ import {
   type GroupNameParts,
 } from "./enrollments";
 import { nameMatches, phoneMatches } from "./name-search";
-import { LIST_LIMIT, loginSummary, type LoginSummary } from "./parents";
+import { LIST_LIMIT, loginSummary, toListPage, type ListPage, type LoginSummary } from "./parents";
 import { notHiddenStudent, visibleStudent } from "./visible";
 
 // Reading students (spec §6, §8): the profile and the list. Hidden students are never read;
@@ -226,7 +226,7 @@ export function queryMatches(q: string): SQL {
 }
 
 /**
- * The scope's students by name, at most 200. Hidden students never appear; deleted ones only
+ * The scope's students by name, at most 200 (`truncated` when more matched). Hidden students never appear; deleted ones only
  * under `status: "deleted"`. `q` matches the name (Arabic folded both ways), the ID or any
  * card code the student ever had (scanner forms accepted), and the student's or parent's phone.
  */
@@ -235,7 +235,7 @@ export async function listStudents(
   actor: Actor,
   scope: CenterScope,
   filter: StudentFilter = {},
-): Promise<StudentRow[]> {
+): Promise<ListPage<StudentRow>> {
   requirePermission(actor, "students.view");
   const conds: SQL[] = [centerFilter(students.centerId, scope), notHiddenStudent()];
   if (filter.status === "deleted") {
@@ -255,7 +255,7 @@ export async function listStudents(
   const q = filter.q?.trim();
   if (q) conds.push(queryMatches(q));
 
-  const rows = await db
+  const fetched = await db
     .select({
       id: students.id,
       code: students.code,
@@ -274,7 +274,8 @@ export async function listStudents(
     .innerJoin(centers, eq(centers.id, students.centerId))
     .where(and(...conds))
     .orderBy(asc(students.fullName), asc(students.code))
-    .limit(LIST_LIMIT);
+    .limit(LIST_LIMIT + 1);
+  const { rows, truncated } = toListPage(fetched);
 
   const groupsOf = new Map<string, GroupNameParts[]>();
   if (rows.length > 0) {
@@ -295,11 +296,14 @@ export async function listStudents(
     }
   }
 
-  return rows.map(({ deletedAt, ...r }) => ({
-    ...r,
-    deleted: deletedAt !== null,
-    groups: groupsOf.get(r.id) ?? [],
-  }));
+  return {
+    rows: rows.map(({ deletedAt, ...r }) => ({
+      ...r,
+      deleted: deletedAt !== null,
+      groups: groupsOf.get(r.id) ?? [],
+    })),
+    truncated,
+  };
 }
 
 /** A student the «ضيف طالب» search offers; `enrolled` is already open in the group. */

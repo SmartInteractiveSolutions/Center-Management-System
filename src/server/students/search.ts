@@ -6,10 +6,12 @@ import { formatStudentCode, parseScannedCode } from "@/lib/student-code";
 import type { Actor } from "../actor";
 import { centerFilter, type CenterScope } from "../scope";
 import { queryMatches } from "./student-reads";
-import { visibleStudent } from "./visible";
+import { notHiddenStudent, visibleStudent } from "./visible";
 
-// Ctrl+K student search and the dashboard's count (spec §5, §8). Both show only visible,
-// active students: not deleted, not hidden by a clean-up, not inactive. The branch and
+// Ctrl+K student search and the dashboard's count (spec §5, §8). Both list only visible,
+// active students: not deleted, not hidden by a clean-up, not inactive. A scanned code is
+// the exception: like the Students page's scan, it opens an inactive or deleted student's
+// profile (which says so, and offers restore), but never a hidden one. The branch and
 // visibility filters sit inside the queries, before the limit, so nothing is filtered
 // out of a capped result.
 
@@ -28,11 +30,14 @@ export type StudentSearchResult = {
 const searchable = (scope: CenterScope) =>
   and(centerFilter(students.centerId, scope), visibleStudent(), eq(students.status, "active"))!;
 
+/** A student a scanned code may open: in the scope and not hidden (inactive and deleted ones too). */
+const openable = (scope: CenterScope) => and(centerFilter(students.centerId, scope), notHiddenStudent())!;
+
 /**
  * Ctrl+K's student search (`students.view`). `exact` is the one student whose ID or any card
- * ever held (current or retired) is the scanned code in any accepted form; never another
- * branch's, nor a hidden, deleted or inactive student. `results` are the matches by name, ID,
- * card or phone, by name, at most `limit`.
+ * ever held (current or retired) is the scanned code in any accepted form, inactive and
+ * deleted ones included (their profile says so); never another branch's, nor a hidden one.
+ * `results` are the visible, active matches by name, ID, card or phone, by name, at most `limit`.
  */
 export async function searchStudents(
   db: Db,
@@ -60,7 +65,7 @@ export async function searchStudents(
               eq(studentCards.code, code),
             ),
           )
-          .where(and(searchable(scope), sql`(${students.code} = ${code} or ${studentCards.id} is not null)`))
+          .where(and(openable(scope), sql`(${students.code} = ${code} or ${studentCards.id} is not null)`))
           .orderBy(asc(students.id))
           .limit(1)
       : Promise.resolve([] as { id: string; cardStatus: "blank" | "active" | "retired" | null }[]),

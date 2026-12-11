@@ -90,7 +90,7 @@ describe("listStudents", () => {
       .set({ status: "active", studentId: target.id, assignedAt: new Date() })
       .where(eq(studentCards.code, spare));
 
-    const find = async (q: string) => ids(await listStudents(fx.db, owner, miami, { q }));
+    const find = async (q: string) => ids((await listStudents(fx.db, owner, miami, { q })).rows);
     // Names: the hamza and taa marbuta fold both ways.
     expect(await find("اسماء")).toEqual([target.id]);
     expect(await find("أسماء")).toEqual([target.id]);
@@ -109,7 +109,7 @@ describe("listStudents", () => {
     // A LIKE wildcard is literal.
     expect(await find("%")).toEqual([]);
 
-    const [row] = await listStudents(fx.db, owner, miami, { q: "M-000123" });
+    const [row] = (await listStudents(fx.db, owner, miami, { q: "M-000123" })).rows;
     expect(row).toMatchObject({
       id: target.id,
       code: "M-000123",
@@ -143,7 +143,7 @@ describe("listStudents", () => {
       .where(eq(students.id, hiddenDeleted.id));
 
     const list = async (status?: "active" | "inactive" | "deleted") =>
-      ids(await listStudents(fx.db, viewer, miami, { levelId: level, status })).sort();
+      ids((await listStudents(fx.db, viewer, miami, { levelId: level, status })).rows).sort();
     const without = (xs: string[]) => xs.filter((x) => ![hidden.id, hiddenDeleted.id].includes(x));
     const everyone = await list();
     expect(everyone).toContain(active.id);
@@ -155,9 +155,9 @@ describe("listStudents", () => {
     expect(await list("inactive")).toEqual([inactive.id]);
     expect(await list("deleted")).toEqual([deleted.id]);
     // Not by code either.
-    expect(await listStudents(fx.db, viewer, miami, { q: hidden.code })).toEqual([]);
-    expect(await listStudents(fx.db, viewer, miami, { q: hidden.code, status: "deleted" })).toEqual([]);
-    expect((await listStudents(fx.db, viewer, miami, { q: deleted.code, status: "deleted" }))[0].deleted).toBe(true);
+    expect((await listStudents(fx.db, viewer, miami, { q: hidden.code })).rows).toEqual([]);
+    expect((await listStudents(fx.db, viewer, miami, { q: hidden.code, status: "deleted" })).rows).toEqual([]);
+    expect((await listStudents(fx.db, viewer, miami, { q: deleted.code, status: "deleted" })).rows[0].deleted).toBe(true);
   });
 
   it("filters by group (open enrolments), shows group names, stays in scope and needs students.view", async () => {
@@ -167,17 +167,46 @@ describe("listStudents", () => {
     await enrol(inGroup.id, g.id);
     const e = await enrol(ended.id, g.id);
     await fx.db.update(enrollments).set({ endDate: "2026-02-01" }).where(eq(enrollments.id, e.id));
-    const rows = await listStudents(fx.db, viewer, miami, { groupId: g.id });
+    const rows = (await listStudents(fx.db, viewer, miami, { groupId: g.id })).rows;
     expect(ids(rows)).toEqual([inGroup.id]);
     expect(rows[0].groups).toHaveLength(1);
     expect(rows[0].groups[0].startTime).toBe("15:00");
 
     const seoufStudent = await makeStudent(fx, "seouf");
-    expect(ids(await listStudents(fx.db, owner, miami, { q: seoufStudent.code }))).toEqual([]);
-    expect(ids(await listStudents(fx.db, owner, all, { q: seoufStudent.code }))).toEqual([seoufStudent.id]);
-    expect(ids(await listStudents(fx.db, owner, seouf, { q: seoufStudent.code }))).toEqual([seoufStudent.id]);
+    expect(ids((await listStudents(fx.db, owner, miami, { q: seoufStudent.code })).rows)).toEqual([]);
+    expect(ids((await listStudents(fx.db, owner, all, { q: seoufStudent.code })).rows)).toEqual([seoufStudent.id]);
+    expect(ids((await listStudents(fx.db, owner, seouf, { q: seoufStudent.code })).rows)).toEqual([seoufStudent.id]);
     const plain = await makeActor(fx, { role: "staff", center: "miami", username: "mplain", permissions: ["rooms.view"] });
     expect(await failure(listStudents(fx.db, plain, miami, {}))).toBeInstanceOf(ForbiddenError);
+  });
+
+  it("listStudents shows at most 200 and says when more matched: 200 is the whole list, 201 is truncated", async () => {
+    const first = await makeStudent(fx, "miami", { name: "زحمة 000" });
+    const [{ levelId, parentId }] = await fx.db
+      .select({ levelId: students.levelId, parentId: students.parentId })
+      .from(students)
+      .where(eq(students.id, first.id));
+    const more = (from: number, to: number) =>
+      fx.db.insert(students).values(
+        Array.from({ length: to - from }, (_, i) => ({
+          centerId: fx.miamiId,
+          code: `M-${900000 + from + i}`,
+          fullName: `زحمة ${String(from + i).padStart(3, "0")}`,
+          levelId,
+          parentId,
+        })),
+      );
+    await more(1, 200);
+    const page = await listStudents(fx.db, viewer, miami, { q: "زحمة" });
+    expect(page.rows).toHaveLength(200);
+    expect(page.truncated).toBe(false);
+
+    await more(200, 201);
+    const over = await listStudents(fx.db, viewer, miami, { q: "زحمة" });
+    expect(over.rows).toHaveLength(200);
+    expect(over.truncated).toBe(true);
+    // By name: the first 200 show, the 201st is the one left out.
+    expect(over.rows.at(-1)?.fullName).toBe("زحمة 199");
   });
 });
 

@@ -63,6 +63,9 @@ beforeAll(async () => {
   await setStudentActive(fx.db, owner, miami, inactive.id, false);
   const deleted = await makeStudent(fx, "miami", { name: "داليا" });
   await deleteStudent(fx.db, owner, miami, deleted.id);
+  // A deleted family is in the file too, marked: the clean-up hides (and the purge erases) it.
+  const gone = await makeParent(fx, "miami", { name: "أسرة قديمة", phone: "01011110009" });
+  await fx.db.update(parents).set({ deletedAt: new Date() }).where(eq(parents.id, gone.id));
   // A student hidden by an earlier clean-up is never exported.
   const hidden = await makeStudent(fx, "miami", { name: "مخفي" });
   const [cleanup] = await fx.db
@@ -114,11 +117,14 @@ describe("GET /api/students/export", () => {
       t.studentPhone,
       t.status,
     ]);
-    // Visible students only, by name: inactive included, deleted and hidden left out.
+    // By name: inactive and deleted ones included and marked (what the clean-up hides);
+    // a student an earlier clean-up hid is left out.
     expect(studentRows.slice(1).map((r) => [r[1], r[8]])).toEqual([
       ["أحمد", t.active],
       ["إيمان", t.inactive],
+      ["داليا", t.deleted],
     ]);
+    expect(t.deleted).toBe("محذوف");
     const ahmed = studentRows[1];
     expect(ahmed[0]).toMatch(/^M-\d{6}$/);
     expect(ahmed[3]).toEqual(expect.stringContaining(" – "));
@@ -127,11 +133,14 @@ describe("GET /api/students/export", () => {
     expect(typeof ahmed[5]).toBe("string");
 
     const parentRows = rows(t.parentsSheet);
-    expect(parentRows[0]).toEqual([t.parent, t.phone, t.phone2, t.children]);
+    expect(parentRows[0]).toEqual([t.parent, t.phone, t.phone2, t.children, t.status]);
     const family = parentRows.find((r) => r[0] === "أسرة أحمد")!;
-    expect(family).toEqual(["أسرة أحمد", "01011110001", "01211110001", 2]);
-    // The deleted student's family is still a visible parent, with no visible children.
-    expect(parentRows.slice(1)).toHaveLength(2);
+    // A family that isn't deleted has an empty status.
+    expect(family).toEqual(["أسرة أحمد", "01011110001", "01211110001", 2, ""]);
+    expect(parentRows.find((r) => r[0] === "أسرة قديمة")).toEqual(["أسرة قديمة", "01011110009", "", 0, t.deleted]);
+    // The deleted student's family counts that student; the hidden student's family is left out.
+    expect(parentRows.slice(1)).toHaveLength(3);
+    expect(parentRows.slice(1).find((r) => r[0] !== "أسرة أحمد" && r[0] !== "أسرة قديمة")?.[3]).toBe(1);
 
     // The owner in "All branches" may export any branch.
     h.scope = all;

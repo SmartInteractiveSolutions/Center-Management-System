@@ -15,6 +15,11 @@ export function notHiddenStudent(): SQL {
   return isNull(students.cleanupId);
 }
 
+/** A parent not hidden by a clean-up, deleted or not: what a clean-up would hide (and the export holds). */
+export function notHiddenParent(): SQL {
+  return isNull(parents.cleanupId);
+}
+
 /** A parent that lists, lookups and the phone check see: not deleted, not hidden. */
 export function visibleParent(): SQL {
   return and(isNull(parents.deletedAt), isNull(parents.cleanupId))!;

@@ -49,7 +49,7 @@ async function workbook(
       parentPhone: s.parentPhone,
       parentPhone2: s.parentPhone2 ?? "",
       phone: s.phone ?? "",
-      status: s.status === "active" ? t.active : t.inactive,
+      status: t[s.status],
     });
   }
   studentsSheet.getColumn("groups").alignment = { wrapText: true, vertical: "top" };
@@ -60,9 +60,16 @@ async function workbook(
     { header: t.phone, key: "phone", width: 16 },
     { header: t.phone2, key: "phone2", width: 16 },
     { header: t.children, key: "children", width: 14 },
+    { header: t.status, key: "status", width: 12 },
   ];
   for (const p of data.parents) {
-    parentsSheet.addRow({ name: p.name, phone: p.phone, phone2: p.phone2 ?? "", children: p.children });
+    parentsSheet.addRow({
+      name: p.name,
+      phone: p.phone,
+      phone2: p.phone2 ?? "",
+      children: p.children,
+      status: p.deleted ? t.deleted : "",
+    });
   }
 
   for (const sheet of [studentsSheet, parentsSheet]) sheet.getRow(1).font = { bold: true };
@@ -73,8 +80,8 @@ async function workbook(
 }
 
 /**
- * `GET /api/students/export?center=<id>`: one branch's visible students and parents as an
- * Excel file, taken before a new-term clean-up. Needs a signed-in admin who may run the
+ * `GET /api/students/export?center=<id>`: one branch's students and parents (deleted ones
+ * marked, never those an earlier clean-up hid) as an Excel file, taken before a new-term clean-up. Needs a signed-in admin who may run the
  * clean-up, with that branch in their scope; anything else is a plain 404. Never cached.
  */
 export async function GET(request: Request): Promise<Response> {
