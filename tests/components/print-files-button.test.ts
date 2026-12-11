@@ -7,7 +7,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getBatchPrintDataAction } from "@/app/[lang]/(admin)/admin/cards/actions";
 import { BranchDetailMissingNote, PrintFileList, prepareBatchPrint } from "@/components/cards/PrintFilesButton";
 import { I18nProvider } from "@/i18n/I18nProvider";
+import ar from "@/i18n/dictionaries/ar.json";
 import en from "@/i18n/dictionaries/en.json";
+import { formatError } from "@/i18n/format-error";
 import { idsCsv } from "@/lib/cards/layout";
 import * as raster from "@/lib/cards/raster";
 import type { PrintProgress } from "@/lib/cards/print-files";
@@ -170,6 +172,39 @@ describe("prepareBatchPrint: nothing to build", () => {
       error: { code: "notFound" },
     });
     expect(load).not.toHaveBeenCalled();
+  });
+
+  it("a production server with no site address refuses with siteUrlNotSet, told in both languages", async () => {
+    action.mockResolvedValue({ ok: false, error: { code: "siteUrlNotSet" } });
+    const load = vi.fn(realBuilder);
+    expect(await prepareBatchPrint(newBatchId(), "proof", () => {}, load)).toEqual({
+      kind: "failed",
+      error: { code: "siteUrlNotSet" },
+    });
+    expect(load).not.toHaveBeenCalled();
+    expect(formatError(en.client.errors, "en", { code: "siteUrlNotSet" })).toBe(
+      "The site address isn't set, so the cards can't be printed. Contact the developer.",
+    );
+    expect(formatError(ar.client.errors, "ar", { code: "siteUrlNotSet" })).toContain("كلّم المطوّر");
+  });
+
+  it("an address too long for the card refuses the download with addressTooLong, and says where to shorten it", async () => {
+    // The stand-in measure gives half an em a character: 30 words of 8 can't fit two lines at 8 px.
+    const address = Array.from({ length: 30 }, () => "Abcdefgh").join(" ");
+    action.mockResolvedValue({ ok: true, data: data({ branchAddress: address }) });
+    expect(await prepareBatchPrint(newBatchId(), "batch", () => {}, realBuilder)).toEqual({ kind: "addressTooLong" });
+    expect(await prepareBatchPrint(newBatchId(), "proof", () => {}, realBuilder)).toEqual({ kind: "addressTooLong" });
+
+    const { buildSingleCardFile, AddressTooLongError } = await realBuilder();
+    const { branchName, branchPhone, branchPhones, loginUrl, linksUrl } = data();
+    await expect(
+      buildSingleCardFile({ code: "M-000123", branchName, branchPhone: branchPhone!, branchPhones, branchAddress: address, loginUrl, linksUrl }),
+    ).rejects.toBeInstanceOf(AddressTooLongError);
+
+    const html = render(createElement(BranchDetailMissingNote, { missing: "addressTooLong" }));
+    expect(html).toContain(en.client.cards.branchAddressTooLong);
+    expect(html).toContain(`href="/en/admin/branches"`);
+    expect(en.client.cards.branchAddressTooLong).toContain("Settings → Branches");
   });
 });
 

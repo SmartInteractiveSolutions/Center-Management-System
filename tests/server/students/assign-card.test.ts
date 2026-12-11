@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { activityLog, centers, studentCards, students } from "@/db/schema";
-import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
+import { AppError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import type { Actor } from "@/server/actor";
 import type { CenterScope } from "@/server/scope";
 import {
@@ -240,6 +240,18 @@ describe("reprint", () => {
     await fx.db.update(centers).set({ phones: null, address: null }).where(eq(centers.id, fx.seoufId));
     const data = await getStudentCardPrintData(fx.db, owner, seouf, s.id);
     expect(data).toMatchObject({ branchPhone: null, branchPhones: [], branchAddress: null });
+  });
+
+  it("a reprint is refused with siteUrlNotSet when production has no site address", async () => {
+    const s = await makeStudent(fx, "miami");
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("SITE_URL", "");
+    try {
+      const err = await failure(getStudentCardPrintData(fx.db, editor, miami, s.id));
+      expect((err as AppError).payload).toEqual({ code: "siteUrlNotSet" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("needs students.edit; another branch's student is not found", async () => {

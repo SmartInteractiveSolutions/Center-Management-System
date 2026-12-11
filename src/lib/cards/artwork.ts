@@ -1,5 +1,5 @@
 import { interpolate, isolate } from "@/i18n/interpolate";
-import { BACK_SLOTS, CARD_MM, FRONT_SLOTS, MOCKUP_PX_PER_MM, PAGE_MM } from "./layout";
+import { ARTWORK, BACK_SLOTS, CARD_MM, FRONT_SLOTS, MOCKUP_PX_PER_MM, PAGE_MM, bandRows } from "./layout";
 
 /**
  * The card's static artwork as SVG strings ("Orange block"): the front's layer under each
@@ -45,10 +45,9 @@ export type CardAssets = {
 export const CARD_FONT_FAMILY = "CardCairo";
 const FONT_STACK = `${CARD_FONT_FAMILY},Cairo,"Segoe UI",Tahoma,"Noto Sans Arabic","Geeza Pro",Arial,sans-serif`;
 
-/** The brand files' proportions (height / width). */
-const EMBLEM_RATIO = 671 / 953;
-const EMBLEM_MONO_RATIO = 667 / 947;
-const WORDMARK_RATIO = 240 / 1422;
+const EMBLEM_RATIO = ARTWORK.emblem.ratio;
+const EMBLEM_MONO_RATIO = ARTWORK.emblemMono.ratio;
+const WORDMARK_RATIO = ARTWORK.wordmark.ratio;
 
 const ESPRESSO = "#1B0F08";
 const ORANGE = "#F7941D";
@@ -85,9 +84,29 @@ const ICONS = {
   facebook: "M14 8.5h3V4.6h-3a4.2 4.2 0 00-4.2 4.2v2.1H7.5v3.9h2.3V22h4v-7.2h3.1l.6-3.9h-3.7V9.2c0-.4.3-.7.7-.7z",
 } as const;
 
-/** An Egyptian mobile as `010 1234 5678`; any other number as it is. */
+/**
+ * A phone as the card prints it, grouped as the approved mockup: a mobile `0150 080 8467`
+ * (4-3-4), a Cairo landline `02 1234 5678`, another 9-digit landline `03 550 0161` (2-3-4).
+ * An international `+20…`/`0020…`/`20…` number is read in its local `0…` form first; any
+ * other number stays as its digits.
+ */
 export function cardPhone(digits: string): string {
-  return /^01\d{9}$/.test(digits) ? `${digits.slice(0, 3)} ${digits.slice(3, 7)} ${digits.slice(7)}` : digits;
+  let local = digits.replace(/\D/g, "");
+  const national = /^(?:00)?20(\d{8,10})$/.exec(local);
+  if (national && /^(?:1\d{9}|2\d{8}|[3-9]\d{7})$/.test(national[1])) local = `0${national[1]}`;
+  let m: RegExpExecArray | null;
+  if ((m = /^(01\d{2})(\d{3})(\d{4})$/.exec(local))) return `${m[1]} ${m[2]} ${m[3]}`;
+  if ((m = /^(02)(\d{4})(\d{4})$/.exec(local))) return `${m[1]} ${m[2]} ${m[3]}`;
+  if ((m = /^(0[3-9])(\d{3})(\d{4})$/.exec(local))) return `${m[1]} ${m[2]} ${m[3]}`;
+  return local;
+}
+
+/** The branch's address can't be set on the card even on two lines at the smallest size. */
+export class AddressTooLongError extends RangeError {
+  constructor() {
+    super("the branch address doesn't fit the card");
+    this.name = "AddressTooLongError";
+  }
 }
 
 /** «فرع <branch>», the branch isolated so a Latin name can't reorder the line. */
@@ -174,7 +193,7 @@ function pill(
 }
 
 /** The phones on one line, left to right, split by orange bars, the phone icon on their right. */
-function phonesRow(phones: string[], measure: TextMeasure): string {
+function phonesRow(phones: string[], rows: ReturnType<typeof bandRows>, measure: TextMeasure): string {
   if (phones.length === 0) return "";
   const p = FRONT_SLOTS.phones;
   const size = s(p.size);
@@ -183,8 +202,8 @@ function phonesRow(phones: string[], measure: TextMeasure): string {
   const natural =
     widths.reduce((a, b) => a + b, 0) + (phones.length - 1) * (bar + 2 * s(p.barMargin)) + s(p.gap) + s(p.icon);
   const k = fit(natural, s(FRONT_SLOTS.bandMaxWidth));
-  const centerY = s(p.centerY);
-  const baseline = num(scaledBaseline(s(p.baseline), centerY, k));
+  const centerY = s(rows.phonesCenterY);
+  const baseline = num(scaledBaseline(s(rows.phonesBaseline), centerY, k));
   const text = (x: number, body: string, weight: number, fill: string) =>
     `<text x="${num(x)}" y="${baseline}" font-size="${num(size * k)}" font-weight="${weight}" ${fill} ` +
     `direction="ltr" text-anchor="start">${body}</text>`;
@@ -205,18 +224,45 @@ function phonesRow(phones: string[], measure: TextMeasure): string {
   return out + icon(ICONS.phone, x, centerY - iconSize / 2, iconSize, ORANGE);
 }
 
-/** The address, centred under the phones, the pin on its right; shrunk to fit the band. */
-function addressRow(address: string, measure: TextMeasure): string {
+/** The address set on the card: its lines (one or two) and their size, in SVG units. */
+export type AddressPlan = { lines: string[]; size: number };
+
+/**
+ * How the address fits the band beside its pin: one line at 10.5 px, shrunk as needed down
+ * to 8 px; failing that, two lines (split at the space that balances them best) at up to
+ * 9 px, down to 8. Throws `AddressTooLongError` when even that won't fit.
+ */
+export function planAddress(address: string, measure: TextMeasure): AddressPlan {
   const a = FRONT_SLOTS.address;
-  const size = s(a.size);
-  const width = measure(address, size, 600);
-  const k = fit(width + s(a.gap) + s(a.icon), s(FRONT_SLOTS.bandMaxWidth));
-  const left = CARD_W / 2 - ((width + s(a.gap) + s(a.icon)) * k) / 2;
-  const centerY = s(a.centerY);
-  const iconSize = s(a.icon) * k;
+  const room = s(FRONT_SLOTS.bandMaxWidth) - s(a.gap) - s(a.icon);
+  const one = s(a.size) * fit(measure(address, s(a.size), 600), room);
+  if (one >= s(a.minSize) - 1e-9) return { lines: [address], size: one };
+
+  const words = address.split(" ");
+  let best: { lines: string[]; width: number } | null = null;
+  for (let i = 1; i < words.length; i++) {
+    const lines = [words.slice(0, i).join(" "), words.slice(i).join(" ")];
+    const width = Math.max(...lines.map((l) => measure(l, s(a.twoLineSize), 600)));
+    if (!best || width < best.width) best = { lines, width };
+  }
+  const two = best ? s(a.twoLineSize) * fit(best.width, room) : 0;
+  if (!best || two < s(a.minSize) - 1e-9) throw new AddressTooLongError();
+  return { lines: best.lines, size: two };
+}
+
+/** The address under the phones, each line centred, the pin on the right of the block. */
+function addressRow(plan: AddressPlan, rows: ReturnType<typeof bandRows>, measure: TextMeasure): string {
+  const a = FRONT_SLOTS.address;
+  const widest = Math.max(...plan.lines.map((l) => measure(l, plan.size, 600)));
+  const left = CARD_W / 2 - (widest + s(a.gap) + s(a.icon)) / 2;
+  const baselines = rows.addressBaselines.map(s);
+  // Each line's middle, as the mockup's line box has it: 0.3585 em above the baseline.
+  const middle = (baselines[0] + baselines[baselines.length - 1]) / 2 - 0.3585 * plan.size;
+  const iconSize = s(a.icon);
   return (
-    centred(left + (width * k) / 2, scaledBaseline(s(a.baseline), centerY, k), size * k, 600, CREAM, "rtl", esc(address)) +
-    icon(ICONS.pin, left + (width + s(a.gap)) * k, centerY - iconSize / 2, iconSize, ORANGE)
+    plan.lines
+      .map((line, i) => centred(left + widest / 2, baselines[i], plan.size, 600, CREAM, "rtl", esc(line)))
+      .join("") + icon(ICONS.pin, left + widest + s(a.gap), middle - iconSize / 2, iconSize, ORANGE)
   );
 }
 
@@ -224,7 +270,7 @@ function addressRow(address: string, measure: TextMeasure): string {
  * The front, the same on every card of a branch (each card's bars and ID go on top): the
  * orange gradient with the faint falcon, the emblem, the wordmark, «فرع …», «هيوصلك لحلمك»,
  * the white strip, and the espresso band with every phone (at most four, as given) and the
- * address.
+ * address. Throws `AddressTooLongError` when the address can't fit (`planAddress`).
  */
 export function frontStaticSvg(b: {
   branchName: string;
@@ -249,6 +295,8 @@ export function frontStaticSvg(b: {
   const { strip, band } = f;
   const phones = b.phones.slice(0, 4).map(cardPhone);
   const address = b.address.replace(/\s+/g, " ").trim();
+  const plan = address ? planAddress(address, measure) : null;
+  const rows = bandRows(plan?.lines.length === 2 ? 2 : 1, (plan?.size ?? s(f.address.size)) / U);
 
   const body =
     bleedRect("url(#bg)") +
@@ -256,12 +304,20 @@ export function frontStaticSvg(b: {
     image(b.assets.emblem, s(f.emblem.x), s(f.emblem.y), s(f.emblem.width), EMBLEM_RATIO, ` filter="url(#emblemShadow)"`) +
     image(b.assets.wordmarkOnOrange, s(f.wordmark.x), s(f.wordmark.y), s(f.wordmark.width), WORDMARK_RATIO) +
     pill(branchLine(b.text, b.branchName), f.branchPill, { centerX: f.branchPill.centerX }, { fill: ESPRESSO, text: LIGHT_ORANGE }, measure) +
-    centred(s(slogan.centerX), s(slogan.baseline), s(slogan.size) * sloganK, 800, ESPRESSO, "rtl", esc(b.text.slogan)) +
+    centred(
+      s(slogan.centerX),
+      scaledBaseline(s(slogan.baseline), s(slogan.centerY), sloganK),
+      s(slogan.size) * sloganK,
+      800,
+      ESPRESSO,
+      "rtl",
+      esc(b.text.slogan),
+    ) +
     `<rect x="${s(strip.x)}" y="${s(strip.y)}" width="${s(strip.width)}" height="${s(strip.height)}" rx="${s(strip.radius)}" ` +
     `fill="#FFFFFF" filter="url(#stripShadow)"/>` +
     `<rect x="${-BLEED}" y="${s(band.y)}" width="${num(PAGE_W)}" height="${num(s(band.height) + BLEED)}" fill="${ESPRESSO}"/>` +
-    phonesRow(phones, measure) +
-    (address ? addressRow(address, measure) : "");
+    phonesRow(phones, rows, measure) +
+    (plan ? addressRow(plan, rows, measure) : "");
 
   return svgDocument(defs, b.assets.fontCss, body);
 }

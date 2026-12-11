@@ -1,6 +1,9 @@
 import ar from "@/i18n/dictionaries/ar.json";
 import type { BatchPrintData } from "@/server/students/cards";
 import { backStaticSvg, frontStaticSvg, type CardArtworkText } from "./artwork";
+
+/** Thrown by any build when the branch's address can't fit the card. */
+export { AddressTooLongError } from "./artwork";
 import { buildBackPdf, buildCardPdf, buildFrontPdf, buildProofPdf } from "./build-pdf";
 import { codesInRange, idsCsv, partRanges, rasterSizePx } from "./layout";
 import { loadCardAssets, loadIdFont, renderArtworkPng } from "./raster";

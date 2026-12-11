@@ -1,6 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { qrModules } from "@/lib/cards/codes";
-import { BACK_SLOTS, CARD_MM, FRONT_SLOTS, idsCsv, pageSizePt, partRanges, qrPlacement, rasterSizePx } from "@/lib/cards/layout";
+import {
+  ARTWORK,
+  BACK_SLOTS,
+  CARD_MM,
+  CARD_TEXT,
+  FRONT_SLOTS,
+  SAFE_MM,
+  bandRows,
+  idsCsv,
+  pageSizePt,
+  partRanges,
+  qrPlacement,
+  rasterSizePx,
+} from "@/lib/cards/layout";
 
 describe("card geometry", () => {
   it("is CR80 with 2 mm bleed: 89.6 × 58 mm in points", () => {
@@ -44,6 +57,110 @@ describe("the front's strip", () => {
   it("is the mockup's: full width at 124 px, 68 px tall, the bars from its 18 px padding", () => {
     expect(FRONT_SLOTS.strip).toEqual({ x: 18 / 5, y: 124 / 5, width: 392 / 5, height: 68 / 5, radius: 12 / 5 });
     expect(FRONT_SLOTS.barcode.x - FRONT_SLOTS.strip.x).toBeGreaterThanOrEqual(10 * FRONT_SLOTS.barcode.module);
+  });
+
+  it("draws a module of 0.254 mm: three dots of a 300 dpi printer", () => {
+    expect(FRONT_SLOTS.barcode.module).toBe(0.254);
+    expect((FRONT_SLOTS.barcode.module / 25.4) * 300).toBeCloseTo(3, 9);
+  });
+});
+
+/** A box on the card, in mm from its top-left corner. */
+type Box = { name: string; left: number; top: number; right: number; bottom: number };
+
+/** An image's inked part: its slot less the file's transparent margins. */
+function inked(
+  name: string,
+  slot: { x: number; y: number; width: number },
+  art: { ratio: number; visible: { left: number; top: number; right: number; bottom: number } },
+): Box {
+  const height = slot.width * art.ratio;
+  return {
+    name,
+    left: slot.x + art.visible.left * slot.width,
+    top: slot.y + art.visible.top * height,
+    right: slot.x + art.visible.right * slot.width,
+    bottom: slot.y + art.visible.bottom * height,
+  };
+}
+
+/** A centred text line at its widest, from its glyphs' highest ink to their lowest. */
+function line(name: string, centerX: number, maxWidth: number, baseline: number, size: number, descentEm: number = CARD_TEXT.descentEm): Box {
+  return {
+    name,
+    left: centerX - maxWidth / 2,
+    right: centerX + maxWidth / 2,
+    top: baseline - CARD_TEXT.ascentEm * size,
+    bottom: baseline + descentEm * size,
+  };
+}
+
+const rect = (name: string, x: number, y: number, w: number, h: number): Box => ({ name, left: x, top: y, right: x + w, bottom: y + h });
+
+describe("the safe zone", () => {
+  const f = FRONT_SLOTS;
+  const b = BACK_SLOTS;
+  const mid = CARD_MM.width / 2;
+
+  /** Every visible mark of both sides; the backgrounds, the band, the stripe and the faint watermarks may bleed. */
+  function marks(): Box[] {
+    const front: Box[] = [
+      inked("front emblem", f.emblem, ARTWORK.emblem),
+      inked("front wordmark", f.wordmark, ARTWORK.wordmark),
+      rect("branch pill", f.branchPill.centerX - f.branchPill.maxWidth / 2, f.branchPill.y, f.branchPill.maxWidth, f.branchPill.height),
+      line("slogan", f.slogan.centerX, f.slogan.maxWidth, f.slogan.baseline, f.slogan.size),
+      rect("strip", f.strip.x, f.strip.y, f.strip.width, f.strip.height),
+    ];
+    // The band, for every address layout planAddress can choose.
+    const layouts: [1 | 2, number][] = [];
+    for (let px = 8; px <= 10.5; px += 0.25) layouts.push([1, px / 5]);
+    for (let px = 8; px <= 9; px += 0.25) layouts.push([2, px / 5]);
+    for (const [lines, size] of layouts) {
+      const rows = bandRows(lines, size);
+      const p = f.phones;
+      front.push(
+        line(`phones (${lines} × ${size})`, mid, f.bandMaxWidth, rows.phonesBaseline, p.size, CARD_TEXT.digitDescentEm),
+        rect(`phone icon (${lines} × ${size})`, mid, rows.phonesCenterY - p.icon / 2, 0, p.icon),
+        ...rows.addressBaselines.map((baseline, i) => line(`address line ${i + 1} (${lines} × ${size})`, mid, f.bandMaxWidth, baseline, size)),
+      );
+      // Two lines never touch: the first's lowest ink is above the second's highest.
+      if (lines === 2) {
+        const [first, second] = rows.addressBaselines;
+        expect(first + CARD_TEXT.descentEm * size).toBeLessThan(second - CARD_TEXT.ascentEm * size + 0.5 * size);
+      }
+      // And the column stays in the band.
+      expect(rows.phonesCenterY - p.height / 2).toBeGreaterThanOrEqual(f.band.y);
+    }
+    const back: Box[] = [
+      inked("back wordmark", b.wordmark, ARTWORK.wordmark),
+      rect("chip", b.chip.x, b.chip.y, b.chip.maxWidth, b.chip.height),
+      ...b.plates.map((p, i) => rect(`plate ${i + 1}`, p.x, p.y, b.plate.size, b.plate.size)),
+      line("sign-in label", b.loginLabel.centerX, b.plate.size, b.loginLabel.baseline, b.loginLabel.size),
+      line("follow label", b.followLabel.centerX, b.plate.size, b.followLabel.baseline, b.followLabel.size),
+      line("lost-card line", b.notes.centerX, b.notes.maxWidth, b.notes.baseline, b.notes.size),
+      line("lost-card phone", b.notes.centerX, b.notes.maxWidth, b.notes.baseline, b.notes.phoneSize, CARD_TEXT.digitDescentEm),
+    ];
+    return [...front, ...back];
+  }
+
+  it("keeps every visible mark at least 3 mm inside the cut, the transparent margins of the files allowed for", () => {
+    expect(SAFE_MM).toBe(3);
+    const outside = marks().filter(
+      (m) =>
+        m.left < SAFE_MM - 1e-9 ||
+        m.top < SAFE_MM - 1e-9 ||
+        m.right > CARD_MM.width - SAFE_MM + 1e-9 ||
+        m.bottom > CARD_MM.height - SAFE_MM + 1e-9,
+    );
+    expect(outside.map((m) => m.name)).toEqual([]);
+  });
+
+  it("moves only what the mockup put too close: the emblem down 5.5 px, the lost-card line up 2.9 px", () => {
+    expect(f.emblem).toEqual({ x: 18 / 5, y: 11.5 / 5, width: 150 / 5 });
+    // The emblem's cap tip, the closest ink to the top edge, now sits at 3 mm to within 0.1 mm.
+    expect(inked("emblem", f.emblem, ARTWORK.emblem).top).toBeLessThan(SAFE_MM + 0.1);
+    expect(f.wordmark).toEqual({ x: 198 / 5, y: 14 / 5, width: 212 / 5 });
+    expect(b.notes.baseline).toBe(250.3 / 5);
   });
 });
 

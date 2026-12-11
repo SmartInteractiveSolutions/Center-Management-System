@@ -4,7 +4,14 @@ import { PDFDocument } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import ar from "@/i18n/dictionaries/ar.json";
 import en from "@/i18n/dictionaries/en.json";
-import { backStaticSvg, cardPhone, frontStaticSvg, type CardAssets } from "@/lib/cards/artwork";
+import {
+  AddressTooLongError,
+  backStaticSvg,
+  cardPhone,
+  frontStaticSvg,
+  planAddress,
+  type CardAssets,
+} from "@/lib/cards/artwork";
 import { buildBackPdf, buildFrontPdf } from "@/lib/cards/build-pdf";
 import { BACK_SLOTS, FRONT_SLOTS, cardToPagePt, qrPlacement } from "@/lib/cards/layout";
 import { qrModules } from "@/lib/cards/codes";
@@ -52,9 +59,25 @@ describe("the card's lines", () => {
 });
 
 describe("cardPhone", () => {
-  it("groups an Egyptian mobile 3-4-4 and leaves other numbers as they are", () => {
-    expect(cardPhone("01012345678")).toBe("010 1234 5678");
-    expect(cardPhone("0223456789")).toBe("0223456789");
+  it("groups as the mockup: mobiles 4-3-4, Cairo 02 2-4-4, other 9-digit landlines 2-3-4", () => {
+    expect(cardPhone("01500808467")).toBe("0150 080 8467");
+    expect(cardPhone("01012345678")).toBe("0101 234 5678");
+    expect(cardPhone("035500161")).toBe("03 550 0161");
+    expect(cardPhone("045123456")).toBe("04 512 3456");
+    expect(cardPhone("0223456789")).toBe("02 2345 6789");
+  });
+
+  it("reads +20, 0020 and 20 numbers in their local form first", () => {
+    expect(cardPhone("201001234567")).toBe("0100 123 4567");
+    expect(cardPhone("00201001234567")).toBe("0100 123 4567");
+    expect(cardPhone("2035500161")).toBe("03 550 0161");
+    expect(cardPhone("20223456789")).toBe("02 2345 6789");
+  });
+
+  it("leaves anything else as its digits", () => {
+    for (const digits of ["0402345678", "12345678", "021234567", "0123456789012", "441632960961"]) {
+      expect(cardPhone(digits)).toBe(digits);
+    }
   });
 });
 
@@ -72,7 +95,7 @@ describe("frontStaticSvg", () => {
     expect(svg).toContain(
       `<rect x="${u(strip.x)}" y="${u(strip.y)}" width="${u(strip.width)}" height="${u(strip.height)}" rx="${u(strip.radius)}" fill="#FFFFFF"`,
     );
-    for (const phone of PHONES) expect(svg).toContain(`>${cardPhone(phone)}<`);
+    for (const phone of ["0150 080 8467", "0120 884 3338", "03 550 0161"]) expect(svg).toContain(`>${phone}<`);
     expect(svg).toContain(ADDRESS);
     expect(svg).not.toContain("كارت الطالب");
     expect(svg).not.toContain("M-0");
@@ -111,11 +134,56 @@ describe("frontStaticSvg", () => {
     const long = frontStaticSvg({
       branchName: "ميامي",
       phones: ["012345678901234", "012345678901234", "012345678901234", "012345678901234"],
-      address: ADDRESS.repeat(3),
+      address: ADDRESS,
       text,
       assets,
     });
     expect(Math.max(...sizes(long))).toBeLessThan(12);
+  });
+
+  it("keeps the slogan's middle on its line when a long slogan shrinks", () => {
+    const baseline = (doc: string, line: string) =>
+      Number(new RegExp(`<text [^>]*y="([\\d.]+)"[^>]*>${line}</text>`).exec(doc)![1]);
+    const { slogan } = FRONT_SLOTS;
+    expect(baseline(svg, text.slogan)).toBeCloseTo(slogan.baseline * 5, 3);
+    const longText = { ...text, slogan: text.slogan.repeat(3) };
+    const shrunk = frontStaticSvg({ branchName: "ميامي", phones: PHONES, address: ADDRESS, text: longText, assets });
+    const y = baseline(shrunk, longText.slogan);
+    expect(y).toBeLessThan(slogan.baseline * 5);
+    expect(y).toBeGreaterThan(slogan.centerY * 5);
+  });
+});
+
+describe("planAddress", () => {
+  // The stand-in measure: half an em a character, so 388 − 6 − 11 = 371 px of room.
+  const chars = (n: number) => "ع".repeat(n);
+
+  it("is one line at 10.5 px when it fits, shrunk down to 8 px when not", () => {
+    expect(planAddress(chars(60), measure)).toEqual({ lines: [chars(60)], size: 10.5 });
+    const shrunk = planAddress(chars(80), measure);
+    expect(shrunk.lines).toHaveLength(1);
+    expect(shrunk.size).toBeCloseTo(371 / 40, 6); // 9.275 px
+    expect(planAddress(chars(92), measure).size).toBeCloseTo(371 / 46, 6); // just over 8
+  });
+
+  it("below 8 px, two balanced lines split at a space, at up to 9 px", () => {
+    const words = Array.from({ length: 12 }, (_, i) => chars(i % 2 ? 7 : 8)).join(" ");
+    const plan = planAddress(words, measure);
+    expect(plan.lines).toHaveLength(2);
+    expect(plan.lines.join(" ")).toBe(words);
+    expect(Math.abs(plan.lines[0].length - plan.lines[1].length)).toBeLessThanOrEqual(9);
+    expect(plan.size).toBe(9);
+    const svg = frontStaticSvg({ branchName: "ميامي", phones: PHONES, address: words, text, assets });
+    for (const line of plan.lines) expect(svg).toContain(`>${line}</text>`);
+  });
+
+  it("refuses an address that won't fit two lines at 8 px, or one long word", () => {
+    const words = Array.from({ length: 30 }, () => chars(8)).join(" ");
+    expect(() => planAddress(words, measure)).toThrow(AddressTooLongError);
+    expect(() => planAddress(chars(100), measure)).toThrow(AddressTooLongError);
+    expect(() => frontStaticSvg({ branchName: "ميامي", phones: PHONES, address: words, text, assets })).toThrow(
+      AddressTooLongError,
+    );
   });
 });
 
@@ -131,7 +199,7 @@ describe("backStaticSvg", () => {
       );
     }
     for (const line of [text.login, text.follow, text.personal, text.ifFound.split("{phone}")[0]]) expect(svg).toContain(line);
-    expect(svg).toContain(`${LRI}${cardPhone("01500808467")}${PDI}`);
+    expect(svg).toContain(`${LRI}0150 080 8467${PDI}`);
     expect(svg).toContain(text.branch.replace("{branch}", `${FSI}ميامي${PDI}`));
     expect(svg).not.toContain("M-0");
 

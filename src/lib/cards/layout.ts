@@ -55,7 +55,27 @@ export function cardToPagePt(xMm: number, yMm: number): { x: number; y: number }
  * are where the mockup's own lines put them: its Arabic is Alexandria (ascent 0.968 em,
  * descent 0.251 em), so a line box of `normal` height starts 0.968 em above its baseline.
  * The card draws the same baselines in its own fonts.
+ *
+ * Every visible mark stays `SAFE_MM` inside the cut: where the mockup's place would cross it,
+ * the slot is nudged and says so. Only the backgrounds, the band, the stripe and the faint
+ * watermarks run into the bleed.
  */
+
+/**
+ * The brand files' proportions (height / width), and the part of each that has ink: the rest
+ * is transparent margin. Measured by rasterising the files in `public/brand/card/`.
+ */
+export const ARTWORK = {
+  emblem: { ratio: 671 / 953, visible: { left: 24.3 / 953, top: 24.5 / 671, right: 928.8 / 953, bottom: 646.8 / 671 } },
+  emblemMono: { ratio: 667 / 947 },
+  wordmark: { ratio: 240 / 1422, visible: { left: 36 / 1422, top: 30 / 240, right: 1382 / 1422, bottom: 210 / 240 } },
+} as const;
+
+/**
+ * How far the card's Cairo inks above and below its baseline, in em: its Arabic glyphs reach
+ * 0.43 em down (ي) and just under 1 em up (marks); its digits and bars only 0.23 em down.
+ */
+export const CARD_TEXT = { ascentEm: 1, descentEm: 0.43, digitDescentEm: 0.23 } as const;
 
 /**
  * The front, one per card. The artwork (`frontStaticSvg`) draws everything but the Code 128
@@ -64,8 +84,11 @@ export function cardToPagePt(xMm: number, yMm: number): { x: number; y: number }
 export const FRONT_SLOTS = {
   /** The white mono falcon, faint, half off the top-left corner. */
   watermark: { x: px(-120), y: px(-70), width: px(360), opacity: 0.16 },
-  /** The full-colour emblem, top left, with its soft drop shadow. */
-  emblem: { x: px(18), y: px(6), width: px(150) },
+  /**
+   * The full-colour emblem, top left, with its soft drop shadow: the mockup's 6 px down to
+   * 11.5, so the cap's tip (3.9 px into the file's margin) is 3 mm from the cut.
+   */
+  emblem: { x: px(18), y: px(11.5), width: px(150) },
   /** The wordmark without the branch line, top right. */
   wordmark: { x: px(198), y: px(14), width: px(212) },
   /** «فرع …»: an espresso pill centred under the wordmark, as wide as its text plus padding. */
@@ -79,11 +102,14 @@ export const FRONT_SLOTS = {
     baseline: px(74.34),
   },
   /** «هيوصلك لحلمك», centred under the pill. */
-  slogan: { centerX: px(304), baseline: px(104.46), size: px(17), maxWidth: px(212) },
+  slogan: { centerX: px(304), centerY: px(98.36), baseline: px(104.46), size: px(17), maxWidth: px(212) },
   /** The full-width white strip that holds the bars (left) and the ID (right). */
   strip: { x: px(18), y: px(124), width: px(392), height: px(68), radius: px(12) },
-  /** The Code 128: 1.35 px a module and 46 px tall, from the strip's 18 px padding. */
-  barcode: { x: px(36), centerY: px(158), height: px(46), module: px(1.35), quietModules: 10 },
+  /**
+   * The Code 128, 46 px tall, from the strip's 18 px padding. A module is 0.254 mm, three
+   * dots of a 300 dpi card printer, so every bar and space is a whole number of dots.
+   */
+  barcode: { x: px(36), centerY: px(158), height: px(46), module: 0.254, quietModules: 10 },
   /**
    * The ID, right-aligned in the strip with the mockup's 3.5 px letter spacing (its last
    * glyph ends 3.5 px before the padding, as CSS spacing trails it). The baseline centres
@@ -92,10 +118,18 @@ export const FRONT_SLOTS = {
   id: { right: px(388.5), baseline: px(164.04), size: px(17), tracking: px(3.5) },
   /** The espresso band along the bottom edge. */
   band: { y: px(204), height: px(66) },
-  /** The phones, on one centred line split by orange bars, the phone icon on their right. */
-  phones: { centerY: px(227.1), baseline: px(231.3), size: px(12), icon: px(12), gap: px(7), barMargin: px(5) },
-  /** The address under them, smaller, the pin on its right. */
-  address: { centerY: px(247.76), baseline: px(251.52), size: px(10.5), icon: px(11), gap: px(6) },
+  /**
+   * The phones, on one centred line split by orange bars, the phone icon on their right.
+   * Its height (the mockup's Inter line box) and its baseline below the line's middle.
+   */
+  phones: { height: px(14.52), baselineOffset: px(4.2), size: px(12), icon: px(12), gap: px(7), barMargin: px(5) },
+  /**
+   * The address under them, the pin on its right: 10.5 px, shrunk to fit down to 8; below
+   * that it takes two lines of at most 9 px, and an address too long even so isn't printed.
+   */
+  address: { size: px(10.5), minSize: px(8), twoLineSize: px(9), icon: px(11), gap: px(6) },
+  /** The gap between the phones and the address. */
+  bandGap: px(7),
   /** Either band line shrinks to fit this. */
   bandMaxWidth: px(388),
 } as const;
@@ -132,9 +166,36 @@ export const BACK_SLOTS = {
     circleGap: px(5),
     icon: px(11),
   },
-  /** «الكارت شخصي … لو لقيته كلّمنا: <phone>», centred along the bottom. */
-  notes: { centerX: px(210), baseline: px(253.23), size: px(10.5), phoneSize: px(11.5), maxWidth: px(380) },
+  /**
+   * «الكارت شخصي … لو لقيته كلّمنا: <phone>», centred along the bottom: the mockup's baseline
+   * (253.2 px) raised to 250.3, so the deepest Arabic descender stays 3 mm from the cut.
+   */
+  notes: { centerX: px(210), baseline: px(250.3), size: px(10.5), phoneSize: px(11.5), maxWidth: px(380) },
 } as const;
+
+/**
+ * Where the band's lines sit (mm) for an address of `lines` lines at `size` mm: the column of
+ * phones, the gap and the address, centred in the band as the mockup's flex column is, then
+ * raised if the address's descenders would come within `SAFE_MM` of the cut. Two address
+ * lines are 1.4 em apart, so Cairo's marks and descenders never touch.
+ */
+export function bandRows(lines: 1 | 2, size: number): { phonesCenterY: number; phonesBaseline: number; addressBaselines: number[] } {
+  const { band, phones, bandGap } = FRONT_SLOTS;
+  const pitch = 1.4 * size;
+  // The mockup's Alexandria line box: 1.219 em, its baseline 0.968 em down.
+  const height = phones.height + bandGap + (lines - 1) * pitch + 1.219 * size;
+  const top = band.y + (band.height - height) / 2;
+  const first = top + phones.height + bandGap + 0.968 * size;
+  const baselines = lines === 1 ? [first] : [first, first + pitch];
+  const lowest = baselines[baselines.length - 1] + CARD_TEXT.descentEm * size;
+  const lift = Math.max(0, lowest - (CARD_MM.height - SAFE_MM));
+  const phonesCenterY = top + phones.height / 2 - lift;
+  return {
+    phonesCenterY,
+    phonesBaseline: phonesCenterY + phones.baselineOffset,
+    addressBaselines: baselines.map((b) => b - lift),
+  };
+}
 
 /**
  * Where a QR of `modules` modules sits in plate `i`: as big as the plate allows with

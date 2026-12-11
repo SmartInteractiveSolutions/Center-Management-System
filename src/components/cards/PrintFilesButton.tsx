@@ -19,14 +19,20 @@ import type { BatchPrintData } from "@/server/students/cards";
 /** The builder (pdf-lib, the codes, the artwork) loads only when a file is asked for. */
 const loadBuilder = () => import("@/lib/cards/print-files");
 
-/** A branch detail every card prints, missing: nothing is built until it's set. */
-export type MissingDetail = "phone" | "address";
+/**
+ * A branch detail every card prints, missing (no phone, no address) or unprintable (an
+ * address too long for the band): nothing is built until it's fixed in Branches.
+ */
+export type MissingDetail = "phone" | "address" | "addressTooLong";
 
 export type PrintOutcome =
   | { kind: "failed"; error: ErrorPayload }
   | { kind: "noBranchPhone" }
   | { kind: "noBranchAddress" }
+  | { kind: "addressTooLong" }
   | { kind: "files"; files: PrintFile[] };
+
+const MISSING_OF = { noBranchPhone: "phone", noBranchAddress: "address", addressTooLong: "addressTooLong" } as const;
 
 type CardContact = Pick<
   BatchPrintData,
@@ -37,7 +43,7 @@ type CardContact = Pick<
  * The branch's details as the builder needs them, or which one is missing: every front
  * prints the phones and the address, and the back the first phone.
  */
-function branchCard(data: CardContact): BranchCard | MissingDetail {
+function branchCard(data: CardContact): BranchCard | "phone" | "address" {
   const { branchPhone, branchAddress } = data;
   if (!branchPhone || data.branchPhones.length === 0) return "phone";
   if (!branchAddress) return "address";
@@ -64,8 +70,14 @@ export async function prepareBatchPrint(
   if (typeof card === "string") return MISSING_OUTCOME[card];
   const builder = await load();
   const data = { ...res.data, ...card };
-  if (mode === "proof") return { kind: "files", files: [await builder.buildProofFile(batchId, data)] };
-  return { kind: "files", files: await builder.buildBatchFiles(batchId, data, onProgress) };
+  try {
+    if (mode === "proof") return { kind: "files", files: [await builder.buildProofFile(batchId, data)] };
+    return { kind: "files", files: await builder.buildBatchFiles(batchId, data, onProgress) };
+  } catch (err) {
+    // Only the artwork can tell: it lays the address out in the card's own font.
+    if (err instanceof builder.AddressTooLongError) return { kind: "addressTooLong" };
+    throw err;
+  }
 }
 
 /** Saves one file straight away: a proof or a reprint is a single download. */
@@ -113,14 +125,19 @@ export function PrintFileList({ files, label, onClose }: { files: FileLink[]; la
 }
 
 /**
- * The branch has no phone or no address, which every card prints: nothing is built, and
- * here is where to add it.
+ * The branch has no phone or no address, which every card prints, or an address too long
+ * for the card: nothing is built, and here is where to fix it.
  */
 export function BranchDetailMissingNote({ missing }: { missing: MissingDetail }) {
   const { t, locale } = useI18n();
+  const text = {
+    phone: t.cards.branchPhoneMissing,
+    address: t.cards.branchAddressMissing,
+    addressTooLong: t.cards.branchAddressTooLong,
+  }[missing];
   return (
     <p role="alert" className="text-sm text-destructive">
-      {missing === "phone" ? t.cards.branchPhoneMissing : t.cards.branchAddressMissing}{" "}
+      {text}{" "}
       <Link href={localizePath(locale, "/admin/branches")} className="font-bold underline underline-offset-4">
         {t.cards.branchesLink}
       </Link>
@@ -235,8 +252,8 @@ export function PrintFilesButton({
         toast.error(formatError(t.errors, locale, outcome.error));
         return null;
       }
-      if (outcome.kind === "noBranchPhone" || outcome.kind === "noBranchAddress") {
-        job.setMissing(outcome.kind === "noBranchPhone" ? "phone" : "address");
+      if (outcome.kind !== "files") {
+        job.setMissing(MISSING_OF[outcome.kind]);
         return null;
       }
       if (mode === "proof") {
@@ -307,7 +324,13 @@ export function PrintSingleCardButton(props: PrintSingleCardProps) {
       }
       job.setStatus(s.progressCard);
       const builder = await loadBuilder();
-      saveNow(await builder.buildSingleCardFile({ code: data.code, ...card }));
+      try {
+        saveNow(await builder.buildSingleCardFile({ code: data.code, ...card }));
+      } catch (err) {
+        if (!(err instanceof builder.AddressTooLongError)) throw err;
+        job.setMissing("addressTooLong");
+        return null;
+      }
       try {
         await onPrinted?.();
       } catch {

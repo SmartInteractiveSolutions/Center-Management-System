@@ -11,6 +11,8 @@ import { resolveCenterScope, type CenterScope } from "@/server/scope";
 import {
   branchCardSummary,
   branchPhones,
+  SiteUrlNotSetError,
+  cardUrls,
   createCardBatch,
   getBatchPrintData,
   listCardBatches,
@@ -361,6 +363,28 @@ describe("getBatchPrintData", () => {
     for (const [phones, expected] of cases) {
       await fx.db.update(centers).set({ phones }).where(eq(centers.id, fx.miamiId));
       expect((await getBatchPrintData(fx.db, miamiManager, miami, batch.id)).branchPhone, String(phones)).toBe(expected);
+    }
+  });
+
+  it("in production, a missing or local SITE_URL refuses the print data with siteUrlNotSet", async () => {
+    const batch = await makeBatch(fx, "miami", 1);
+    vi.stubEnv("NODE_ENV", "production");
+    for (const url of ["", "http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000", "https://localhost"]) {
+      vi.stubEnv("SITE_URL", url);
+      const err = await failure(getBatchPrintData(fx.db, owner, miami, batch.id));
+      expect(err, url).toBeInstanceOf(SiteUrlNotSetError);
+      expect((err as SiteUrlNotSetError).payload).toEqual({ code: "siteUrlNotSet" });
+    }
+    vi.stubEnv("SITE_URL", "https://saqr.example");
+    expect(cardUrls()).toEqual({ loginUrl: "https://saqr.example/ar/login", linksUrl: "https://saqr.example/ar/links" });
+    expect((await getBatchPrintData(fx.db, owner, miami, batch.id)).linksUrl).toBe("https://saqr.example/ar/links");
+  });
+
+  it("in development and tests, the local default is fine", () => {
+    vi.stubEnv("SITE_URL", "");
+    for (const env of ["development", "test"]) {
+      vi.stubEnv("NODE_ENV", env);
+      expect(cardUrls()).toEqual({ loginUrl: "http://localhost:3000/ar/login", linksUrl: "http://localhost:3000/ar/links" });
     }
   });
 

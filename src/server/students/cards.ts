@@ -3,7 +3,7 @@ import { z } from "zod";
 import { cardBatches, centers, codePrefixes, studentCards, students, user } from "@/db/schema";
 import type { Db, Executor } from "@/db/types";
 import { parseWholeNumber } from "@/lib/digits";
-import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
+import { AppError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { canAny, canManageCards, requirePermission } from "@/lib/permissions";
 import { localizePath } from "@/i18n/config";
 import { splitBranchPhones } from "@/lib/phone";
@@ -231,9 +231,28 @@ export function branchPhones(phones: string | null): string[] {
     .map((p) => p.digits);
 }
 
-/** The back's two QR targets, always in Arabic: the printed card is. */
-function cardUrls(): { loginUrl: string; linksUrl: string } {
+/**
+ * The site's address isn't set for production (`SITE_URL` missing, or a local one): the
+ * cards would print QRs that open the developer's own computer. Nothing is printed.
+ */
+export class SiteUrlNotSetError extends AppError {
+  constructor() {
+    super({ code: "siteUrlNotSet" });
+  }
+}
+
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * The back's two QR targets, always in Arabic: the printed card is. In production the
+ * origin must be set and must not be a local one (`SiteUrlNotSetError`); in development
+ * and tests the default `http://localhost:3000` is fine.
+ */
+export function cardUrls(): { loginUrl: string; linksUrl: string } {
   const origin = siteUrl();
+  if (process.env.NODE_ENV === "production" && (!process.env.SITE_URL || LOCAL_HOSTS.has(origin.hostname))) {
+    throw new SiteUrlNotSetError();
+  }
   return {
     loginUrl: new URL(localizePath("ar", "/login"), origin).href,
     linksUrl: new URL(localizePath("ar", "/links"), origin).href,

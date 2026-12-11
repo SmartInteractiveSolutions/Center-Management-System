@@ -140,9 +140,10 @@ describe("CameraScanner", () => {
     await vi.waitFor(() => expect(reader.decodeFromConstraints).toHaveBeenCalled());
     const hints = vi.mocked(BrowserMultiFormatReader).mock.calls[0][0] as Map<DecodeHintType, unknown>;
     expect(hints.get(DecodeHintType.POSSIBLE_FORMATS)).toEqual([BarcodeFormat.CODE_128]);
-    // And the hint by the camera says so: the barcode, on the front, no QR.
+    // And the hint by the camera says so: the barcode on the card, no QR.
     for (const dict of [ar, en]) expect(dict.client.scan.cameraHint).not.toMatch(/QR/);
-    expect(en.client.scan.cameraHint).toMatch(/barcode on the front/);
+    expect(en.client.scan.cameraHint).toBe("Point the camera at the barcode on the card.");
+    expect(ar.client.scan.cameraHint).toBe("وجّه الكاميرا على الباركود اللي على الكارت.");
     expect(reader.decodeFromConstraints).toHaveBeenCalledWith(
       { video: { facingMode: "environment" }, audio: false },
       video,
