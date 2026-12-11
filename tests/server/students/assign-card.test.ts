@@ -205,10 +205,23 @@ describe("lookupCardForStudent", () => {
 describe("reprint", () => {
   it("getStudentCardPrintData gives the current card and the branch; reprintRecorded only records", async () => {
     const s = await makeStudent(fx, "miami");
-    await fx.db.update(centers).set({ phones: "0100 111 2222 / 0222" }).where(eq(centers.id, fx.miamiId));
+    await fx.db
+      .update(centers)
+      .set({ phones: "0100 111 2222 / 0222 / 03 5551234", address: "Miami" })
+      .where(eq(centers.id, fx.miamiId));
     const data = await getStudentCardPrintData(fx.db, editor, miami, s.id);
     const n = Number(s.code.slice(2));
-    expect(data).toMatchObject({ code: s.code, prefix: "M", firstNumber: n, lastNumber: n, branchPhone: "01001112222" });
+    expect(data).toMatchObject({
+      code: s.code,
+      prefix: "M",
+      firstNumber: n,
+      lastNumber: n,
+      branchPhone: "01001112222",
+      branchPhones: ["01001112222", "035551234"],
+      branchAddress: "Miami",
+      loginUrl: expect.stringMatching(/^https?:\/\/[^/]+\/ar\/login$/),
+      linksUrl: expect.stringMatching(/^https?:\/\/[^/]+\/ar\/links$/),
+    });
     expect(data.branchName).toBeTruthy();
 
     const before = await cardsOf(s.id);
@@ -224,8 +237,9 @@ describe("reprint", () => {
 
   it("a branch with no phone gives branchPhone null, as the batch download does", async () => {
     const s = await makeStudent(fx, "seouf");
-    await fx.db.update(centers).set({ phones: null }).where(eq(centers.id, fx.seoufId));
-    expect((await getStudentCardPrintData(fx.db, owner, seouf, s.id)).branchPhone).toBeNull();
+    await fx.db.update(centers).set({ phones: null, address: null }).where(eq(centers.id, fx.seoufId));
+    const data = await getStudentCardPrintData(fx.db, owner, seouf, s.id);
+    expect(data).toMatchObject({ branchPhone: null, branchPhones: [], branchAddress: null });
   });
 
   it("needs students.edit; another branch's student is not found", async () => {

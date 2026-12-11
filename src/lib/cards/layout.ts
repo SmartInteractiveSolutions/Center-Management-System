@@ -4,8 +4,8 @@ import { formatStudentCode } from "@/lib/student-code";
  * The student card's geometry. Pure, so the PDF builder, the artwork and the tests share it.
  *
  * Sizes are in millimetres from the card's top-left corner (the cut line, not the bleed).
- * The approved mockup (design A, back A2) is drawn at 5 px per mm, so values below are
- * written as `px(…)` with the mockup's own numbers, which keeps them easy to compare.
+ * The approved mockup ("Orange block", `card-final.html`) is drawn at 5 px per mm, so values
+ * below are written as `px(…)` with the mockup's own numbers, which keeps them easy to compare.
  */
 
 /** CR80: 85.6 × 54 mm, 3.18 mm corners; 2 mm of bleed on every side. */
@@ -50,52 +50,109 @@ export function cardToPagePt(xMm: number, yMm: number): { x: number; y: number }
   };
 }
 
-/**
- * Where the PDF draws each card's own codes on back A2, over the static artwork. The artwork
- * (`backStaticSvg`) draws the boxes these sit in from the same numbers.
+/*
+ * "Orange block" (card-final.html, front B with the black slogan, and the back). Text baselines
+ * are where the mockup's own lines put them: its Arabic is Alexandria (ascent 0.968 em,
+ * descent 0.251 em), so a line box of `normal` height starts 0.968 em above its baseline.
+ * The card draws the same baselines in its own fonts.
  */
-export const BACK_SLOTS = {
-  /** The dark panel on the left, and the orange line on its edge. */
-  panel: { width: px(170), stripe: px(4) },
-  /** The white box in the dark panel (the mockup's 122 px box), holding the QR. */
-  qrBox: { x: px(24), y: px(28), size: px(122), radius: px(12) },
+
+/**
+ * The front, one per card. The artwork (`frontStaticSvg`) draws everything but the Code 128
+ * and the ID, which the PDF draws as vectors in the white strip.
+ */
+export const FRONT_SLOTS = {
+  /** The white mono falcon, faint, half off the top-left corner. */
+  watermark: { x: px(-120), y: px(-70), width: px(360), opacity: 0.16 },
+  /** The full-colour emblem, top left, with its soft drop shadow. */
+  emblem: { x: px(18), y: px(6), width: px(150) },
+  /** The wordmark without the branch line, top right. */
+  wordmark: { x: px(198), y: px(14), width: px(212) },
+  /** «فرع …»: an espresso pill centred under the wordmark, as wide as its text plus padding. */
+  branchPill: {
+    centerX: px(304),
+    y: px(56),
+    height: px(27),
+    padding: px(16),
+    maxWidth: px(212),
+    size: px(13.5),
+    baseline: px(74.34),
+  },
+  /** «هيوصلك لحلمك», centred under the pill. */
+  slogan: { centerX: px(304), baseline: px(104.46), size: px(17), maxWidth: px(212) },
+  /** The full-width white strip that holds the bars (left) and the ID (right). */
+  strip: { x: px(18), y: px(124), width: px(392), height: px(68), radius: px(12) },
+  /** The Code 128: 1.35 px a module and 46 px tall, from the strip's 18 px padding. */
+  barcode: { x: px(36), centerY: px(158), height: px(46), module: px(1.35), quietModules: 10 },
   /**
-   * The QR itself, its modules edge to edge, centred in the box: 96 px rather than the
-   * mockup's 106, so the white around it is a quiet zone of 13 px, 2.8 modules (ruling R11).
+   * The ID, right-aligned in the strip with the mockup's 3.5 px letter spacing (its last
+   * glyph ends 3.5 px before the padding, as CSS spacing trails it). The baseline centres
+   * Geist's capitals (0.71 em) on the strip, as the mockup's Inter capitals are.
    */
-  qr: { x: px(37), y: px(41), size: px(96) },
-  /** The ID under the QR, centred, in Helvetica Bold; shrunk if a long prefix would overflow. */
-  id: { centerX: px(85), baseline: px(176.5), size: px(19), tracking: px(2), maxWidth: px(118) },
-  /** «وجّه الكاميرا هنا», centred under the ID. */
-  cameraHint: { centerX: px(85), baseline: px(246.3), size: px(10) },
-  /** The cream side: from here to the right margin. */
-  side: { left: px(196), right: px(404) },
-  /** The light wordmark, right-aligned, and the «كارت الطالب · فرع …» line under it. */
-  wordmark: { width: px(170), top: px(26) },
-  branchLine: { baseline: px(80), size: px(11) },
-  /** The white box for the Code 128, and the bars centred in it. */
-  barcodeBox: { x: px(196), y: px(118), width: px(208), height: px(62), radius: px(8) },
-  barcode: { height: px(46), module: px(1.3), quietModules: 10 },
-  /** The two closing lines, right-aligned. */
-  notes: { baselines: [px(233.7), px(249.7)], size: px(10) },
+  id: { right: px(388.5), baseline: px(164.04), size: px(17), tracking: px(3.5) },
+  /** The espresso band along the bottom edge. */
+  band: { y: px(204), height: px(66) },
+  /** The phones, on one centred line split by orange bars, the phone icon on their right. */
+  phones: { centerY: px(227.1), baseline: px(231.3), size: px(12), icon: px(12), gap: px(7), barMargin: px(5) },
+  /** The address under them, smaller, the pin on its right. */
+  address: { centerY: px(247.76), baseline: px(251.52), size: px(10.5), icon: px(11), gap: px(6) },
+  /** Either band line shrinks to fit this. */
+  bandMaxWidth: px(388),
 } as const;
 
-/** The front's layout, also from the mockup. */
-export const FRONT_SLOTS = {
-  spine: { width: px(10), line: { x: px(16), width: px(2) } },
-  emblem: { right: px(20), top: px(18), width: px(196) },
-  /** The name without the branch tagline: the mockup's place, 10 px lower to close the tagline's gap. */
-  wordmark: { right: px(22), top: px(190.4), width: px(212) },
-  label: { right: px(24), baseline: px(247.1), size: px(12) },
+/** The back, one per branch: the artwork draws all but the two QRs, which the PDF draws as vectors. */
+export const BACK_SLOTS = {
+  /** The white mono falcon, very faint, half off the bottom-left corner. */
+  watermark: { x: px(-90), bottom: px(-80), width: px(300), opacity: 0.05 },
+  /** The orange stripe down the right edge. */
+  stripe: { width: px(8) },
+  /** The wordmark for dark grounds, top right. */
+  wordmark: { x: px(198), y: px(14), width: px(206) },
+  /** «فرع …»: an orange chip, top left. */
+  chip: { x: px(20), y: px(18), height: px(25), padding: px(16), maxWidth: px(170), size: px(12.5), baseline: px(34.98) },
+  /** The two white QR plates: «ادخل حسابك» (sign in), then «تابعنا» (links). */
+  plates: [
+    { x: px(56), y: px(58) },
+    { x: px(220), y: px(58) },
+  ],
+  /** Each plate: the mockup's 132 px code plus its 6 px padding. */
+  plate: { size: px(144), radius: px(10) },
+  /** White kept around each QR inside its plate, in modules (the standard's four). */
+  quietModules: 4,
+  /** «ادخل حسابك» under the first plate, with the sign-in icon on its right. */
+  loginLabel: { centerX: px(128), centerY: px(216.31), baseline: px(220.62), size: px(12), icon: px(12), gap: px(6) },
+  /** «تابعنا» under the second, with the WhatsApp, TikTok and Facebook circles on its left. */
+  followLabel: {
+    centerX: px(292),
+    centerY: px(218.5),
+    baseline: px(222.8),
+    size: px(12),
+    gap: px(6),
+    circle: px(19),
+    circleGap: px(5),
+    icon: px(11),
+  },
+  /** «الكارت شخصي … لو لقيته كلّمنا: <phone>», centred along the bottom. */
+  notes: { centerX: px(210), baseline: px(253.23), size: px(10.5), phoneSize: px(11.5), maxWidth: px(380) },
 } as const;
+
+/**
+ * Where a QR of `modules` modules sits in plate `i`: as big as the plate allows with
+ * `BACK_SLOTS.quietModules` of white on every side, centred.
+ */
+export function qrPlacement(i: 0 | 1, modules: number): { x: number; y: number; size: number; module: number } {
+  const { plates, plate, quietModules } = BACK_SLOTS;
+  const unit = plate.size / (modules + 2 * quietModules);
+  return { x: plates[i].x + quietModules * unit, y: plates[i].y + quietModules * unit, size: modules * unit, module: unit };
+}
 
 export type PartRange = { from: number; to: number; fileName: string };
 
 const pad4 = (n: number) => String(n).padStart(4, "0");
 
 /**
- * The batch's backs in files of `size` cards. `from`/`to` are card numbers; the file name
- * counts positions in the batch (`back-0001-0500.pdf`), whatever the numbers are.
+ * The batch's fronts in files of `size` cards. `from`/`to` are card numbers; the file name
+ * counts positions in the batch (`front-0001-0500.pdf`), whatever the numbers are.
  */
 export function partRanges(first: number, last: number, size = 500): PartRange[] {
   if (!Number.isInteger(first) || !Number.isInteger(last) || last < first) throw new RangeError("bad range");
@@ -104,7 +161,7 @@ export function partRanges(first: number, last: number, size = 500): PartRange[]
   for (let from = first; from <= last; from += size) {
     const to = Math.min(from + size - 1, last);
     const start = from - first + 1;
-    parts.push({ from, to, fileName: `back-${pad4(start)}-${pad4(to - first + 1)}.pdf` });
+    parts.push({ from, to, fileName: `front-${pad4(start)}-${pad4(to - first + 1)}.pdf` });
   }
   return parts;
 }

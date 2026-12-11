@@ -32,7 +32,7 @@ export function submitOnEnter(e: ScanKeyEvent, onCode: (raw: string) => void): v
 
 /**
  * A scan field (spec §5): a text input for a desk scanner or typing, a look-up button, and a
- * camera button that reads the card's QR or barcode in the page. Uncontrolled, so a scanner's
+ * camera button that reads the card's barcode in the page. Uncontrolled, so a scanner's
  * burst of keys never re-renders the page. The input has no `name`: it is never submitted.
  */
 export function ScanField({

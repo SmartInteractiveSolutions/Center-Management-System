@@ -5,7 +5,9 @@ import type { Db, Executor } from "@/db/types";
 import { parseWholeNumber } from "@/lib/digits";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { canAny, canManageCards, requirePermission } from "@/lib/permissions";
+import { localizePath } from "@/i18n/config";
 import { splitBranchPhones } from "@/lib/phone";
+import { siteUrl } from "@/lib/site-url";
 import { MAX_CODE_NUMBER, formatStudentCode, parseScannedCode } from "@/lib/student-code";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
@@ -43,8 +45,19 @@ export type BatchPrintData = {
   lastNumber: number;
   branchName: string;
   branchNameEn: string | null;
+  /** The first phone, for the back's lost-card line; null when the branch has none. */
   branchPhone: string | null;
+  /** Every phone, in order, at most `CARD_PHONES_MAX`, for the front's band. */
+  branchPhones: string[];
+  /** The address under the phones; null when the branch has none. */
+  branchAddress: string | null;
+  /** What the back's QRs open: the sign-in page and the links page, on the site's own origin. */
+  loginUrl: string;
+  linksUrl: string;
 };
+
+/** The most phones the front's band shows. */
+export const CARD_PHONES_MAX = 4;
 
 export type CardLookup =
   | { kind: "invalid" }
@@ -211,6 +224,22 @@ export function firstBranchPhone(phones: string | null): string | null {
   return splitBranchPhones(phones)[0]?.digits ?? null;
 }
 
+/** Every number in a branch's phones (8-15 digits), in order, as digits only, at most four. */
+export function branchPhones(phones: string | null): string[] {
+  return splitBranchPhones(phones)
+    .slice(0, CARD_PHONES_MAX)
+    .map((p) => p.digits);
+}
+
+/** The back's two QR targets, always in Arabic: the printed card is. */
+function cardUrls(): { loginUrl: string; linksUrl: string } {
+  const origin = siteUrl();
+  return {
+    loginUrl: new URL(localizePath("ar", "/login"), origin).href,
+    linksUrl: new URL(localizePath("ar", "/links"), origin).href,
+  };
+}
+
 /** What the browser needs to build a batch's print files; another branch's batch is not found. */
 export async function getBatchPrintData(
   db: Db,
@@ -228,19 +257,32 @@ export async function getBatchPrintData(
       branchName: centers.name,
       branchNameEn: centers.nameEn,
       phones: centers.phones,
+      address: centers.address,
     })
     .from(cardBatches)
     .innerJoin(centers, eq(centers.id, cardBatches.centerId))
     .where(and(eq(cardBatches.id, batchId), centerFilter(cardBatches.centerId, scope)));
   if (!row) throw new NotFoundError();
-  return withBranchPhone(row);
+  return withBranchContact(row);
 }
 
-/** Print data with the branch's phones read down to the one printed on the card (null: none set). */
-function withBranchPhone<T extends { phones: string | null }>({ phones, ...data }: T): Omit<T, "phones"> & {
-  branchPhone: string | null;
-} {
-  return { ...data, branchPhone: firstBranchPhone(phones) };
+/**
+ * Print data with the branch's contact details as the card prints them: its phones (the
+ * first one alone for the back; null or empty when none are set), its address (null when
+ * blank), and the URLs of the back's QRs.
+ */
+function withBranchContact<T extends { phones: string | null; address: string | null }>({
+  phones,
+  address,
+  ...data
+}: T): Omit<T, "phones" | "address"> & Pick<BatchPrintData, "branchPhone" | "branchPhones" | "branchAddress" | "loginUrl" | "linksUrl"> {
+  return {
+    ...data,
+    branchPhone: firstBranchPhone(phones),
+    branchPhones: branchPhones(phones),
+    branchAddress: address?.trim() || null,
+    ...cardUrls(),
+  };
 }
 
 /** The branch's letter(s); a missing branch is not found. */
@@ -385,8 +427,9 @@ export async function lookupCardForStudent(
 
 /**
  * What the browser needs to reprint the student's **current** card (`students.edit`): the
- * card's code with its branch's print data. A branch with no phone gives `branchPhone: null`,
- * as a batch download does. No active card (or no such student in scope) is not found.
+ * card's code with its branch's print data. A branch with no phone or no address gives
+ * `branchPhone: null` or `branchAddress: null`, as a batch download does. No active card (or
+ * no such student in scope) is not found.
  */
 export async function getStudentCardPrintData(
   db: Db,
@@ -398,11 +441,17 @@ export async function getStudentCardPrintData(
   const s = await studentWithCard(db, scope, studentId, false);
   if (!s.card) throw new NotFoundError();
   const [center] = await db
-    .select({ prefix: centers.codePrefix, branchName: centers.name, branchNameEn: centers.nameEn, phones: centers.phones })
+    .select({
+      prefix: centers.codePrefix,
+      branchName: centers.name,
+      branchNameEn: centers.nameEn,
+      phones: centers.phones,
+      address: centers.address,
+    })
     .from(centers)
     .where(eq(centers.id, s.centerId));
   if (!center) throw new NotFoundError();
-  return { ...withBranchPhone(center), firstNumber: s.card.number, lastNumber: s.card.number, code: s.card.code };
+  return { ...withBranchContact(center), firstNumber: s.card.number, lastNumber: s.card.number, code: s.card.code };
 }
 
 /**

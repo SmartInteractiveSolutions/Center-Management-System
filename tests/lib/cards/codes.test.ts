@@ -42,35 +42,44 @@ function barsBitmap(bars: string, px: number, rows = 8): RGBLuminanceSource {
   return new RGBLuminanceSource(lum, width, rows);
 }
 
+const LOGIN = "https://saqr.example/ar/login";
+const LINKS = "https://saqr.example/ar/links";
+
 describe("qrModules", () => {
   it("is a square grid of 21×21 or more", () => {
-    const m = qrModules("M-000123");
+    const m = qrModules(LOGIN);
     expect(m.length).toBeGreaterThanOrEqual(21);
     for (const row of m) expect(row).toHaveLength(m.length);
   });
 
-  it("decodes to exactly the ID with a standard 4-module quiet zone", () => {
-    const bitmap = new BinaryBitmap(new HybridBinarizer(qrBitmap(qrModules("M-000123"), 4, 4)));
-    expect(new QRCodeReader().decode(bitmap).getText()).toBe("M-000123");
+  it("decodes to exactly the URL with a standard 4-module quiet zone", () => {
+    for (const url of [LOGIN, LINKS]) {
+      const bitmap = new BinaryBitmap(new HybridBinarizer(qrBitmap(qrModules(url), 4, 4)));
+      expect(new QRCodeReader().decode(bitmap).getText()).toBe(url);
+    }
   });
 
-  it("the decoder really reads the modules: another ID's grid gives that ID, a blank one nothing", () => {
-    const other = new BinaryBitmap(new HybridBinarizer(qrBitmap(qrModules("M-000124"), 4, 4)));
-    expect(new QRCodeReader().decode(other).getText()).toBe("M-000124");
-    const blank = qrModules("M-000123").map((row) => row.map(() => false));
+  it("the decoder really reads the modules: another URL's grid gives that URL, a blank one nothing", () => {
+    const other = new BinaryBitmap(new HybridBinarizer(qrBitmap(qrModules(LINKS), 4, 4)));
+    expect(new QRCodeReader().decode(other).getText()).toBe(LINKS);
+    const blank = qrModules(LOGIN).map((row) => row.map(() => false));
     expect(() => new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(qrBitmap(blank, 4, 4))))).toThrow();
   });
 
-  it("still decodes in the card's white box: 2.5 light modules, then the dark panel", () => {
-    // Back A2: the QR's white quiet zone is at least 2.5 modules (layout test), then the dark panel.
-    const bitmap = new BinaryBitmap(new HybridBinarizer(qrBitmap(qrModules("ABC-999999"), 4, 2.5, 6)));
-    expect(new QRCodeReader().decode(bitmap).getText()).toBe("ABC-999999");
+  it("still decodes in the card's white plate: 4 light modules, then the espresso back", () => {
+    const bitmap = new BinaryBitmap(new HybridBinarizer(qrBitmap(qrModules(LINKS), 4, 4, 6)));
+    expect(new QRCodeReader().decode(bitmap).getText()).toBe(LINKS);
+  });
+
+  it("uses error correction M or better: a URL of 32 characters needs version 3 (29 modules)", () => {
+    // At L, version 2 (25 modules) holds 32 bytes; at M it holds only 26, so version 3 it is.
+    expect(qrModules("https://saqr-center.com/ar/login")).toHaveLength(29);
   });
 });
 
 describe("qrRuns and barRuns", () => {
   it("cover exactly the dark modules and the bars", () => {
-    const modules = qrModules("M-000123");
+    const modules = qrModules(LOGIN);
     const rebuilt = modules.map((row) => row.map(() => false));
     for (const { row, col, length } of qrRuns(modules)) for (let i = 0; i < length; i++) rebuilt[row][col + i] = true;
     expect(rebuilt).toEqual(modules);

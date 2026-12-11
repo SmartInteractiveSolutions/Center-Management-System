@@ -8,7 +8,8 @@ import { Label } from "@/components/ui/label";
 import { useI18n } from "@/i18n/I18nProvider";
 import { interpolate } from "@/i18n/interpolate";
 
-// The in-page camera (spec §5 "Scanning"): reads the QR or the Code 128 on a student card.
+// The in-page camera (spec §5 "Scanning"): reads the Code 128 on the front of a student card.
+// Only Code 128: the back's QRs (sign-in, links) must never be taken for an ID.
 // The barcode library is loaded only when the camera opens, so a scan field stays light.
 
 /** Where the chosen camera is remembered, per device. */
@@ -64,7 +65,7 @@ function store(storage: KeyValueStore | null, deviceId: string | null): void {
 }
 
 /**
- * Opens the camera into `video` and reads QR codes and Code 128 only. The back camera is the
+ * Opens the camera into `video` and reads Code 128 only. The back camera is the
  * default; `deviceId` (a camera picked from the list) is used and remembered, otherwise the
  * remembered one is used, and one that's gone falls back to the back camera and is forgotten.
  * The first read stops the camera and calls `onCode` once; a refused or missing camera calls
@@ -102,7 +103,7 @@ export function openCameraScan(
         import("@zxing/library"),
       ]);
       if (stopped) return;
-      const hints = new Map([[DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.QR_CODE, BarcodeFormat.CODE_128]]]);
+      const hints = new Map([[DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.CODE_128]]]);
       // A tenth of a second between tries, so a card in view reads well inside a second.
       const reader = new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 100 });
       const start = (id: string | null) =>

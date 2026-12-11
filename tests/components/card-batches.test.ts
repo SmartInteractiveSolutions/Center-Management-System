@@ -117,8 +117,10 @@ describe("CardBatchesManager", () => {
     expect(hasButton(html, en.client.cards.proof)).toBe(true);
     expect(html).toContain('aria-label="Download a proof of the cards \u2068M-005001\u2069 to \u2068M-010000\u2069"');
     expect(hasButton(render({ canCreate: true }, "ar"), ar.client.cards.proof)).toBe(true);
-    // Nothing has been built, so no missing-phone note and no file list.
+    // Nothing has been built, so no missing-phone or missing-address note and no file list.
     expect(html).not.toContain(en.client.cards.branchPhoneMissing);
+    expect(html).not.toContain(en.client.cards.branchAddressMissing);
+    expect(html).not.toContain('role="alert"');
     expect(html).not.toContain('role="region"');
   });
 });
@@ -129,7 +131,15 @@ describe("PrintSingleCardButton", () => {
       createElement(
         I18nProvider,
         { locale: "en", t: en.client } as ComponentProps<typeof I18nProvider>,
-        createElement(PrintSingleCardButton, { code: "M-000123", branchName: "ميامي", branchPhone: null }),
+        createElement(PrintSingleCardButton, {
+          code: "M-000123",
+          branchName: "ميامي",
+          branchPhone: null,
+          branchPhones: [],
+          branchAddress: null,
+          loginUrl: "https://saqr.example/ar/login",
+          linksUrl: "https://saqr.example/ar/links",
+        }),
       ),
     );
     expect(hasButton(html, en.client.cards.printCard)).toBe(true);

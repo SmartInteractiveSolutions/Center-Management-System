@@ -2,11 +2,12 @@ import { CODE128 } from "jsbarcode/bin/barcodes/CODE128/index.js";
 import qrcode from "qrcode-generator";
 
 /**
- * The card's two codes as plain data, so the PDF draws them as vectors. Pure (browser and
- * node). Both hold exactly the ID text, for example `M-000123`.
+ * The card's codes as plain data, so the PDF draws them as vectors. Pure (browser and node).
+ * The front's Code 128 holds exactly the ID text (`M-000123`); the back's two QRs hold the
+ * sign-in and links URLs.
  */
 
-/** The QR's modules, `true` = dark: automatic version, error correction M (as the mockup). */
+/** A QR's modules, `true` = dark: automatic version, error correction M (as the mockup). */
 export function qrModules(text: string): boolean[][] {
   const qr = qrcode(0, "M");
   qr.addData(text);

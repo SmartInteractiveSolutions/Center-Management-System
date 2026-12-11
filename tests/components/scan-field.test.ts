@@ -133,12 +133,16 @@ describe("CameraScanner", () => {
     expect(render(createElement(CameraNotice, { problem: "missing" }))).toContain(en.client.scan.cameraMissing);
   });
 
-  it("reads QR and Code 128 only, from the back camera by default", async () => {
+  it("the camera hints list CODE_128 only", async () => {
+    // The card's QRs (sign-in, links) must never read as an ID: only the front's barcode is scanned.
     const reader = fakeReader();
     openCameraScan(video, { onCode: vi.fn(), onProblem: vi.fn() }, env());
     await vi.waitFor(() => expect(reader.decodeFromConstraints).toHaveBeenCalled());
     const hints = vi.mocked(BrowserMultiFormatReader).mock.calls[0][0] as Map<DecodeHintType, unknown>;
-    expect(hints.get(DecodeHintType.POSSIBLE_FORMATS)).toEqual([BarcodeFormat.QR_CODE, BarcodeFormat.CODE_128]);
+    expect(hints.get(DecodeHintType.POSSIBLE_FORMATS)).toEqual([BarcodeFormat.CODE_128]);
+    // And the hint by the camera says so: the barcode, on the front, no QR.
+    for (const dict of [ar, en]) expect(dict.client.scan.cameraHint).not.toMatch(/QR/);
+    expect(en.client.scan.cameraHint).toMatch(/barcode on the front/);
     expect(reader.decodeFromConstraints).toHaveBeenCalledWith(
       { video: { facingMode: "environment" }, audio: false },
       video,

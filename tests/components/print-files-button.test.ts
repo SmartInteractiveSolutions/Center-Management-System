@@ -5,13 +5,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { PDFDocument } from "pdf-lib";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getBatchPrintDataAction } from "@/app/[lang]/(admin)/admin/cards/actions";
-import { PhoneMissingNote, PrintFileList, prepareBatchPrint } from "@/components/cards/PrintFilesButton";
+import { BranchDetailMissingNote, PrintFileList, prepareBatchPrint } from "@/components/cards/PrintFilesButton";
 import { I18nProvider } from "@/i18n/I18nProvider";
 import en from "@/i18n/dictionaries/en.json";
 import { idsCsv } from "@/lib/cards/layout";
 import * as raster from "@/lib/cards/raster";
 import type { PrintProgress } from "@/lib/cards/print-files";
 import type { BatchPrintData } from "@/server/students/cards";
+import { decodeBars, decodeQr, fillGroups } from "../helpers/pdf-codes";
 import { tinyPng } from "../helpers/png";
 
 // The button imports a server action (database, session); these tests need none of it.
@@ -39,6 +40,10 @@ const data = (over: Partial<BatchPrintData> = {}): BatchPrintData => ({
   branchName: "Miami",
   branchNameEn: "Miami",
   branchPhone: "01012345678",
+  branchPhones: ["01012345678", "035500161"],
+  branchAddress: "36 Abu El-Arab St, Miami",
+  loginUrl: "https://saqr.example/ar/login",
+  linksUrl: "https://saqr.example/ar/links",
   ...over,
 });
 
@@ -50,32 +55,40 @@ const render = (el: ReactElement) =>
   renderToStaticMarkup(createElement(I18nProvider, { locale: "en", t: en.client } as ComponentProps<typeof I18nProvider>, el));
 
 beforeEach(() => {
-  vi.mocked(raster.loadCardAssets).mockResolvedValue({ emblem: "", wordmarkDark: "", wordmarkLight: "", fontCss: "" });
+  vi.mocked(raster.loadCardAssets).mockResolvedValue({
+    emblem: "",
+    emblemMono: "",
+    wordmarkOnOrange: "",
+    wordmarkDark: "",
+    fontCss: "",
+    measure: (text, size) => text.length * size * 0.5,
+  });
   vi.mocked(raster.loadIdFont).mockResolvedValue(geist);
   vi.mocked(raster.renderArtworkPng).mockReset().mockResolvedValue(tinyPng());
   action.mockReset();
 });
 
 describe("prepareBatchPrint: a batch", () => {
-  it("builds front.pdf, every back part and ids.csv, in that order, and the list shows them so", async () => {
-    action.mockResolvedValue({ ok: true, data: data({ firstNumber: 1001, lastNumber: 2001 }) });
+  it("batch files are back.pdf, front-0001-0500.pdf, front-0501-1000.pdf, ids.csv in that order for 1000 cards", async () => {
+    action.mockResolvedValue({ ok: true, data: data({ firstNumber: 1001, lastNumber: 2000 }) });
     const progress: PrintProgress[] = [];
     const outcome = await prepareBatchPrint(newBatchId(), "batch", (p) => progress.push(p), realBuilder);
     if (outcome.kind !== "files") throw new Error(outcome.kind);
 
-    const names = ["front.pdf", "back-0001-0500.pdf", "back-0501-1000.pdf", "back-1001-1001.pdf", "ids.csv"];
+    const names = ["back.pdf", "front-0001-0500.pdf", "front-0501-1000.pdf", "ids.csv"];
     expect(outcome.files.map((f) => f.name)).toEqual(names);
     expect(progress).toEqual([
-      { step: "front" },
-      { step: "part", n: 1, total: 3 },
-      { step: "part", n: 2, total: 3 },
-      { step: "part", n: 3, total: 3 },
+      { step: "back" },
+      { step: "part", n: 1, total: 2 },
+      { step: "part", n: 2, total: 2 },
       { step: "ids" },
     ]);
-    // Real files: the last part is one page, and the list of IDs is the whole batch.
-    const last = await PDFDocument.load(new Uint8Array(await outcome.files[3].blob.arrayBuffer()));
-    expect(last.getPageCount()).toBe(1);
-    expect(await outcome.files[4].blob.text()).toBe(idsCsv("M", 1001, 2001));
+    // Real files: the back is one page for the whole branch, each front part 500 cards.
+    const pages = async (i: number) =>
+      (await PDFDocument.load(new Uint8Array(await outcome.files[i].blob.arrayBuffer()))).getPageCount();
+    expect(await pages(0)).toBe(1);
+    expect(await pages(2)).toBe(500);
+    expect(await outcome.files[3].blob.text()).toBe(idsCsv("M", 1001, 2000));
 
     const html = render(
       createElement(PrintFileList, {
@@ -87,9 +100,9 @@ describe("prepareBatchPrint: a batch", () => {
     expect([...html.matchAll(/download="([^"]+)"/g)].map((m) => m[1])).toEqual(names);
     expect([...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1])).toEqual(names.map((_, i) => `blob:test/${i}`));
     expect(html).toContain(`>${en.client.cards.closeFiles}</button>`);
-  }, 60_000);
+  }, 120_000);
 
-  it("a proof is one proof.pdf: the front and the first four backs", async () => {
+  it("a proof is one proof.pdf: the back and the first four fronts", async () => {
     action.mockResolvedValue({ ok: true, data: data({ firstNumber: 1, lastNumber: 5000 }) });
     const outcome = await prepareBatchPrint(newBatchId(), "proof", () => {}, realBuilder);
     if (outcome.kind !== "files") throw new Error(outcome.kind);
@@ -105,10 +118,13 @@ describe("prepareBatchPrint: a batch", () => {
     expect(raster.renderArtworkPng).toHaveBeenCalledTimes(2); // front and back
     await prepareBatchPrint(id, "batch", () => {}, realBuilder);
     expect(raster.renderArtworkPng).toHaveBeenCalledTimes(2);
-    // Another branch phone is another artwork.
-    action.mockResolvedValue({ ok: true, data: data({ branchPhone: "01198765432" }) });
+    // Another phone or another address is another artwork.
+    action.mockResolvedValue({ ok: true, data: data({ branchPhones: ["01012345678"] }) });
     await prepareBatchPrint(id, "batch", () => {}, realBuilder);
     expect(raster.renderArtworkPng).toHaveBeenCalledTimes(4);
+    action.mockResolvedValue({ ok: true, data: data({ branchAddress: "Seouf" }) });
+    await prepareBatchPrint(id, "proof", () => {}, realBuilder);
+    expect(raster.renderArtworkPng).toHaveBeenCalledTimes(6);
   });
 
   it("a failed render isn't kept: the next try renders again", async () => {
@@ -122,18 +138,28 @@ describe("prepareBatchPrint: a batch", () => {
 });
 
 describe("prepareBatchPrint: nothing to build", () => {
-  it("a branch without a phone shows the note and never loads the builder", async () => {
-    action.mockResolvedValue({ ok: true, data: data({ branchPhone: null }) });
+  it("a branch without an address refuses the download with noBranchAddress, like noBranchPhone", async () => {
     const load = vi.fn(realBuilder);
-    expect(await prepareBatchPrint(newBatchId(), "batch", () => {}, load)).toEqual({ kind: "phoneMissing" });
-    expect(await prepareBatchPrint(newBatchId(), "proof", () => {}, load)).toEqual({ kind: "phoneMissing" });
+    action.mockResolvedValue({ ok: true, data: data({ branchPhone: null, branchPhones: [] }) });
+    expect(await prepareBatchPrint(newBatchId(), "batch", () => {}, load)).toEqual({ kind: "noBranchPhone" });
+    expect(await prepareBatchPrint(newBatchId(), "proof", () => {}, load)).toEqual({ kind: "noBranchPhone" });
+    action.mockResolvedValue({ ok: true, data: data({ branchAddress: null }) });
+    expect(await prepareBatchPrint(newBatchId(), "batch", () => {}, load)).toEqual({ kind: "noBranchAddress" });
+    expect(await prepareBatchPrint(newBatchId(), "proof", () => {}, load)).toEqual({ kind: "noBranchAddress" });
     expect(load).not.toHaveBeenCalled();
     expect(raster.renderArtworkPng).not.toHaveBeenCalled();
 
-    const html = render(createElement(PhoneMissingNote));
-    expect(html).toContain(en.client.cards.branchPhoneMissing.replace("'", "&#x27;"));
-    expect(html).toContain(`href="/en/admin/branches"`);
-    expect(html).toContain(`>${en.client.cards.branchPhoneLink}</a>`);
+    const s = en.client.cards;
+    const phone = render(createElement(BranchDetailMissingNote, { missing: "phone" }));
+    expect(phone).toContain(s.branchPhoneMissing.replace("'", "&#x27;"));
+    const address = render(createElement(BranchDetailMissingNote, { missing: "address" }));
+    expect(address).toContain(s.branchAddressMissing.replace("'", "&#x27;"));
+    expect(address).not.toContain(s.branchPhoneMissing.replace("'", "&#x27;"));
+    for (const html of [phone, address]) {
+      expect(html).toContain('role="alert"');
+      expect(html).toContain(`href="/en/admin/branches"`);
+      expect(html).toContain(`>${s.branchesLink}</a>`);
+    }
   });
 
   it("a refused request is passed on, without loading the builder", async () => {
@@ -148,9 +174,10 @@ describe("prepareBatchPrint: nothing to build", () => {
 });
 
 describe("buildSingleCardFile", () => {
-  it("builds card-<ID>.pdf for a real ID and refuses anything else before rendering", async () => {
+  it("the single reprint is card-M-000123.pdf with 2 pages (front then back)", async () => {
     const { buildSingleCardFile } = await realBuilder();
-    const card = { branchName: "Miami", branchPhone: "01012345678" };
+    const { branchName, branchPhone, branchPhones, branchAddress, loginUrl, linksUrl } = data();
+    const card = { branchName, branchPhone: branchPhone!, branchPhones, branchAddress: branchAddress!, loginUrl, linksUrl };
     for (const code of ["m-000123", "M000123", "M-00123", "ABCD-000123", "M-000123 ", "../x"]) {
       await expect(buildSingleCardFile({ code, ...card })).rejects.toThrow(RangeError);
     }
@@ -159,5 +186,8 @@ describe("buildSingleCardFile", () => {
     expect(file.name).toBe("card-M-000123.pdf");
     const doc = await PDFDocument.load(new Uint8Array(await file.blob.arrayBuffer()));
     expect(doc.getPageCount()).toBe(2);
+    const [frontPage, backPage] = doc.getPages();
+    expect(decodeBars(frontPage, fillGroups(frontPage)[0])).toBe("M-000123");
+    expect(fillGroups(backPage).map((g) => decodeQr(backPage, g))).toEqual([loginUrl, linksUrl]);
   });
 });

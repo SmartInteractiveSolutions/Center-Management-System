@@ -13,20 +13,44 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { interpolate, isolate } from "@/i18n/interpolate";
 import type { ActionResult } from "@/lib/action-result";
 import type { ErrorPayload } from "@/lib/errors";
-import type { PrintFile, PrintProgress } from "@/lib/cards/print-files";
+import type { BranchCard, PrintFile, PrintProgress } from "@/lib/cards/print-files";
+import type { BatchPrintData } from "@/server/students/cards";
 
 /** The builder (pdf-lib, the codes, the artwork) loads only when a file is asked for. */
 const loadBuilder = () => import("@/lib/cards/print-files");
 
+/** A branch detail every card prints, missing: nothing is built until it's set. */
+export type MissingDetail = "phone" | "address";
+
 export type PrintOutcome =
   | { kind: "failed"; error: ErrorPayload }
-  | { kind: "phoneMissing" }
+  | { kind: "noBranchPhone" }
+  | { kind: "noBranchAddress" }
   | { kind: "files"; files: PrintFile[] };
 
+type CardContact = Pick<
+  BatchPrintData,
+  "branchName" | "branchPhone" | "branchPhones" | "branchAddress" | "loginUrl" | "linksUrl"
+>;
+
 /**
- * Builds a batch's files: all of them (`front.pdf`, the `back-….pdf` parts, `ids.csv`, in
- * that order), or only `proof.pdf`. A branch without a phone stops before the builder is
- * even loaded. `load` is the builder's loader, replaceable in tests.
+ * The branch's details as the builder needs them, or which one is missing: every front
+ * prints the phones and the address, and the back the first phone.
+ */
+function branchCard(data: CardContact): BranchCard | MissingDetail {
+  const { branchPhone, branchAddress } = data;
+  if (!branchPhone || data.branchPhones.length === 0) return "phone";
+  if (!branchAddress) return "address";
+  const { branchName, branchPhones, loginUrl, linksUrl } = data;
+  return { branchName, branchPhone, branchPhones, branchAddress, loginUrl, linksUrl };
+}
+
+const MISSING_OUTCOME = { phone: { kind: "noBranchPhone" }, address: { kind: "noBranchAddress" } } as const;
+
+/**
+ * Builds a batch's files: all of them (`back.pdf`, the `front-….pdf` parts, `ids.csv`, in
+ * that order), or only `proof.pdf`. A branch without a phone or an address stops before the
+ * builder is even loaded. `load` is the builder's loader, replaceable in tests.
  */
 export async function prepareBatchPrint(
   batchId: string,
@@ -36,10 +60,10 @@ export async function prepareBatchPrint(
 ): Promise<PrintOutcome> {
   const res = await getBatchPrintDataAction(batchId);
   if (!res.ok) return { kind: "failed", error: res.error };
-  const { branchPhone } = res.data;
-  if (!branchPhone) return { kind: "phoneMissing" };
+  const card = branchCard(res.data);
+  if (typeof card === "string") return MISSING_OUTCOME[card];
   const builder = await load();
-  const data = { ...res.data, branchPhone };
+  const data = { ...res.data, ...card };
   if (mode === "proof") return { kind: "files", files: [await builder.buildProofFile(batchId, data)] };
   return { kind: "files", files: await builder.buildBatchFiles(batchId, data, onProgress) };
 }
@@ -88,29 +112,32 @@ export function PrintFileList({ files, label, onClose }: { files: FileLink[]; la
   );
 }
 
-/** The branch has no phone, which goes on every back: nothing is built, and here is where to add one. */
-export function PhoneMissingNote() {
+/**
+ * The branch has no phone or no address, which every card prints: nothing is built, and
+ * here is where to add it.
+ */
+export function BranchDetailMissingNote({ missing }: { missing: MissingDetail }) {
   const { t, locale } = useI18n();
   return (
     <p role="alert" className="text-sm text-destructive">
-      {t.cards.branchPhoneMissing}{" "}
+      {missing === "phone" ? t.cards.branchPhoneMissing : t.cards.branchAddressMissing}{" "}
       <Link href={localizePath(locale, "/admin/branches")} className="font-bold underline underline-offset-4">
-        {t.cards.branchPhoneLink}
+        {t.cards.branchesLink}
       </Link>
     </p>
   );
 }
 
-/** Runs one build at a time: busy state, a live progress line, and the missing-phone note. */
+/** Runs one build at a time: busy state, a live progress line, and the missing-detail note. */
 function usePrintJob() {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
-  const [phoneMissing, setPhoneMissing] = useState(false);
+  const [missing, setMissing] = useState<MissingDetail | null>(null);
 
   async function run(job: () => Promise<string | null>) {
     setBusy(true);
-    setPhoneMissing(false);
+    setMissing(null);
     try {
       const done = await job();
       if (done) toast.success(done);
@@ -121,7 +148,7 @@ function usePrintJob() {
       setStatus("");
     }
   }
-  return { busy, status, setStatus, phoneMissing, setPhoneMissing, run };
+  return { busy, status, setStatus, missing, setMissing, run };
 }
 
 /** The button, its progress line, then whatever the last build left: the note or the file list. */
@@ -131,7 +158,7 @@ function PrintShell({
   icon,
   busy,
   status,
-  phoneMissing,
+  missing,
   onClick,
   children,
 }: {
@@ -140,7 +167,7 @@ function PrintShell({
   icon: ReactNode;
   busy: boolean;
   status: string;
-  phoneMissing: boolean;
+  missing: MissingDetail | null;
   onClick: () => void;
   children?: ReactNode;
 }) {
@@ -153,17 +180,17 @@ function PrintShell({
       <p role="status" aria-live="polite" className="text-xs text-muted-foreground">
         {busy ? status : ""}
       </p>
-      {phoneMissing && <PhoneMissingNote />}
+      {missing && <BranchDetailMissingNote missing={missing} />}
       {children}
     </div>
   );
 }
 
 /**
- * «نزّل ملفات الطباعة» for a batch: builds `front.pdf`, the backs in parts of 500 and
+ * «نزّل ملفات الطباعة» for a batch: builds `back.pdf`, the fronts in parts of 500 and
  * `ids.csv` («part 3 of 10» as it goes), then lists them to save one by one. `mode:
- * "proof"` saves `proof.pdf` straight away: the front and the first four backs, with cut
- * guides. A branch without a phone builds nothing.
+ * "proof"` saves `proof.pdf` straight away: the back and the first four fronts, with cut
+ * guides. A branch without a phone or an address builds nothing.
  */
 export function PrintFilesButton({
   batchId,
@@ -193,8 +220,8 @@ export function PrintFilesButton({
   useEffect(() => () => revoke(shown.current), []);
 
   const progressText = (p: PrintProgress) =>
-    p.step === "front"
-      ? s.progressFront
+    p.step === "back"
+      ? s.progressBack
       : p.step === "ids"
         ? s.progressIds
         : interpolate(s.progressPart, { n: formatNumber(p.n, locale), total: formatNumber(p.total, locale) });
@@ -202,14 +229,14 @@ export function PrintFilesButton({
   const onClick = () =>
     job.run(async () => {
       if (mode === "batch") showLinks(null);
-      job.setStatus(mode === "proof" ? s.progressProof : s.progressFront);
+      job.setStatus(mode === "proof" ? s.progressProof : s.progressBack);
       const outcome = await prepareBatchPrint(batchId, mode, (p) => job.setStatus(progressText(p)));
       if (outcome.kind === "failed") {
         toast.error(formatError(t.errors, locale, outcome.error));
         return null;
       }
-      if (outcome.kind === "phoneMissing") {
-        job.setPhoneMissing(true);
+      if (outcome.kind === "noBranchPhone" || outcome.kind === "noBranchAddress") {
+        job.setMissing(outcome.kind === "noBranchPhone" ? "phone" : "address");
         return null;
       }
       if (mode === "proof") {
@@ -227,7 +254,7 @@ export function PrintFilesButton({
       icon={mode === "proof" ? <FileCheckIcon aria-hidden /> : <DownloadIcon aria-hidden />}
       busy={job.busy}
       status={job.status}
-      phoneMissing={job.phoneMissing}
+      missing={job.missing}
       onClick={onClick}
     >
       {links && (
@@ -237,8 +264,8 @@ export function PrintFilesButton({
   );
 }
 
-/** What a single card's file needs; `branchPhone` null means the branch has none yet. */
-export type SingleCardData = { code: string; branchName: string; branchPhone: string | null };
+/** What a single card's file needs; a null phone or address means the branch has none yet. */
+export type SingleCardData = CardContact & { code: string };
 
 /**
  * The card's data, given now, or `load`ed fresh at the click (the profile's current card);
@@ -247,12 +274,12 @@ export type SingleCardData = { code: string; branchName: string; branchPhone: st
  */
 export type PrintSingleCardProps = (
   | (SingleCardData & { load?: undefined })
-  | { load: () => Promise<ActionResult<SingleCardData>>; code?: string; branchName?: undefined; branchPhone?: undefined }
+  | ({ load: () => Promise<ActionResult<SingleCardData>>; code?: string } & { [K in keyof CardContact]?: undefined })
 ) & { onPrinted?: () => Promise<void> };
 
 /**
- * Reprints one card: `card-M-000123.pdf`, its front and back. A branch without a phone
- * builds nothing and says where to add one.
+ * Reprints one card: `card-M-000123.pdf`, its front, then the back. A branch without a phone
+ * or an address builds nothing and says where to add it.
  */
 export function PrintSingleCardButton(props: PrintSingleCardProps) {
   const { t, locale } = useI18n();
@@ -262,25 +289,25 @@ export function PrintSingleCardButton(props: PrintSingleCardProps) {
 
   const onClick = () =>
     job.run(async () => {
-      let card: SingleCardData;
+      let data: SingleCardData;
       if (props.load) {
         const res = await props.load();
         if (!res.ok) {
           toast.error(formatError(t.errors, locale, res.error));
           return null;
         }
-        card = res.data;
+        data = res.data;
       } else {
-        card = { code: props.code, branchName: props.branchName, branchPhone: props.branchPhone };
+        data = props;
       }
-      const phone = card.branchPhone;
-      if (!phone) {
-        job.setPhoneMissing(true);
+      const card = branchCard(data);
+      if (typeof card === "string") {
+        job.setMissing(card);
         return null;
       }
-      job.setStatus(s.progressFront);
+      job.setStatus(s.progressCard);
       const builder = await loadBuilder();
-      saveNow(await builder.buildSingleCardFile({ code: card.code, branchName: card.branchName, branchPhone: phone }));
+      saveNow(await builder.buildSingleCardFile({ code: data.code, ...card }));
       try {
         await onPrinted?.();
       } catch {
@@ -296,7 +323,7 @@ export function PrintSingleCardButton(props: PrintSingleCardProps) {
       icon={<PrinterIcon aria-hidden />}
       busy={job.busy}
       status={job.status}
-      phoneMissing={job.phoneMissing}
+      missing={job.missing}
       onClick={onClick}
     />
   );

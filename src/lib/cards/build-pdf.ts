@@ -31,31 +31,30 @@ import {
   type PDFPage,
 } from "pdf-lib";
 import { barRuns, code128Bars, qrModules, qrRuns } from "./codes";
-import { BACK_SLOTS, CARD_MM, PT_PER_MM, SAFE_MM, cardToPagePt, pageSizePt } from "./layout";
+import { CARD_MM, FRONT_SLOTS, PT_PER_MM, SAFE_MM, cardToPagePt, pageSizePt, qrPlacement } from "./layout";
 
 /**
  * The print-shop PDFs, assembled with pdf-lib (browser and node). Each page is the card plus
- * its bleed. The artwork arrives as one PNG per side, embedded once per file; on the backs,
- * each card's QR, ID and Code 128 are drawn over it as vectors, so they stay sharp at any
- * print resolution. The ID is set in Geist (OFL, `public/fonts`), embedded as a subset so a
- * print shop's preflight finds every font in the file; it is filled and stroked in the
- * same orange for a bold weight.
+ * its bleed. The artwork arrives as one PNG per side, embedded once per file. On each front,
+ * the card's Code 128 and ID are drawn over it as vectors; on the back (one per branch), the
+ * sign-in and links QRs. So every code stays sharp at any print resolution. The ID is set in
+ * Geist (OFL, `public/fonts`), embedded as a subset so a print shop's preflight finds every
+ * font in the file; it is filled and stroked in espresso for a heavier weight.
  */
 
 type Rgb = [number, number, number];
 const hex = (h: string): Rgb => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255) as Rgb;
 
-/** The mockup's code colour (espresso) and the ID's orange. */
+/** The mockup's ink (espresso), for the bars, the ID and the QRs. */
 const INK = hex("#1B0F08");
-const ID_ORANGE = hex("#FFC04D");
 /** Proof guides: the cut in magenta, the safe zone dashed in cyan (never printed on real cards). */
 const CUT_COLOR = hex("#E6007E");
 const SAFE_COLOR = hex("#00A3E0");
 
 const mm = (v: number) => v * PT_PER_MM;
 
-/** The ID's outline, in points: with the fill, it reads as bold. */
-const ID_STROKE_PT = 0.3;
+/** The ID's outline, in points: with the fill, Geist Regular reads close to the mockup's extra-bold. */
+const ID_STROKE_PT = 0.5;
 
 async function newDocument(): Promise<PDFDocument> {
   const doc = await PDFDocument.create();
@@ -117,11 +116,10 @@ function rect(x: number, y: number, w: number, h: number): PDFOperator {
   return rectangle(corner.x, corner.y, mm(w), mm(h));
 }
 
-/** The QR as one filled path of row runs, so neighbouring modules never show seams. */
-function qrOps(code: string): PDFOperator[] {
-  const modules = qrModules(code);
-  const { x, y, size } = BACK_SLOTS.qr;
-  const m = size / modules.length;
+/** A QR in plate `i` as one filled path of row runs, so neighbouring modules never show seams. */
+function qrOps(i: 0 | 1, text: string): PDFOperator[] {
+  const modules = qrModules(text);
+  const { x, y, module: m } = qrPlacement(i, modules.length);
   return [
     setFillingRgbColor(...INK),
     ...qrRuns(modules).map(({ row, col, length }) => rect(x + col * m, y + row * m, length * m, m)),
@@ -129,56 +127,61 @@ function qrOps(code: string): PDFOperator[] {
   ];
 }
 
-/** The Code 128, centred in its white box, 10 quiet modules kept clear on each side. */
-function barcodeOps(code: string): PDFOperator[] {
+/** The Code 128 on the strip's left, vertically centred; returns where its last bar ends (mm). */
+function barcodeOps(code: string): { ops: PDFOperator[]; right: number } {
   const bars = code128Bars(code);
-  const { barcodeBox: box, barcode } = BACK_SLOTS;
-  const unit = Math.min(barcode.module, box.width / (bars.length + 2 * barcode.quietModules));
-  const left = box.x + (box.width - bars.length * unit) / 2;
-  const top = box.y + (box.height - barcode.height) / 2;
-  return [
-    setFillingRgbColor(...INK),
-    ...barRuns(bars).map(({ start, length }) => rect(left + start * unit, top, length * unit, barcode.height)),
-    fill(),
-  ];
+  const { x, centerY, height, module: unit } = FRONT_SLOTS.barcode;
+  const top = centerY - height / 2;
+  return {
+    ops: [
+      setFillingRgbColor(...INK),
+      ...barRuns(bars).map(({ start, length }) => rect(x + start * unit, top, length * unit, height)),
+      fill(),
+    ],
+    right: x + bars.length * unit,
+  };
 }
 
-/** The ID, centred under the QR with the mockup's letter spacing; a long prefix shrinks to fit (outline included). */
-function idOps(page: PDFPage, font: PDFFont, code: string): PDFOperator[] {
-  const { centerX, baseline, size, tracking, maxWidth } = BACK_SLOTS.id;
+/**
+ * The ID, right-aligned in the strip with the mockup's letter spacing. It keeps the bars'
+ * quiet zone clear: a long one shrinks (outline included) to start ten modules after them.
+ */
+function idOps(page: PDFPage, font: PDFFont, code: string, barsRight: number): PDFOperator[] {
+  const { right, baseline, size, tracking } = FRONT_SLOTS.id;
+  const { centerY, module, quietModules } = FRONT_SLOTS.barcode;
   const gaps = code.length - 1;
   const natural = font.widthOfTextAtSize(code, mm(size)) + mm(tracking) * gaps + ID_STROKE_PT;
-  const scale = Math.min(1, (mm(maxWidth) - ID_STROKE_PT) / (natural - ID_STROKE_PT));
+  const room = mm(right - barsRight - quietModules * module);
+  const scale = Math.min(1, (room - ID_STROKE_PT) / (natural - ID_STROKE_PT));
   const fontSize = mm(size) * scale;
   const spacing = mm(tracking) * scale;
   const width = font.widthOfTextAtSize(code, fontSize) + spacing * gaps;
-  const origin = cardToPagePt(centerX, baseline);
+  // Shrunk, it stays centred on the strip.
+  const origin = cardToPagePt(right, centerY + (baseline - centerY) * scale);
   const key = page.node.newFontDictionary(font.name, font.ref);
   return [
     beginText(),
-    setFillingRgbColor(...ID_ORANGE),
-    setStrokingRgbColor(...ID_ORANGE),
+    setFillingRgbColor(...INK),
+    setStrokingRgbColor(...INK),
     setLineWidth(ID_STROKE_PT),
     setTextRenderingMode(TextRenderingMode.FillAndOutline),
     setFontAndSize(key, fontSize),
     setCharacterSpacing(spacing),
-    setTextMatrix(1, 0, 0, 1, origin.x - width / 2, origin.y),
+    setTextMatrix(1, 0, 0, 1, origin.x - width, origin.y),
     showText(font.encodeText(code)),
     endText(),
   ];
 }
 
-function drawBack(page: PDFPage, font: PDFFont, code: string): void {
-  page.pushOperators(
-    pushGraphicsState(),
-    ...qrOps(code),
-    ...barcodeOps(code),
-    ...idOps(page, font, code),
-    popGraphicsState(),
-  );
+function drawFront(page: PDFPage, font: PDFFont, code: string): void {
+  const bars = barcodeOps(code);
+  page.pushOperators(pushGraphicsState(), ...bars.ops, ...idOps(page, font, code, bars.right), popGraphicsState());
 }
 
-type Backs = { codes: string[]; staticBackPng: Uint8Array; idFont: Uint8Array; proof?: boolean };
+/** Each card's front: its ID's bars and text over the branch's static front. */
+type Fronts = { codes: string[]; staticFrontPng: Uint8Array; idFont: Uint8Array; proof?: boolean };
+/** The branch's back: the static back and the two QRs' URLs. */
+type Back = { staticBackPng: Uint8Array; loginUrl: string; linksUrl: string; proof?: boolean };
 
 /** Six capital letters from the text the subset holds, as the PDF spec names a font subset. */
 function subsetTag(text: string): string {
@@ -207,41 +210,50 @@ async function tagSubset(doc: PDFDocument, font: PDFFont, text: string): Promise
   cidFont.lookup(PDFName.of("FontDescriptor"), PDFDict).set(PDFName.of("FontName"), name);
 }
 
-async function addBacks(doc: PDFDocument, { codes, staticBackPng, idFont, proof }: Backs): Promise<void> {
+async function addFronts(doc: PDFDocument, { codes, staticFrontPng, idFont, proof }: Fronts): Promise<void> {
   if (codes.length === 0) throw new RangeError("no codes");
-  const art = await doc.embedPng(staticBackPng);
+  const art = await doc.embedPng(staticFrontPng);
   const font = await doc.embedFont(idFont, { subset: true });
   for (const code of codes) {
     const page = addArtworkPage(doc, art);
-    drawBack(page, font, code);
+    drawFront(page, font, code);
     if (proof) drawGuides(page);
   }
   await tagSubset(doc, font, codes.join(","));
 }
 
-async function addFront(doc: PDFDocument, png: Uint8Array, proof: boolean): Promise<void> {
-  const page = addArtworkPage(doc, await doc.embedPng(png));
+async function addBack(doc: PDFDocument, { staticBackPng, loginUrl, linksUrl, proof }: Back): Promise<void> {
+  const page = addArtworkPage(doc, await doc.embedPng(staticBackPng));
+  page.pushOperators(pushGraphicsState(), ...qrOps(0, loginUrl), ...qrOps(1, linksUrl), popGraphicsState());
   if (proof) drawGuides(page);
 }
 
-/** `front.pdf`: the one front every card shares. */
-export async function buildFrontPdf(input: { staticFrontPng: Uint8Array; proof?: boolean }): Promise<Uint8Array> {
+/** A `front-….pdf` part: one page per code, in order, the static front and the font embedded once. */
+export async function buildFrontPdf(input: Fronts): Promise<Uint8Array> {
   const doc = await newDocument();
-  await addFront(doc, input.staticFrontPng, input.proof ?? false);
+  await addFronts(doc, input);
   return doc.save();
 }
 
-/** A `back-….pdf` part: one page per code, in order, the static back and the font embedded once. */
-export async function buildBackPdf(input: Backs): Promise<Uint8Array> {
+/** `back.pdf`: the one back every card of the branch shares. */
+export async function buildBackPdf(input: Back): Promise<Uint8Array> {
   const doc = await newDocument();
-  await addBacks(doc, input);
+  await addBack(doc, input);
   return doc.save();
 }
 
-/** The front, then a back per code: `proof.pdf` (with guides) and a single card's reprint. */
-export async function buildCardPdf(input: Backs & { staticFrontPng: Uint8Array }): Promise<Uint8Array> {
+/** `proof.pdf`: the back, then a front per code, every page with the cut and safe-zone guides. */
+export async function buildProofPdf(input: Fronts & Back): Promise<Uint8Array> {
   const doc = await newDocument();
-  await addFront(doc, input.staticFrontPng, input.proof ?? false);
-  await addBacks(doc, input);
+  await addBack(doc, { ...input, proof: true });
+  await addFronts(doc, { ...input, proof: true });
+  return doc.save();
+}
+
+/** A single card's reprint: its front, then the back. */
+export async function buildCardPdf(input: Fronts & Back): Promise<Uint8Array> {
+  const doc = await newDocument();
+  await addFronts(doc, input);
+  await addBack(doc, input);
   return doc.save();
 }

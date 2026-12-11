@@ -1,5 +1,5 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { activityLog, cardBatches, centers, codePrefixes, studentCards, students, termCleanups } from "@/db/schema";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { PERMISSIONS } from "@/lib/permissions";
@@ -10,6 +10,7 @@ import { formatStudentCode } from "@/lib/student-code";
 import { resolveCenterScope, type CenterScope } from "@/server/scope";
 import {
   branchCardSummary,
+  branchPhones,
   createCardBatch,
   getBatchPrintData,
   listCardBatches,
@@ -301,10 +302,33 @@ describe("lookupCard", () => {
   });
 });
 
+describe("branchPhones", () => {
+  it('branchPhones splits "01500808467 / 01208843338\n035500161" into three numbers and caps at 4', () => {
+    expect(branchPhones("01500808467 / 01208843338\n035500161")).toEqual(["01500808467", "01208843338", "035500161"]);
+    expect(branchPhones("01500808467, 01208843338, 035500161, 035480054, 01011112222")).toEqual([
+      "01500808467",
+      "01208843338",
+      "035500161",
+      "035480054",
+    ]);
+    expect(branchPhones("٠١٥٠٠٨٠٨٤٦٧ / 03-5551234")).toEqual(["01500808467", "035551234"]);
+    expect(branchPhones(null)).toEqual([]);
+    expect(branchPhones(" / ")).toEqual([]);
+  });
+});
+
 describe("getBatchPrintData", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("picks the first phone from '٠١٠١٢٣٤٥٦٧٨ / 03-5551234', and null for empty phones", async () => {
+    vi.stubEnv("SITE_URL", "https://saqr.example");
     const batch = await makeBatch(fx, "miami", 2);
-    await fx.db.update(centers).set({ phones: "٠١٠١٢٣٤٥٦٧٨ / 03-5551234" }).where(eq(centers.id, fx.miamiId));
+    await fx.db
+      .update(centers)
+      .set({ phones: "٠١٠١٢٣٤٥٦٧٨ / 03-5551234", address: "  36 ش أبو العرب، ميامي  " })
+      .where(eq(centers.id, fx.miamiId));
     const [center] = await fx.db.select().from(centers).where(eq(centers.id, fx.miamiId));
     expect(await getBatchPrintData(fx.db, owner, miami, batch.id)).toEqual({
       prefix: "M",
@@ -313,7 +337,16 @@ describe("getBatchPrintData", () => {
       branchName: center.name,
       branchNameEn: center.nameEn,
       branchPhone: "01012345678",
+      branchPhones: ["01012345678", "035551234"],
+      branchAddress: "36 ش أبو العرب، ميامي",
+      loginUrl: "https://saqr.example/ar/login",
+      linksUrl: "https://saqr.example/ar/links",
     });
+
+    for (const address of [null, "", "   "]) {
+      await fx.db.update(centers).set({ address }).where(eq(centers.id, fx.miamiId));
+      expect((await getBatchPrintData(fx.db, miamiManager, miami, batch.id)).branchAddress, String(address)).toBeNull();
+    }
 
     const cases: [string | null, string | null][] = [
       ["", null],
