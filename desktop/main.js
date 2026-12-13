@@ -8,6 +8,7 @@ const configStore = require("./lib/config");
 const { isAllowedUrl, isExternalAllowed } = require("./lib/origin");
 const { validatePrintOptions } = require("./lib/print-options");
 const { checkAddress } = require("./lib/check-address");
+const { isPermissionAllowed } = require("./lib/permissions");
 
 const APP_TITLE = "سنتر صقر";
 const START_PATH = "/ar/admin";
@@ -313,14 +314,24 @@ function hardenWebContents(contents) {
 }
 
 function restrictPermissions() {
-  const allowed = (permission, url) =>
-    permission === "clipboard-sanitized-write" && isAllowedUrl(url, config.url);
   const ses = session.defaultSession;
   ses.setPermissionRequestHandler((contents, permission, callback, details) => {
-    callback(allowed(permission, (details && details.requestingUrl) || contents.getURL()));
+    callback(
+      isPermissionAllowed({
+        permission,
+        requestingUrl: (details && details.requestingUrl) || contents.getURL(),
+        configuredUrl: config.url,
+        mediaTypes: details && details.mediaTypes,
+      }),
+    );
   });
-  ses.setPermissionCheckHandler((contents, permission, requestingOrigin) => {
-    return allowed(permission, requestingOrigin || (contents ? contents.getURL() : ""));
+  ses.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
+    return isPermissionAllowed({
+      permission,
+      requestingUrl: requestingOrigin || (contents ? contents.getURL() : ""),
+      configuredUrl: config.url,
+      mediaTypes: details && details.mediaType ? [details.mediaType] : [],
+    });
   });
 }
 
