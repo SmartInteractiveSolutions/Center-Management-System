@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // The Electron desktop app has its own package and tooling.
+    "desktop/**",
   ]),
 ]);
 
