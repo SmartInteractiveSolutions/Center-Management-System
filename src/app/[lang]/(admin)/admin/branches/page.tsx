@@ -9,7 +9,7 @@ import { canManageBranches } from "@/lib/roles";
 import { listBranches } from "@/server/branches/branches";
 import { listDeletedBranches } from "@/server/branches/deletion";
 import { guardPage } from "@/server/guard";
-import { getWhatsAppConnection } from "@/server/whatsapp/connections";
+import { listWhatsAppConnections } from "@/server/whatsapp/connections";
 
 export async function generateMetadata({
   params,
@@ -33,13 +33,11 @@ export default function BranchesPage() {
 async function Branches() {
   const guard = await guardPage(canManageBranches);
   if (!guard) return <AdminNotFound />;
-  const [branches, deleted] = await Promise.all([
+  const [branches, deleted, connections] = await Promise.all([
     listBranches(db, guard.actor),
     listDeletedBranches(db, guard.actor),
+    listWhatsAppConnections(db, guard.actor),
   ]);
-  const connections = await Promise.all(
-    branches.map((branch) => getWhatsAppConnection(db, guard.actor, guard.scope, branch.id)),
-  );
-  const whatsapp = Object.fromEntries(branches.map((branch, i) => [branch.id, connections[i]]));
+  const whatsapp = Object.fromEntries(branches.map((branch) => [branch.id, connections.get(branch.id) ?? null]));
   return <BranchesManager branches={branches} deleted={deleted} whatsapp={whatsapp} />;
 }

@@ -45,7 +45,8 @@ const input = (html: string, name: string) => html.match(new RegExp(`<input[^>]*
 describe("WhatsApp connection form", () => {
   it("never pre-fills the token, and says «متوصّل» with the keep-it placeholder when one is saved", () => {
     const w = ar.client.branches.whatsapp;
-    const html = render("ar", connection);
+    const html = render("ar", { ...connection, token: "fake-token-in-view" } as WhatsAppConnectionView);
+    expect(html).not.toContain("fake-token-in-view");
     const token = input(html, "token");
     expect(token).toContain('type="password"');
     expect(token).toContain('value=""');
@@ -91,6 +92,8 @@ describe("WhatsApp connection form", () => {
       active: true,
     });
     const other = "22222222-2222-4222-8222-222222222222";
+    // Even a view that wrongly carried the token must not render it.
+    const leaky = { ...connection, token: "fake-token-should-not-render" } as WhatsAppConnectionView;
     const html = renderToStaticMarkup(
       createElement(
         I18nProvider,
@@ -98,7 +101,7 @@ describe("WhatsApp connection form", () => {
         createElement(BranchesManager, {
           branches: [branch(CENTER, "miami"), branch(other, "seouf")],
           deleted: [],
-          whatsapp: { [CENTER]: connection, [other]: null },
+          whatsapp: { [CENTER]: leaky, [other]: null },
         }),
       ),
     );
@@ -106,6 +109,7 @@ describe("WhatsApp connection form", () => {
     expect(html.match(new RegExp(ar.client.branches.whatsapp.title, "g"))?.length).toBeGreaterThanOrEqual(2);
     expect(html).toContain(ar.client.branches.whatsapp.connected);
     expect(html).toContain(ar.client.branches.whatsapp.notConnected);
-    expect(html).not.toContain("fake-token");
+    expect(html).not.toContain("fake-token-should-not-render");
+    expect(html).toContain(`value="${connection.instanceId}"`);
   });
 });

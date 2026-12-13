@@ -45,6 +45,7 @@ export function chatIdFor(mobile: string): string {
   return `20${mobile.slice(1)}@c.us`;
 }
 
+/** A reply's status and parsed body; `body` is undefined when it couldn't be read. */
 type Reply = { status: number; body: unknown };
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -80,7 +81,12 @@ export function createHypersender(opts: HypersenderOptions): Hypersender {
     return clean(fallback);
   };
 
-  /** One request; throws only on a network error or timeout. */
+  /**
+   * One request; throws only when no status came back (a network error, or the timeout before
+   * the reply). Once there is a status it is returned: a body that can't be read (a broken
+   * stream, or the timeout while reading it) comes back as `undefined`, so a 2xx send is never
+   * mistaken for a retry and sent twice.
+   */
   async function request(method: "GET" | "POST", path: string, payload?: unknown): Promise<Reply> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -95,7 +101,12 @@ export function createHypersender(opts: HypersenderOptions): Hypersender {
         body: payload === undefined ? undefined : JSON.stringify(payload),
         signal: controller.signal,
       });
-      const text = await res.text();
+      let text: string;
+      try {
+        text = await res.text();
+      } catch {
+        return { status: res.status, body: undefined };
+      }
       let body: unknown = text;
       if (text) {
         try {

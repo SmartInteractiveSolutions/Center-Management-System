@@ -1,22 +1,23 @@
+import "server-only";
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { centers, whatsappConnections } from "@/db/schema";
 import type { Db, Executor } from "@/db/types";
 import { toWesternDigits } from "@/lib/digits";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
-import { canManageWhatsApp } from "@/lib/permissions";
-import { isAllCentersRole } from "@/lib/roles";
+import { canManageBranches } from "@/lib/roles";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
 import { openSecret, sealSecret } from "../crypto/secret-box";
-import { assertInScope, isUuid, type CenterScope } from "../scope";
+import { isUuid, type CenterScope } from "../scope";
 import { parseInput } from "../validate";
 import { createHypersender, type Hypersender } from "./hypersender";
 
 /**
- * A branch's WhatsApp (Hypersender) connection. The owner, the developer and managers manage
- * it (the Branches rule); staff never, whatever they were granted. The token is sealed before
- * it is stored and never comes back out: not to the browser, not in errors, not in the log.
+ * A branch's WhatsApp (Hypersender) connection. Only the developer and the owner manage it
+ * (the Branches rule: it lives on the Branches page); managers and staff never. The token is
+ * sealed before it is stored and never comes back out: not to the browser, not in errors, not
+ * in the log.
  */
 
 export type WhatsAppConnectionView = { instanceId: string; perMinute: number; hasToken: true };
@@ -48,20 +49,16 @@ const saveSchema = z.object({
 });
 
 function assertCanManage(actor: Actor): void {
-  if (!canManageWhatsApp(actor)) throw new ForbiddenError();
+  if (!canManageBranches(actor)) throw new ForbiddenError();
 }
 
 /**
- * The branch must exist and not be deleted. A manager reaches only their own branch (through
- * their scope); the owner and the developer reach every branch, as on the Branches page,
- * whichever branch their switcher is on. Anything else reads as not found.
+ * The branch must exist and not be deleted, or it reads as not found. Only the all-branches
+ * roles get here, and they reach every branch whichever one their switcher is on (as on the
+ * Branches page), so the scope is not consulted.
  */
-async function assertBranch(ex: Executor, actor: Actor, scope: CenterScope, centerId: string): Promise<void> {
+async function assertBranch(ex: Executor, centerId: string): Promise<void> {
   if (!isUuid(centerId)) throw new NotFoundError();
-  if (!isAllCentersRole(actor.role)) {
-    if (actor.centerId !== centerId) throw new NotFoundError();
-    assertInScope(scope, centerId);
-  }
   const [row] = await ex
     .select({ id: centers.id })
     .from(centers)
@@ -77,12 +74,30 @@ export async function getWhatsAppConnection(
   centerId: string,
 ): Promise<WhatsAppConnectionView | null> {
   assertCanManage(actor);
-  await assertBranch(db, actor, scope, centerId);
+  await assertBranch(db, centerId);
   const [row] = await db
     .select({ instanceId: whatsappConnections.instanceId, perMinute: whatsappConnections.perMinute })
     .from(whatsappConnections)
     .where(eq(whatsappConnections.centerId, centerId));
   return row ? { instanceId: row.instanceId, perMinute: row.perMinute, hasToken: true } : null;
+}
+
+/** Every branch's connection without its token, keyed by branch id; a branch with none is absent. */
+export async function listWhatsAppConnections(
+  db: Db,
+  actor: Actor,
+): Promise<Map<string, WhatsAppConnectionView>> {
+  assertCanManage(actor);
+  const rows = await db
+    .select({
+      centerId: whatsappConnections.centerId,
+      instanceId: whatsappConnections.instanceId,
+      perMinute: whatsappConnections.perMinute,
+    })
+    .from(whatsappConnections);
+  return new Map(
+    rows.map((r) => [r.centerId, { instanceId: r.instanceId, perMinute: r.perMinute, hasToken: true as const }]),
+  );
 }
 
 /** Saves the connection. The token is required the first time; blank afterwards keeps the old one. */
@@ -101,7 +116,7 @@ export async function saveWhatsAppConnection(
     { maxLengths: MAX },
   );
   await db.transaction(async (tx) => {
-    await assertBranch(tx, actor, scope, centerId);
+    await assertBranch(tx, centerId);
     const [existing] = await tx
       .select({ tokenCipher: whatsappConnections.tokenCipher })
       .from(whatsappConnections)
@@ -137,7 +152,7 @@ export async function deleteWhatsAppConnection(
 ): Promise<void> {
   assertCanManage(actor);
   await db.transaction(async (tx) => {
-    await assertBranch(tx, actor, scope, centerId);
+    await assertBranch(tx, centerId);
     const [gone] = await tx
       .delete(whatsappConnections)
       .where(eq(whatsappConnections.centerId, centerId))
@@ -163,7 +178,7 @@ export async function testWhatsAppConnection(
   deps?: { fetch?: typeof fetch },
 ): Promise<boolean> {
   assertCanManage(actor);
-  await assertBranch(db, actor, scope, centerId);
+  await assertBranch(db, centerId);
   const sender = await loadSender(db, centerId, deps);
   if (!sender) return false;
   return sender.client.checkConnection();

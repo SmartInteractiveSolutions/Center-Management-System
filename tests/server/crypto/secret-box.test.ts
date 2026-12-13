@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openSecret, sealSecret } from "@/server/crypto/secret-box";
 
+vi.mock("server-only", () => ({}));
+
 const FAKE = "fake-token-123|abcDEF";
 
 afterEach(() => {

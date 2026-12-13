@@ -2,7 +2,6 @@
 
 import { db } from "@/db/client";
 import type { ActionResult } from "@/lib/action-result";
-import { canManageWhatsApp } from "@/lib/permissions";
 import { canManageBranches } from "@/lib/roles";
 import { createBranch, setBranchActive, updateBranch } from "@/server/branches/branches";
 import { deleteBranch, restoreBranch } from "@/server/branches/deletion";
@@ -104,7 +103,7 @@ export async function saveWhatsAppConnectionAction(
   form: FormData,
 ): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize(canManageWhatsApp);
+    const { actor, scope } = await authorize(canManageBranches);
     await saveWhatsAppConnection(db, actor, scope, {
       centerId: parseId(centerId),
       instanceId: text(form, "instanceId"),
@@ -116,7 +115,7 @@ export async function saveWhatsAppConnectionAction(
 
 export async function deleteWhatsAppConnectionAction(centerId: string): Promise<ActionResult> {
   return runAction(async () => {
-    const { actor, scope } = await authorize(canManageWhatsApp);
+    const { actor, scope } = await authorize(canManageBranches);
     await deleteWhatsAppConnection(db, actor, scope, parseId(centerId));
   });
 }
@@ -124,7 +123,7 @@ export async function deleteWhatsAppConnectionAction(centerId: string): Promise<
 /** Read-only: whether the saved instance and token answer. */
 export async function testWhatsAppConnectionAction(centerId: string): Promise<ActionResult<boolean>> {
   return runQuery(async () => {
-    const { actor, scope } = await authorize(canManageWhatsApp);
+    const { actor, scope } = await authorize(canManageBranches);
     return testWhatsAppConnection(db, actor, scope, parseId(centerId));
   });
 }

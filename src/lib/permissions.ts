@@ -145,11 +145,6 @@ export function canRunTermCleanup(who: { role: Role }): boolean {
   return hasAllPermissions(who.role);
 }
 
-/** A branch's WhatsApp connection (campaigns spec): the developer, the owner and managers; never staff. */
-export function canManageWhatsApp(who: { role: Role }): boolean {
-  return hasAllPermissions(who.role);
-}
-
 /** The owner and the developer edit every set; a manager only their own branch's. */
 export function canEditPermissionSet(
   who: { role: Role; centerId: string | null },

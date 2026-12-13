@@ -84,6 +84,43 @@ describe("hypersender client", () => {
     expect(await client(fn).sendText(CHAT, "x")).toMatchObject({ ok: false, retry: false });
   });
 
+  it("a 201 whose body can't be read is never a retry (no double send)", async () => {
+    const broken = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new Error("stream broke"));
+        },
+      }),
+      { status: 201 },
+    );
+    const { fn } = fakeFetch(broken);
+    expect(await client(fn).sendText(CHAT, "x")).toEqual({
+      ok: false,
+      retry: false,
+      error: "no queued request id in the reply",
+    });
+
+    // The status arrives, then the timeout aborts while the body is still streaming.
+    const slowBody = ((_: RequestInfo | URL, init?: RequestInit) =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              init?.signal?.addEventListener("abort", () =>
+                controller.error(new DOMException("aborted", "AbortError")),
+              );
+            },
+          }),
+          { status: 201 },
+        ),
+      )) as typeof fetch;
+    expect(await client(slowBody, 20).sendText(CHAT, "x")).toEqual({
+      ok: false,
+      retry: false,
+      error: "no queued request id in the reply",
+    });
+  });
+
   it("sendMedia('video') posts url, mimetype, fileName and caption to send-video", async () => {
     const { fn, calls } = fakeFetch(json(201, { queued: true, queued_request_uuid: "q-2" }));
     const media = { url: "https://blob.example/v.mp4", mimetype: "video/mp4", fileName: "v.mp4" };
