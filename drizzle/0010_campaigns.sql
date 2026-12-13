@@ -4,14 +4,17 @@ CREATE TABLE "campaign_recipients" (
 	"center_id" uuid NOT NULL,
 	"mobile" text NOT NULL,
 	"name" text,
+	"position" integer NOT NULL,
 	"status" text DEFAULT 'pending' NOT NULL,
 	"queued_uuid" text,
 	"error" text,
+	"queued_at" timestamp with time zone,
 	"sent_at" timestamp with time zone,
+	"last_checked_at" timestamp with time zone,
 	"attempts" integer DEFAULT 0 NOT NULL,
 	CONSTRAINT "campaign_recipients_campaign_mobile_unique" UNIQUE("campaign_id","mobile"),
 	CONSTRAINT "campaign_recipients_mobile_check" CHECK ("campaign_recipients"."mobile" ~ '^01[0125][0-9]{8}$'),
-	CONSTRAINT "campaign_recipients_status_check" CHECK ("campaign_recipients"."status" IN ('pending', 'queued', 'sent', 'failed', 'skipped')),
+	CONSTRAINT "campaign_recipients_status_check" CHECK ("campaign_recipients"."status" IN ('pending', 'sending', 'queued', 'sent', 'failed', 'skipped')),
 	CONSTRAINT "campaign_recipients_attempts_check" CHECK ("campaign_recipients"."attempts" >= 0)
 );
 --> statement-breakpoint
@@ -51,7 +54,7 @@ ALTER TABLE "campaign_recipients" ADD CONSTRAINT "campaign_recipients_campaign_f
 ALTER TABLE "campaigns" ADD CONSTRAINT "campaigns_center_id_centers_id_fk" FOREIGN KEY ("center_id") REFERENCES "public"."centers"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "campaigns" ADD CONSTRAINT "campaigns_created_by_user_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."user"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "whatsapp_connections" ADD CONSTRAINT "whatsapp_connections_center_id_centers_id_fk" FOREIGN KEY ("center_id") REFERENCES "public"."centers"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-CREATE INDEX "campaign_recipients_campaign_status_idx" ON "campaign_recipients" USING btree ("campaign_id","status");--> statement-breakpoint
+CREATE INDEX "campaign_recipients_campaign_status_position_idx" ON "campaign_recipients" USING btree ("campaign_id","status","position");--> statement-breakpoint
 CREATE INDEX "campaign_recipients_center_idx" ON "campaign_recipients" USING btree ("center_id");--> statement-breakpoint
 CREATE INDEX "campaigns_center_created_idx" ON "campaigns" USING btree ("center_id","created_at");--> statement-breakpoint
 CREATE INDEX "campaigns_status_idx" ON "campaigns" USING btree ("status");

@@ -2,46 +2,84 @@ import { after } from "next/server";
 import { db } from "@/db/client";
 import { isUuid } from "@/lib/uuid";
 import { isCronAuthorized } from "@/server/branches/deletion";
-import { kickWorker, runWorkerBatch } from "@/server/campaigns/worker";
+import { BATCH_BUDGET_MS, KICK_WAIT_MS, kickWorker, runWorkerBatch, type KickRound } from "@/server/campaigns/worker";
 import { logServerError } from "@/server/log";
 
 /**
- * The campaign worker: one paced batch for a branch (`{ centerId }`), behind the cron secret.
- * While work remains, and this run held the branch's lease, it wakes itself again after the
- * response and a short pause, so sending carries on with the page closed. A run that found
- * the branch busy stops there: the run holding the lease carries on.
+ * The campaign worker, behind the cron secret: `{ centerId, failures?, queuedRounds? }`. It
+ * answers 202 at once and runs one paced batch for the branch after the response. While work
+ * remains, and this run held the branch's lease, it wakes itself again after a pause, so sending
+ * carries on with the page closed:
+ * - more to send → after 4 s;
+ * - WhatsApp rate-limited or down → after 30 s;
+ * - only results to wait for → after 30 s, at most 20 rounds in a row;
+ * - the batch threw → after 5 s, at most 3 failing rounds in a row.
+ * Everything, the pause and the wake-up included, ends within 46 s of the request (the batch
+ * within 38 s); a pause that doesn't fit is skipped, and the page's nudge or the daily cron
+ * picks the branch up again.
  */
 
 export const maxDuration = 60;
 
-/** The pause before the next batch, inside `after`. */
-const NEXT_BATCH_PAUSE_MS = 5_000;
+const ROUND_LIMIT_MS = 46_000;
+const NEXT_BATCH_PAUSE_MS = 4_000;
+const BACKOFF_PAUSE_MS = 30_000;
+const QUEUED_PAUSE_MS = 30_000;
+const FAILURE_PAUSE_MS = 5_000;
+const MAX_QUEUED_ROUNDS = 20;
+const MAX_FAILING_ROUNDS = 3;
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
+/** A round counter from the body: a whole number 0–100, or 0. */
+function counter(v: unknown): number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 100 ? v : 0;
+}
+
+async function runRound(centerId: string, startedAt: number, round: Required<KickRound>): Promise<void> {
+  const elapsed = () => Date.now() - startedAt;
+  let next: { pause: number; round: KickRound } | null = null;
+  try {
+    const r = await runWorkerBatch(db, centerId, { budgetMs: Math.max(0, BATCH_BUDGET_MS - elapsed()) });
+    if (r.leased && r.more) {
+      if (r.backoff) {
+        next = { pause: BACKOFF_PAUSE_MS, round: {} };
+      } else if (r.onlyQueued) {
+        const queuedRounds = round.queuedRounds + 1;
+        if (queuedRounds <= MAX_QUEUED_ROUNDS) next = { pause: QUEUED_PAUSE_MS, round: { queuedRounds } };
+      } else {
+        next = { pause: NEXT_BATCH_PAUSE_MS, round: {} };
+      }
+    }
+  } catch (err) {
+    logServerError("campaign worker", err);
+    const failures = round.failures + 1;
+    if (failures >= MAX_FAILING_ROUNDS) {
+      logServerError("campaign worker", new Error(`stopped after ${failures} failing rounds in a row`));
+      return;
+    }
+    next = { pause: FAILURE_PAUSE_MS, round: { failures } };
+  }
+  if (!next || elapsed() + next.pause + KICK_WAIT_MS > ROUND_LIMIT_MS) return;
+  await new Promise((resolve) => setTimeout(resolve, next.pause));
+  await kickWorker(centerId, next.round);
+}
+
 export async function POST(request: Request): Promise<Response> {
+  const startedAt = Date.now();
   if (!isCronAuthorized(request.headers.get("authorization"), process.env.CRON_SECRET)) {
     return new Response(null, { status: 401, headers: NO_STORE });
   }
-  let centerId: unknown;
+  let body: Record<string, unknown> | null = null;
   try {
-    centerId = ((await request.json()) as { centerId?: unknown } | null)?.centerId;
+    const parsed: unknown = await request.json();
+    if (typeof parsed === "object" && parsed !== null) body = parsed as Record<string, unknown>;
   } catch {
-    centerId = undefined;
+    body = null;
   }
+  const centerId = body?.centerId;
   if (!isUuid(centerId)) return Response.json({ error: "invalid" }, { status: 400, headers: NO_STORE });
-
-  try {
-    const { sent, more, leased } = await runWorkerBatch(db, centerId);
-    if (more && leased) {
-      after(async () => {
-        await new Promise((resolve) => setTimeout(resolve, NEXT_BATCH_PAUSE_MS));
-        await kickWorker(centerId);
-      });
-    }
-    return Response.json({ sent, more }, { headers: NO_STORE });
-  } catch (err) {
-    logServerError("campaign worker", err);
-    return Response.json({ error: "failed" }, { status: 500, headers: NO_STORE });
-  }
+  const round = { failures: counter(body?.failures), queuedRounds: counter(body?.queuedRounds) };
+  after(() => runRound(centerId, startedAt, round));
+  return Response.json({ accepted: true }, { status: 202, headers: NO_STORE });
 }

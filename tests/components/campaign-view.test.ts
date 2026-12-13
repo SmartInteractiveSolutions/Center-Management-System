@@ -25,7 +25,7 @@ const base: CampaignViewData = {
   status: "draft",
   message: "أهلاً يا جماعة",
   media: null,
-  counts: { pending: 530, queued: 10, sent: 320, failed: 5, skipped: 0 },
+  counts: { pending: 530, sending: 0, queued: 10, sent: 320, failed: 5, skipped: 0 },
   total: 865,
   createdAt: new Date("2026-12-13T10:00:00Z"),
   startedAt: null,

@@ -10,6 +10,7 @@ import type { CampaignRecipientRow, RecipientCounts } from "@/server/campaigns/c
 
 const STATUS_VARIANT = {
   pending: "outline",
+  sending: "secondary",
   queued: "secondary",
   sent: "default",
   failed: "destructive",

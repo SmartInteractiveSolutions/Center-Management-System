@@ -1,9 +1,10 @@
 import "server-only";
 import { after } from "next/server";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   RECIPIENT_STATUSES,
+  activityLog,
   campaignRecipients,
   campaigns,
   centers,
@@ -164,7 +165,7 @@ export async function branchHasWhatsApp(db: Executor, centerId: string): Promise
   return !!row;
 }
 
-const emptyCounts = (): RecipientCounts => ({ pending: 0, queued: 0, sent: 0, failed: 0, skipped: 0 });
+const emptyCounts = (): RecipientCounts => ({ pending: 0, sending: 0, queued: 0, sent: 0, failed: 0, skipped: 0 });
 
 /** Recipients per status for each campaign. */
 async function countsFor(db: Executor, ids: string[]): Promise<Map<string, RecipientCounts>> {
@@ -186,7 +187,7 @@ async function countsFor(db: Executor, ids: string[]): Promise<Map<string, Recip
   return out;
 }
 
-const total = (c: RecipientCounts) => c.pending + c.queued + c.sent + c.failed + c.skipped;
+const total = (c: RecipientCounts) => c.pending + c.sending + c.queued + c.sent + c.failed + c.skipped;
 
 const summaryColumns = {
   id: campaigns.id,
@@ -327,7 +328,10 @@ export async function createCampaign(
     for (let i = 0; i < recipients.length; i += INSERT_CHUNK) {
       await tx
         .insert(campaignRecipients)
-        .values(recipients.slice(i, i + INSERT_CHUNK).map((r) => ({ campaignId: created.id, centerId, ...r })));
+        .values(
+          // `position` keeps the uploaded order: the worker sends in it.
+          recipients.slice(i, i + INSERT_CHUNK).map((r, j) => ({ campaignId: created.id, centerId, position: i + j, ...r })),
+        );
     }
     await recordActivity(tx, {
       actor,
@@ -468,9 +472,30 @@ export async function nudgeCampaign(db: Db, actor: Actor, scope: CenterScope, id
   if (row.status === "sending") kickAfterResponse(row.centerId);
 }
 
+/** The branch's test sends and queued campaign messages in the last 60 seconds. */
+async function sendsInLastMinute(db: Db, centerId: string): Promise<number> {
+  const since = sql`now() - interval '60 seconds'`;
+  const [tests] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(activityLog)
+    .where(
+      and(
+        eq(activityLog.centerId, centerId),
+        eq(activityLog.action, "campaign.test"),
+        gt(activityLog.createdAt, since),
+      ),
+    );
+  const [queued] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(campaignRecipients)
+    .where(and(eq(campaignRecipients.centerId, centerId), gt(campaignRecipients.queuedAt, since)));
+  return Number(tests?.n ?? 0) + Number(queued?.n ?? 0);
+}
+
 /**
  * Sends the message once to `mobile` through the branch's WhatsApp, personalized with the name
- * «تجربة». A refused send reads `whatsAppSendFailed` with Hypersender's message. Needs add.
+ * «تجربة». A refused send reads `whatsAppSendFailed` with Hypersender's message; a branch that
+ * already sent its messages-per-minute in the last minute reads `tooManyTests`. Needs add.
  */
 export async function sendTestMessage(
   db: Db,
@@ -493,6 +518,9 @@ export async function sendTestMessage(
 
   const sender = await loadSender(db, centerId, deps);
   if (!sender) throw new ValidationError("whatsAppNotConnected");
+  // Test sends count toward the branch's pace: this minute's tests plus the campaign
+  // messages handed to WhatsApp in it.
+  if ((await sendsInLastMinute(db, centerId)) >= sender.perMinute) throw new ValidationError("tooManyTests");
   const text = personalize(data.message, TEST_NAME);
   const chatId = chatIdFor(mobile);
   const result = data.media

@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { activityLog, campaignRecipients, campaigns, whatsappConnections, type CampaignStatus, type RecipientStatus } from "@/db/schema";
 import { sealSecret } from "@/server/crypto/secret-box";
@@ -20,21 +20,26 @@ const TOKEN = "fake-token-worker-0001";
 const SECRET = "cron-secret-for-tests-0123456789";
 const T0 = Date.parse("2026-12-13T10:00:00Z");
 const HOUR = 60 * 60 * 1000;
+const INTERRUPTED = "sending was interrupted — check this number by hand";
+const NO_RESULT = "no result from WhatsApp";
 
 let fx: Fixture;
 
+const connect = (centerId: string) =>
+  fx.db
+    .insert(whatsappConnections)
+    .values({ centerId, instanceId: INSTANCE, tokenCipher: sealSecret(TOKEN), perMinute: 100 })
+    .onConflictDoNothing();
+
 beforeAll(async () => {
   fx = await createFixture();
-  for (const centerId of [fx.miamiId, fx.seoufId]) {
-    await fx.db
-      .insert(whatsappConnections)
-      .values({ centerId, instanceId: INSTANCE, tokenCipher: sealSecret(TOKEN), perMinute: 100 });
-  }
 });
 
 beforeEach(async () => {
   await fx.db.delete(campaigns);
   await fx.db.delete(activityLog).where(eq(activityLog.entity, "campaign"));
+  await connect(fx.miamiId);
+  await connect(fx.seoufId);
   await fx.db.update(whatsappConnections).set({ leaseUntil: null, perMinute: 100 });
 });
 
@@ -124,7 +129,9 @@ type RecipientSeed = {
   name?: string | null;
   status?: RecipientStatus;
   queuedUuid?: string;
-  sentAt?: Date;
+  queuedAt?: Date;
+  lastCheckedAt?: Date;
+  position?: number;
 };
 
 async function makeCampaign(opts: {
@@ -152,14 +159,16 @@ async function makeCampaign(opts: {
     .returning({ id: campaigns.id });
   if (opts.recipients.length) {
     await fx.db.insert(campaignRecipients).values(
-      opts.recipients.map((r) => ({
+      opts.recipients.map((r, i) => ({
         campaignId: c.id,
         centerId,
         mobile: r.mobile,
         name: r.name ?? null,
+        position: r.position ?? i,
         status: r.status ?? "pending",
         queuedUuid: r.queuedUuid ?? null,
-        sentAt: r.sentAt ?? null,
+        queuedAt: r.queuedAt ?? null,
+        lastCheckedAt: r.lastCheckedAt ?? null,
       })),
     );
   }
@@ -167,7 +176,11 @@ async function makeCampaign(opts: {
 }
 
 const recipientsOf = (campaignId: string) =>
-  fx.db.select().from(campaignRecipients).where(eq(campaignRecipients.campaignId, campaignId));
+  fx.db
+    .select()
+    .from(campaignRecipients)
+    .where(eq(campaignRecipients.campaignId, campaignId))
+    .orderBy(asc(campaignRecipients.position));
 
 const recipient = async (campaignId: string, m: string) =>
   (
@@ -191,6 +204,8 @@ const autoPauseLogs = () =>
 const run = (c: Clock, sender: { client: Hypersender; perMinute: number } | null, centerId = fx.miamiId) =>
   runWorkerBatch(fx.db, centerId, { sender, now: c.now, sleep: c.sleep });
 
+const queuedAgo = (ms: number) => ({ status: "queued" as const, queuedAt: new Date(T0 - ms) });
+
 describe("runWorkerBatch: sending", () => {
   it("sends each pending number once, personalized, then resolves the results and finishes the campaign", async () => {
     const id = await makeCampaign({
@@ -203,51 +218,85 @@ describe("runWorkerBatch: sending", () => {
     const c = clock();
     const f = fakeSender(c, { defaultResult: { state: "sent" } });
 
-    expect(await run(c, f.sender)).toEqual({ sent: 3, more: true, leased: true });
-    expect(f.calls).toHaveLength(3);
-    expect(f.calls.every((call) => call.kind === "text")).toBe(true);
-    const byChat = new Map(f.calls.map((call) => [call.chatId, call.text]));
-    expect(byChat.get(chat(mobile(1)))).toBe("أهلاً منى، عندنا عرض");
-    expect(byChat.get(chat(mobile(2)))).toBe("أهلاً Ali، عندنا عرض");
-    expect(byChat.get(chat(mobile(3)))).toBe("أهلاً، عندنا عرض");
-
+    expect(await run(c, f.sender)).toEqual({ sent: 3, more: true, leased: true, backoff: false, onlyQueued: true });
+    expect(f.calls.map((x) => [x.kind, x.chatId, x.text])).toEqual([
+      ["text", chat(mobile(1)), "أهلاً منى، عندنا عرض"],
+      ["text", chat(mobile(2)), "أهلاً Ali، عندنا عرض"],
+      ["text", chat(mobile(3)), "أهلاً، عندنا عرض"],
+    ]);
     const rows = await recipientsOf(id);
-    expect(rows.every((r) => r.status === "queued" && r.attempts === 1 && r.queuedUuid && r.sentAt)).toBe(true);
+    for (const r of rows) {
+      expect(r).toMatchObject({ status: "queued", attempts: 1, sentAt: null });
+      expect(r.queuedUuid).toBeTruthy();
+      expect(r.queuedAt).toBeInstanceOf(Date);
+    }
     expect(new Set(rows.map((r) => r.queuedUuid)).size).toBe(3);
     expect((await campaignRow(id)).status).toBe("sending");
 
     // The next run resolves the results; nothing is sent again.
-    c.advance(5_000);
-    expect(await run(c, f.sender)).toEqual({ sent: 0, more: false, leased: true });
+    c.advance(30_000);
+    expect(await run(c, f.sender)).toEqual({ sent: 0, more: false, leased: true, backoff: false, onlyQueued: false });
     expect(f.calls).toHaveLength(3);
     expect(f.lookups.sort()).toEqual(rows.map((r) => r.queuedUuid).sort());
     const after = await recipientsOf(id);
-    expect(after.every((r) => r.status === "sent")).toBe(true);
-    // sent_at stays the moment it was handed to WhatsApp.
-    for (const r of after) expect(r.sentAt).toEqual(rows.find((x) => x.id === r.id)!.sentAt);
+    for (const r of after) {
+      expect(r.status).toBe("sent");
+      // sent_at is when the result came back; queued_at stays the hand-off.
+      expect(r.sentAt).toEqual(new Date(c.t));
+      expect(r.queuedAt).toEqual(rows.find((x) => x.id === r.id)!.queuedAt);
+    }
     const done = await campaignRow(id);
     expect(done.status).toBe("done");
     expect(done.finishedAt).toEqual(new Date(c.t));
     expect(await leaseOf(fx.miamiId)).toBeNull();
   });
 
-  it("queued results resolve to sent and failed (with the message); processing stays queued", async () => {
+  it("sends in upload order (position), not by number or id", async () => {
     const id = await makeCampaign({
       recipients: [
-        { mobile: mobile(1), status: "queued", queuedUuid: "a", sentAt: new Date(T0 - 60_000) },
-        { mobile: mobile(2), status: "queued", queuedUuid: "b", sentAt: new Date(T0 - 60_000) },
-        { mobile: mobile(3), status: "queued", queuedUuid: "c", sentAt: new Date(T0 - 60_000) },
+        { mobile: mobile(1), position: 2 },
+        { mobile: mobile(2), position: 0 },
+        { mobile: mobile(3), position: 1 },
+      ],
+    });
+    const c = clock();
+    const f = fakeSender(c);
+    await run(c, f.sender);
+    expect(f.calls.map((x) => x.chatId)).toEqual([chat(mobile(2)), chat(mobile(3)), chat(mobile(1))]);
+    expect((await recipientsOf(id)).every((r) => r.status === "queued")).toBe(true);
+  });
+
+  it("queued results resolve to sent and failed (with the message); processing stays queued and is marked checked", async () => {
+    const id = await makeCampaign({
+      recipients: [
+        { mobile: mobile(1), queuedUuid: "a", ...queuedAgo(60_000) },
+        { mobile: mobile(2), queuedUuid: "b", ...queuedAgo(60_000) },
+        { mobile: mobile(3), queuedUuid: "c", ...queuedAgo(60_000) },
       ],
     });
     const c = clock();
     const f = fakeSender(c, {
       results: { a: { state: "sent" }, b: { state: "failed", error: "Not on WhatsApp." }, c: { state: "processing" } },
     });
-    expect(await run(c, f.sender)).toEqual({ sent: 0, more: true, leased: true });
-    expect((await recipient(id, mobile(1))).status).toBe("sent");
+    expect(await run(c, f.sender)).toMatchObject({ sent: 0, more: true, onlyQueued: true });
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "sent", sentAt: new Date(T0) });
     expect(await recipient(id, mobile(2))).toMatchObject({ status: "failed", error: "Not on WhatsApp." });
-    expect((await recipient(id, mobile(3))).status).toBe("queued");
+    expect(await recipient(id, mobile(3))).toMatchObject({ status: "queued", lastCheckedAt: new Date(T0) });
     expect((await campaignRow(id)).status).toBe("sending");
+  });
+
+  it("looks up the least recently checked first", async () => {
+    await makeCampaign({
+      recipients: [
+        { mobile: mobile(1), queuedUuid: "checked-late", ...queuedAgo(HOUR), lastCheckedAt: new Date(T0 - 1_000) },
+        { mobile: mobile(2), queuedUuid: "never", ...queuedAgo(60_000) },
+        { mobile: mobile(3), queuedUuid: "checked-early", ...queuedAgo(30_000), lastCheckedAt: new Date(T0 - 50_000) },
+      ],
+    });
+    const c = clock();
+    const f = fakeSender(c);
+    await run(c, f.sender);
+    expect(f.lookups).toEqual(["never", "checked-early", "checked-late"]);
   });
 
   it("sends an attachment to the right endpoint with the personalized caption", async () => {
@@ -287,21 +336,12 @@ describe("runWorkerBatch: sending", () => {
   });
 
   it("sends from the oldest sending campaign first, one campaign at a time", async () => {
-    const newer = await makeCampaign({
-      startedAt: new Date(T0 - HOUR),
-      recipients: [{ mobile: mobile(11) }, { mobile: mobile(12) }],
-    });
-    const older = await makeCampaign({
-      startedAt: new Date(T0 - 2 * HOUR),
-      recipients: [{ mobile: mobile(21) }, { mobile: mobile(22) }],
-    });
+    await makeCampaign({ startedAt: new Date(T0 - HOUR), recipients: [{ mobile: mobile(11) }, { mobile: mobile(12) }] });
+    await makeCampaign({ startedAt: new Date(T0 - 2 * HOUR), recipients: [{ mobile: mobile(21) }, { mobile: mobile(22) }] });
     const c = clock();
     const f = fakeSender(c);
     await run(c, f.sender);
-    expect(f.calls.map((x) => x.chatId).slice(0, 2).sort()).toEqual([chat(mobile(21)), chat(mobile(22))]);
-    expect(f.calls.map((x) => x.chatId).slice(2).sort()).toEqual([chat(mobile(11)), chat(mobile(12))]);
-    expect((await recipientsOf(older)).every((r) => r.status === "queued")).toBe(true);
-    expect((await recipientsOf(newer)).every((r) => r.status === "queued")).toBe(true);
+    expect(f.calls.map((x) => x.chatId)).toEqual([mobile(21), mobile(22), mobile(11), mobile(12)].map(chat));
   });
 
   it("leaves other branches' campaigns alone", async () => {
@@ -322,7 +362,7 @@ describe("runWorkerBatch: sending", () => {
     await fx.db.update(whatsappConnections).set({ leaseUntil: held }).where(eq(whatsappConnections.centerId, fx.miamiId));
     const c = clock();
     const f = fakeSender(c);
-    expect(await run(c, f.sender)).toEqual({ sent: 0, more: true, leased: false });
+    expect(await run(c, f.sender)).toEqual({ sent: 0, more: true, leased: false, backoff: false, onlyQueued: false });
     expect(f.calls).toHaveLength(0);
     expect(await leaseOf(fx.miamiId)).toEqual(held);
 
@@ -356,11 +396,11 @@ describe("runWorkerBatch: pace", () => {
     for (let i = 0; i < 40; i++) {
       const res = await run(c, f.sender);
       if ((await recipientsOf(id)).every((r) => r.status !== "pending")) break;
-      expect(res.more).toBe(true);
-      c.advance(5_000); // the route's pause before the next batch
+      expect(res).toMatchObject({ more: true, onlyQueued: false, backoff: false });
+      c.advance(4_000); // the route's pause before the next batch
     }
     expect(f.calls).toHaveLength(30);
-    expect(new Set(f.calls.map((x) => x.chatId)).size).toBe(30);
+    expect(f.calls.map((x) => x.chatId)).toEqual(Array.from({ length: 30 }, (_, i) => chat(mobile(i + 1))));
     const times = f.calls.map((x) => x.at);
     for (const t of times) {
       expect(times.filter((s) => s > t - 60_000 && s <= t).length).toBeLessThanOrEqual(10);
@@ -368,15 +408,15 @@ describe("runWorkerBatch: pace", () => {
     for (let i = 1; i < times.length; i++) expect(times[i] - times[i - 1]).toBeGreaterThanOrEqual(6_000);
   });
 
-  it("counts the branch's sends from other runs in the last minute", async () => {
+  it("counts the branch's hand-offs from other runs in the last minute", async () => {
     await fx.db.update(whatsappConnections).set({ perMinute: 2 }).where(eq(whatsappConnections.centerId, fx.miamiId));
     // Two handed to WhatsApp 50 and 45 seconds ago (by another run): the 30 s spacing has
     // passed, but the minute is full until the older one is a minute old.
     await makeCampaign({
       status: "done",
       recipients: [
-        { mobile: mobile(1), status: "sent", sentAt: new Date(T0 - 50_000) },
-        { mobile: mobile(2), status: "failed", sentAt: new Date(T0 - 45_000) },
+        { mobile: mobile(1), status: "sent", queuedAt: new Date(T0 - 50_000) },
+        { mobile: mobile(2), status: "failed", queuedAt: new Date(T0 - 45_000) },
       ],
     });
     await makeCampaign({ recipients: [{ mobile: mobile(3) }] });
@@ -394,14 +434,14 @@ describe("runWorkerBatch: WhatsApp down or rate-limiting (Review Focus 3)", () =
     ["a thrown fetch", new TypeError("fetch failed")],
   ];
   for (const [label, reply] of cases) {
-    it(`${label} leaves the number pending, fails nothing and ends the batch`, async () => {
+    it(`${label} puts the number back to pending, fails nothing and ends the batch with a backoff`, async () => {
       const id = await makeCampaign({ recipients: [{ mobile: mobile(1) }, { mobile: mobile(2) }] });
       const c = clock();
       const r = realSender([reply]);
-      expect(await run(c, r.sender)).toEqual({ sent: 0, more: true, leased: true });
+      expect(await run(c, r.sender)).toEqual({ sent: 0, more: true, leased: true, backoff: true, onlyQueued: false });
       expect(r.urls).toHaveLength(1);
       const rows = await recipientsOf(id);
-      expect(rows.every((x) => x.status === "pending" && x.attempts === 0 && x.error === null)).toBe(true);
+      for (const x of rows) expect(x).toMatchObject({ status: "pending", attempts: 0, error: null, queuedAt: null });
       expect((await campaignRow(id)).status).toBe("sending");
       expect(await leaseOf(fx.miamiId)).toBeNull();
     });
@@ -412,20 +452,40 @@ describe("runWorkerBatch: WhatsApp down or rate-limiting (Review Focus 3)", () =
     const id = await makeCampaign({ recipients: [{ mobile: mobile(1) }, { mobile: mobile(2) }] });
     const c = clock();
     const f = fakeSender(c, { replies: [{ ok: false, retry: false, error: message }] });
-    expect(await run(c, f.sender)).toMatchObject({ sent: 1 });
-    const rows = await recipientsOf(id);
-    const failed = rows.find((x) => x.mobile === f.calls[0].chatId.replace(/^20/, "0").replace("@c.us", ""))!;
-    expect(failed).toMatchObject({ status: "failed", error: message, attempts: 1 });
-    expect(rows.filter((x) => x.status === "queued")).toHaveLength(1);
+    expect(await run(c, f.sender)).toMatchObject({ sent: 1, backoff: false });
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "failed", error: message, attempts: 1 });
+    expect((await recipient(id, mobile(2))).status).toBe("queued");
+  });
+});
+
+describe("runWorkerBatch: a send that dies midway", () => {
+  it("releases the lease; the claimed number is failed as interrupted after 2 minutes and never resent", async () => {
+    const id = await makeCampaign({ recipients: [{ mobile: mobile(1) }, { mobile: mobile(2) }] });
+    const c = clock();
+    const broken = fakeSender(c, { replies: [new Error("client blew up")] });
+    await expect(run(c, broken.sender)).rejects.toThrow("client blew up");
+    expect(await leaseOf(fx.miamiId)).toBeNull();
+    expect((await recipient(id, mobile(1))).status).toBe("sending");
+
+    // A minute later it is still mid-send: left alone, and the next number goes.
+    c.advance(60_000);
+    const f = fakeSender(c);
+    await run(c, f.sender);
+    expect(f.calls.map((x) => x.chatId)).toEqual([chat(mobile(2))]);
+    expect((await recipient(id, mobile(1))).status).toBe("sending");
+    expect((await campaignRow(id)).status).toBe("sending");
+
+    c.advance(61_000);
+    await run(c, f.sender);
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "failed", error: INTERRUPTED });
+    expect(f.calls.filter((x) => x.chatId === chat(mobile(1)))).toHaveLength(0);
   });
 
-  it("releases the lease even when a send throws", async () => {
-    const id = await makeCampaign({ recipients: [{ mobile: mobile(1) }] });
+  it("a mid-send number keeps the campaign from finishing", async () => {
+    const id = await makeCampaign({ recipients: [{ mobile: mobile(1), status: "sending", queuedAt: new Date(T0 - 10_000) }] });
     const c = clock();
-    const f = fakeSender(c, { replies: [new Error("client blew up")] });
-    await expect(run(c, f.sender)).rejects.toThrow("client blew up");
-    expect(await leaseOf(fx.miamiId)).toBeNull();
-    expect((await recipient(id, mobile(1))).status).toBe("pending");
+    expect(await run(c, fakeSender(c).sender)).toMatchObject({ more: true, onlyQueued: true });
+    expect((await campaignRow(id)).status).toBe("sending");
   });
 });
 
@@ -441,8 +501,7 @@ describe("runWorkerBatch: pause and cancel (Review Focus 4)", () => {
     expect(await run(c, f.sender)).toMatchObject({ sent: 1 });
     expect(f.calls).toHaveLength(1);
     const rows = await recipientsOf(id);
-    expect(rows.filter((r) => r.status === "queued")).toHaveLength(1);
-    expect(rows.filter((r) => r.status === "pending")).toHaveLength(2);
+    expect(rows.map((r) => r.status)).toEqual(["queued", "pending", "pending"]);
     expect((await campaignRow(id)).status).toBe("paused");
   });
 
@@ -461,7 +520,7 @@ describe("runWorkerBatch: pause and cancel (Review Focus 4)", () => {
     const draft = await makeCampaign({ status: "draft", recipients: [{ mobile: mobile(3) }] });
     const c = clock();
     const f = fakeSender(c);
-    expect(await run(c, f.sender)).toEqual({ sent: 0, more: false, leased: true });
+    expect(await run(c, f.sender)).toEqual({ sent: 0, more: false, leased: true, backoff: false, onlyQueued: false });
     expect(f.calls).toHaveLength(0);
     for (const id of [cancelled, paused, draft]) {
       expect((await recipientsOf(id))[0].status).toBe("pending");
@@ -469,58 +528,61 @@ describe("runWorkerBatch: pause and cancel (Review Focus 4)", () => {
     expect((await campaignRow(paused)).status).toBe("paused");
   });
 
-  it("a cancel during a send keeps that number skipped, whether the send went out or failed", async () => {
-    const cancelDuringSend = (id: string) => async () => {
-      await fx.db.update(campaigns).set({ status: "cancelled" }).where(eq(campaigns.id, id));
-      await fx.db
-        .update(campaignRecipients)
-        .set({ status: "skipped" })
-        .where(and(eq(campaignRecipients.campaignId, id), eq(campaignRecipients.status, "pending")));
-    };
-
-    const sentId = await makeCampaign({ recipients: [1, 2].map((i) => ({ mobile: mobile(i) })) });
+  it("a cancel during a send skips the rest; the number being sent goes on to queued", async () => {
+    const id = await makeCampaign({ recipients: [1, 2, 3].map((i) => ({ mobile: mobile(i) })) });
     const c = clock();
-    const ok = fakeSender(c, { onSend: cancelDuringSend(sentId) });
-    await run(c, ok.sender);
-    expect(ok.calls).toHaveLength(1);
-    const rows = await recipientsOf(sentId);
-    expect(rows.every((r) => r.status === "skipped")).toBe(true);
-    // The one that went out keeps its id and time (it counts toward the pace), not its status.
-    const went = rows.find((r) => chat(r.mobile) === ok.calls[0].chatId)!;
-    expect(went).toMatchObject({ status: "skipped", queuedUuid: "q-1", attempts: 1 });
-    expect(went.sentAt).not.toBeNull();
-
-    await fx.db.delete(campaigns);
-    const failId = await makeCampaign({ recipients: [{ mobile: mobile(3) }] });
-    c.advance(60_000);
-    const refused = fakeSender(c, {
-      onSend: cancelDuringSend(failId),
-      replies: [{ ok: false, retry: false, error: "Not on WhatsApp." }],
+    const f = fakeSender(c, {
+      onSend: async () => {
+        // What cancelCampaign does: the campaign is cancelled, the waiting numbers skipped.
+        await fx.db.update(campaigns).set({ status: "cancelled" }).where(eq(campaigns.id, id));
+        await fx.db
+          .update(campaignRecipients)
+          .set({ status: "skipped" })
+          .where(and(eq(campaignRecipients.campaignId, id), eq(campaignRecipients.status, "pending")));
+      },
     });
-    await run(c, refused.sender);
-    expect(await recipient(failId, mobile(3))).toMatchObject({ status: "skipped", error: null });
+    await run(c, f.sender);
+    expect(f.calls).toHaveLength(1);
+    expect((await recipientsOf(id)).map((r) => r.status)).toEqual(["queued", "skipped", "skipped"]);
+  });
+
+  it("a number moved off `sending` during its send is never overwritten (ok, refused or retry)", async () => {
+    const skipDuringSend = (id: string) => async () => {
+      await fx.db.update(campaignRecipients).set({ status: "skipped" }).where(eq(campaignRecipients.campaignId, id));
+    };
+    const replies: SendResult[] = [
+      { ok: true, queuedUuid: "q-x" },
+      { ok: false, retry: false, error: "Not on WhatsApp." },
+      { ok: false, retry: true, error: "HTTP 429" },
+    ];
+    const c = clock();
+    for (const [i, reply] of replies.entries()) {
+      await fx.db.delete(campaigns);
+      const id = await makeCampaign({ recipients: [{ mobile: mobile(i + 1) }] });
+      c.advance(60_000);
+      const f = fakeSender(c, { onSend: skipDuringSend(id), replies: [reply] });
+      await run(c, f.sender);
+      expect(await recipient(id, mobile(i + 1))).toMatchObject({ status: "skipped", error: null, queuedUuid: null });
+    }
   });
 
   it("keeps resolving the queued numbers of cancelled and paused campaigns, without new sends", async () => {
     const cancelled = await makeCampaign({
       status: "cancelled",
       recipients: [
-        { mobile: mobile(1), status: "queued", queuedUuid: "c-1", sentAt: new Date(T0 - 60_000) },
+        { mobile: mobile(1), queuedUuid: "c-1", ...queuedAgo(60_000) },
         { mobile: mobile(2), status: "skipped" },
       ],
     });
     const paused = await makeCampaign({
       status: "paused",
-      recipients: [
-        { mobile: mobile(3), status: "queued", queuedUuid: "p-1", sentAt: new Date(T0 - 60_000) },
-        { mobile: mobile(4), status: "pending" },
-      ],
+      recipients: [{ mobile: mobile(3), queuedUuid: "p-1", ...queuedAgo(60_000) }, { mobile: mobile(4) }],
     });
     const c = clock();
     const f = fakeSender(c, {
       results: { "c-1": { state: "sent" }, "p-1": { state: "failed", error: "Not on WhatsApp." } },
     });
-    expect(await run(c, f.sender)).toEqual({ sent: 0, more: false, leased: true });
+    expect(await run(c, f.sender)).toEqual({ sent: 0, more: false, leased: true, backoff: false, onlyQueued: false });
     expect(f.calls).toHaveLength(0);
     expect((await recipient(cancelled, mobile(1))).status).toBe("sent");
     expect((await recipient(cancelled, mobile(2))).status).toBe("skipped");
@@ -530,41 +592,34 @@ describe("runWorkerBatch: pause and cancel (Review Focus 4)", () => {
     expect((await campaignRow(paused)).status).toBe("paused");
   });
 
-  it("a paused campaign with a number still queued counts as work", async () => {
-    await makeCampaign({
-      status: "paused",
-      recipients: [{ mobile: mobile(1), status: "queued", queuedUuid: "p-1", sentAt: new Date(T0 - 60_000) }],
-    });
+  it("a paused campaign with a number still queued counts as work (only results to wait for)", async () => {
+    await makeCampaign({ status: "paused", recipients: [{ mobile: mobile(1), queuedUuid: "p-1", ...queuedAgo(60_000) }] });
     const c = clock();
-    expect(await run(c, fakeSender(c).sender)).toEqual({ sent: 0, more: true, leased: true });
+    expect(await run(c, fakeSender(c).sender)).toEqual({ sent: 0, more: true, leased: true, backoff: false, onlyQueued: true });
   });
 });
 
 describe("runWorkerBatch: queued lookups that find nothing", () => {
   it("a 404 lookup leaves the number queued; after 24 hours it fails with no result", async () => {
-    const id = await makeCampaign({
-      recipients: [{ mobile: mobile(1), status: "queued", queuedUuid: "q-404", sentAt: new Date(T0 - HOUR) }],
-    });
+    const id = await makeCampaign({ recipients: [{ mobile: mobile(1), queuedUuid: "q-404", ...queuedAgo(HOUR) }] });
     const c = clock();
     const first = realSender([json(404, { message: "Not found." })]);
-    expect(await run(c, first.sender)).toEqual({ sent: 0, more: true, leased: true });
+    expect(await run(c, first.sender)).toMatchObject({ sent: 0, more: true, onlyQueued: true });
     expect(first.urls).toEqual([`https://app.hypersender.com/api/whatsapp/v2/${INSTANCE}/queued-requests/q-404`]);
     expect(await recipient(id, mobile(1))).toMatchObject({ status: "queued", error: null });
 
     c.advance(23 * HOUR + 1);
     const second = realSender([json(404, { message: "Not found." })]);
     await run(c, second.sender);
-    expect(await recipient(id, mobile(1))).toMatchObject({ status: "failed", error: "no result from WhatsApp" });
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "failed", error: NO_RESULT });
     expect((await campaignRow(id)).status).toBe("done");
   });
 
   it("a request still processing after 24 hours fails too", async () => {
-    const id = await makeCampaign({
-      recipients: [{ mobile: mobile(1), status: "queued", queuedUuid: "q-slow", sentAt: new Date(T0 - 25 * HOUR) }],
-    });
+    const id = await makeCampaign({ recipients: [{ mobile: mobile(1), queuedUuid: "q-slow", ...queuedAgo(25 * HOUR) }] });
     const c = clock();
     await run(c, fakeSender(c).sender);
-    expect(await recipient(id, mobile(1))).toMatchObject({ status: "failed", error: "no result from WhatsApp" });
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "failed", error: NO_RESULT });
   });
 });
 
@@ -575,12 +630,10 @@ describe("runWorkerBatch: lost or refused connection", () => {
     const other = await makeCampaign({ centerId: fx.seoufId, recipients: [{ mobile: mobile(4) }] });
     const c = clock();
     const r = realSender([json(401, { message: `Unauthenticated ${TOKEN}` })]);
-    expect(await run(c, r.sender)).toEqual({ sent: 0, more: false, leased: true });
+    expect(await run(c, r.sender)).toEqual({ sent: 0, more: false, leased: true, backoff: false, onlyQueued: false });
     expect(r.urls).toHaveLength(1);
-    for (const id of [a, b]) {
-      expect((await campaignRow(id)).status).toBe("paused");
-    }
-    expect((await recipientsOf(a)).every((x) => x.status === "pending" && x.error === null)).toBe(true);
+    for (const id of [a, b]) expect((await campaignRow(id)).status).toBe("paused");
+    for (const x of await recipientsOf(a)) expect(x).toMatchObject({ status: "pending", error: null, queuedAt: null });
     expect((await campaignRow(other)).status).toBe("sending");
     const logs = await autoPauseLogs();
     expect(logs).toHaveLength(2);
@@ -594,14 +647,11 @@ describe("runWorkerBatch: lost or refused connection", () => {
 
   it("a 403 on a queued lookup pauses too and leaves the number queued", async () => {
     const id = await makeCampaign({
-      recipients: [
-        { mobile: mobile(1), status: "queued", queuedUuid: "q-1", sentAt: new Date(T0 - 60_000) },
-        { mobile: mobile(2) },
-      ],
+      recipients: [{ mobile: mobile(1), queuedUuid: "q-1", ...queuedAgo(60_000) }, { mobile: mobile(2) }],
     });
     const c = clock();
     const r = realSender([json(403, {})]);
-    expect(await run(c, r.sender)).toEqual({ sent: 0, more: false, leased: true });
+    expect(await run(c, r.sender)).toMatchObject({ sent: 0, more: false, leased: true });
     expect(r.urls).toHaveLength(1);
     expect((await campaignRow(id)).status).toBe("paused");
     expect((await recipient(id, mobile(1))).status).toBe("queued");
@@ -609,10 +659,10 @@ describe("runWorkerBatch: lost or refused connection", () => {
     expect((await autoPauseLogs())[0]).toMatchObject({ entityId: id, details: { reason: "whatsappAuth" } });
   });
 
-  it("no connection pauses the branch's sending campaigns as not connected", async () => {
+  it("no sender pauses the branch's sending campaigns as not connected", async () => {
     const id = await makeCampaign({ recipients: [{ mobile: mobile(1) }] });
     const c = clock();
-    expect(await run(c, null)).toEqual({ sent: 0, more: false, leased: false });
+    expect(await run(c, null)).toEqual({ sent: 0, more: false, leased: false, backoff: false, onlyQueued: false });
     expect((await campaignRow(id)).status).toBe("paused");
     expect((await recipient(id, mobile(1))).status).toBe("pending");
     const logs = await autoPauseLogs();
@@ -620,36 +670,48 @@ describe("runWorkerBatch: lost or refused connection", () => {
     expect(logs[0]).toMatchObject({ entityId: id, details: { reason: "whatsappNotConnected" } });
   });
 
+  it("without a sender, still gives up a day-old queued number and an interrupted send", async () => {
+    const id = await makeCampaign({
+      status: "paused",
+      recipients: [
+        { mobile: mobile(1), queuedUuid: "old", ...queuedAgo(25 * HOUR) },
+        { mobile: mobile(2), queuedUuid: "new", ...queuedAgo(HOUR) },
+        { mobile: mobile(3), status: "sending", queuedAt: new Date(T0 - 5 * 60_000) },
+      ],
+    });
+    const c = clock();
+    await run(c, null);
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "failed", error: NO_RESULT });
+    expect((await recipient(id, mobile(2))).status).toBe("queued");
+    expect(await recipient(id, mobile(3))).toMatchObject({ status: "failed", error: INTERRUPTED });
+  });
+
   it("loads the branch's connection itself, and a deleted one reads as not connected", async () => {
     const id = await makeCampaign({ recipients: [{ mobile: mobile(1) }] });
-    const [saved] = await fx.db.delete(whatsappConnections).where(eq(whatsappConnections.centerId, fx.miamiId)).returning();
-    try {
-      const c = clock();
-      expect(await runWorkerBatch(fx.db, fx.miamiId, { now: c.now, sleep: c.sleep })).toEqual({
-        sent: 0,
-        more: false,
-        leased: false,
-      });
-      expect((await campaignRow(id)).status).toBe("paused");
-    } finally {
-      await fx.db.insert(whatsappConnections).values(saved);
-    }
+    await fx.db.delete(whatsappConnections).where(eq(whatsappConnections.centerId, fx.miamiId));
+    const c = clock();
+    expect(await runWorkerBatch(fx.db, fx.miamiId, { now: c.now, sleep: c.sleep })).toMatchObject({
+      sent: 0,
+      more: false,
+      leased: false,
+    });
+    expect((await campaignRow(id)).status).toBe("paused");
   });
 });
 
 describe("kickWorker", () => {
   const calls: { url: string; init: RequestInit }[] = [];
-  let reply: () => Promise<Response> = async () => json(200, { sent: 0, more: false });
+  let reply: () => Promise<Response> = async () => json(202, { accepted: true });
   const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push({ url: String(input), init: init ?? {} });
     return reply();
   }) as typeof fetch;
-  const kick = (centerId?: string) => kickWorker(centerId, { db: fx.db, fetch: fakeFetch });
+  const kick = (centerId?: string, round = {}) => kickWorker(centerId, round, { db: fx.db, fetch: fakeFetch });
   let errors: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
     calls.length = 0;
-    reply = async () => json(200, { sent: 0, more: false });
+    reply = async () => json(202, { accepted: true });
     vi.stubEnv("CRON_SECRET", SECRET);
     vi.stubEnv("SITE_URL", "https://saqr.example");
     errors = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -669,7 +731,7 @@ describe("kickWorker", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("POSTs { centerId } to the worker route with the cron secret", async () => {
+  it("POSTs { centerId } to the worker route with the cron secret, plus the round counters", async () => {
     await makeCampaign({ recipients: [{ mobile: mobile(1) }] });
     await kick(fx.miamiId);
     expect(calls).toHaveLength(1);
@@ -678,24 +740,45 @@ describe("kickWorker", () => {
     expect((calls[0].init.headers as Record<string, string>).Authorization).toBe(`Bearer ${SECRET}`);
     expect(JSON.parse(String(calls[0].init.body))).toEqual({ centerId: fx.miamiId });
     expect(calls[0].init.signal).toBeInstanceOf(AbortSignal);
+    expect(errors).not.toHaveBeenCalled();
+
+    await kick(fx.miamiId, { failures: 2, queuedRounds: 0 });
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({ centerId: fx.miamiId, failures: 2 });
     await kick(fx.seoufId);
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
   });
 
-  it("without a branch, wakes every branch with work once", async () => {
+  it("without a branch, wakes every connected branch with work once", async () => {
     await makeCampaign({ recipients: [{ mobile: mobile(1) }, { mobile: mobile(2) }] });
     await makeCampaign({ startedAt: new Date(T0), recipients: [{ mobile: mobile(3) }] });
     await makeCampaign({
       centerId: fx.seoufId,
       status: "cancelled",
-      recipients: [{ mobile: mobile(4), status: "queued", queuedUuid: "x", sentAt: new Date(T0) }],
+      recipients: [{ mobile: mobile(4), queuedUuid: "x", status: "queued", queuedAt: new Date() }],
     });
     await kick();
     const bodies = calls.map((c) => JSON.parse(String(c.init.body)).centerId).sort();
     expect(bodies).toEqual([fx.miamiId, fx.seoufId].sort());
   });
 
-  it("never throws: a failed request is logged without the secret; waiting out the timeout is fine", async () => {
+  it("a branch with no connection gets no request: its campaigns pause and stale numbers are given up here", async () => {
+    await fx.db.delete(whatsappConnections).where(eq(whatsappConnections.centerId, fx.seoufId));
+    const id = await makeCampaign({
+      centerId: fx.seoufId,
+      recipients: [
+        { mobile: mobile(1) },
+        { mobile: mobile(2), queuedUuid: "x", status: "queued", queuedAt: new Date(Date.now() - 25 * HOUR) },
+      ],
+    });
+    await kick();
+    await kick(fx.seoufId);
+    expect(calls).toHaveLength(0);
+    expect((await campaignRow(id)).status).toBe("paused");
+    expect(await recipient(id, mobile(2))).toMatchObject({ status: "failed", error: NO_RESULT });
+    expect((await autoPauseLogs()).map((l) => l.details)).toEqual([{ reason: "whatsappNotConnected" }]);
+  });
+
+  it("never throws: a failed request or an answer other than 202 is logged without the secret", async () => {
     await makeCampaign({ recipients: [{ mobile: mobile(1) }] });
     reply = async () => {
       throw new TypeError("fetch failed");
@@ -707,12 +790,7 @@ describe("kickWorker", () => {
     reply = async () => json(500, {});
     await kick(fx.miamiId);
     expect(errors).toHaveBeenCalledTimes(2);
-
-    reply = async () => {
-      throw new DOMException("The operation timed out.", "TimeoutError");
-    };
-    await kick(fx.miamiId);
-    expect(errors).toHaveBeenCalledTimes(2);
+    expect(String(errors.mock.calls[1][0])).toContain("HTTP 500");
   });
 
   it("without CRON_SECRET it logs and sends nothing", async () => {

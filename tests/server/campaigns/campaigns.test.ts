@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { activityLog, campaignRecipients, campaigns, whatsappConnections } from "@/db/schema";
 import { NAME_TOKENS } from "@/lib/campaigns/message";
@@ -132,9 +132,10 @@ describe("createCampaign", () => {
       startedAt: null,
     });
     const rs = await fx.db.select().from(campaignRecipients).where(eq(campaignRecipients.campaignId, id));
-    expect(rs.map((r) => [r.mobile, r.name, r.status, r.centerId]).sort()).toEqual([
-      ["01012345678", "منى", "pending", fx.miamiId],
-      ["01112345678", null, "pending", fx.miamiId],
+    // `position` keeps the uploaded order.
+    expect(rs.sort((a, b) => a.position - b.position).map((r) => [r.position, r.mobile, r.name, r.status, r.centerId])).toEqual([
+      [0, "01012345678", "منى", "pending", fx.miamiId],
+      [1, "01112345678", null, "pending", fx.miamiId],
     ]);
     const log = await logs();
     expect(log).toHaveLength(1);
@@ -251,7 +252,7 @@ describe("reading campaigns", () => {
 
     const list = await listCampaigns(fx.db, staffView, miami);
     expect(list.map((c) => c.name)).toEqual(["second", "first"]);
-    expect(list[0].counts).toEqual({ pending: 1, queued: 0, sent: 1, failed: 0, skipped: 0 });
+    expect(list[0].counts).toEqual({ pending: 1, sending: 0, queued: 0, sent: 1, failed: 0, skipped: 0 });
     expect(list[0].total).toBe(2);
     expect((await listCampaigns(fx.db, owner, all)).map((c) => c.name).sort()).toEqual(["first", "second", "seouf"]);
     await expect(listCampaigns(fx.db, await staff("nope", ["students.view"]), miami)).rejects.toBeInstanceOf(ForbiddenError);
@@ -514,6 +515,34 @@ describe("sendTestMessage", () => {
     expect(String(err!.payload.params?.message)).toContain("Number not on WhatsApp");
     expect(JSON.stringify(err!.payload)).not.toContain(TOKEN);
     expect(await logs()).toHaveLength(0);
+  });
+
+  it("refuses with tooManyTests once the branch's tests and queued messages fill this minute's pace", async () => {
+    await fx.db.update(whatsappConnections).set({ perMinute: 2 }).where(eq(whatsappConnections.centerId, fx.miamiId));
+    const { fn, calls } = ok();
+    const send = () =>
+      sendTestMessage(fx.db, manager, miami, { centerId: fx.miamiId, mobile: "01012345678", message: "Hi", media: null }, { fetch: fn });
+    await send();
+    await send();
+    expect(await codeOf(send())).toBe("tooManyTests");
+    expect(calls).toHaveLength(2);
+
+    // Older than a minute: no longer counted.
+    await fx.db
+      .update(activityLog)
+      .set({ createdAt: sql`now() - interval '61 seconds'` })
+      .where(eq(activityLog.action, "campaign.test"));
+    await send();
+    expect(calls).toHaveLength(3);
+
+    // A campaign message handed to WhatsApp this minute counts too.
+    const { id } = await make();
+    await fx.db
+      .update(campaignRecipients)
+      .set({ status: "queued", queuedAt: new Date() })
+      .where(and(eq(campaignRecipients.campaignId, id), eq(campaignRecipients.mobile, "01012345678")));
+    expect(await codeOf(send())).toBe("tooManyTests");
+    expect(calls).toHaveLength(3);
   });
 
   it("checks the number, the permission, the branch and the connection, and sends nothing then", async () => {

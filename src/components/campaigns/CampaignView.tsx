@@ -26,7 +26,7 @@ import { CampaignStatusBadge } from "./CampaignStatusBadge";
 export const REFRESH_MS = 10_000;
 
 /** In the order the page shows them. */
-const COUNT_ORDER: readonly RecipientStatus[] = ["pending", "queued", "sent", "failed", "skipped"];
+const COUNT_ORDER: readonly RecipientStatus[] = ["pending", "sending", "queued", "sent", "failed", "skipped"];
 
 export type CampaignViewData = {
   id: string;
@@ -120,7 +120,7 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
         >
           <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
         </div>
-        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
           {COUNT_ORDER.map((s) => (
             <div key={s} className="rounded-lg bg-muted/50 p-3">
               <dt className="text-xs text-muted-foreground">{c.recipientStatus[s]}</dt>

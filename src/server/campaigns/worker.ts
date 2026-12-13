@@ -13,27 +13,30 @@ import { loadSender } from "../whatsapp/connections";
 
 /**
  * The campaign worker (spec 2026-12-13-campaigns-design). `runWorkerBatch` sends one paced
- * batch for a branch while it holds the branch's lease; the worker route runs it and, while
- * work remains, re-invokes itself through `kickWorker` after the response.
+ * batch for a branch while it holds the branch's lease; the worker route runs it after its
+ * response and, while work remains, wakes itself again through `kickWorker`.
  *
- * `sent_at` is the moment a message was handed to WhatsApp (queued); it is kept when the
- * result comes back, and the pace and the 24-hour give-up both read it.
+ * A number is claimed (`sending`) before its send, so it is never sent twice: a claim left
+ * behind by a send that died is failed for a person to check, never resent.
  */
 
-/** One batch's working time; the route's `maxDuration` is 60 s. */
-export const BATCH_BUDGET_MS = 45_000;
+/** One batch's working time, counted from the worker route's entry (`maxDuration` is 60 s). */
+export const BATCH_BUDGET_MS = 38_000;
 /** The lease outlives the budget by this much, so a batch that dies frees the branch soon. */
 const LEASE_GRACE_MS = 15_000;
 /** Each Hypersender call gives up after this; no call starts unless it fits in the budget. */
 const CALL_TIMEOUT_MS = 10_000;
-/** Queued results looked up per batch, oldest first. */
+/** Queued results looked up per batch, the least recently checked first. */
 const LOOKUPS_PER_BATCH = 50;
 /** A message with no result this long after it was queued is given up as failed. */
 const QUEUED_GIVE_UP_MS = 24 * 60 * 60 * 1000;
+/** A claim this old belongs to a send that died midway. */
+const INTERRUPTED_AFTER_MS = 2 * 60 * 1000;
 const NO_RESULT = "no result from WhatsApp";
+const INTERRUPTED = "sending was interrupted — check this number by hand";
 const MINUTE_MS = 60_000;
-/** How long `kickWorker` waits on the worker route: long enough to deliver the request. */
-const KICK_WAIT_MS = 4_000;
+/** How long `kickWorker` waits for the worker route's 202. */
+export const KICK_WAIT_MS = 3_000;
 
 export type WorkerSender = { client: Hypersender; perMinute: number };
 
@@ -50,36 +53,51 @@ export type WorkerBatchResult = {
   sent: number;
   /** Work remains for the branch. */
   more: boolean;
-  /** This batch held the branch's lease (false: another worker was on it, or nothing to lease). */
+  /** This batch held the branch's lease (false: another worker was on it, or no connection). */
   leased: boolean;
+  /** WhatsApp rate-limited or was unreachable: wait longer before the next batch. */
+  backoff: boolean;
+  /** What remains is only waiting on WhatsApp's results (nothing to send now). */
+  onlyQueued: boolean;
 };
+
+/** The round counters a re-kick carries (consecutive failing rounds; only-queued rounds). */
+export type KickRound = { failures?: number; queuedRounds?: number };
 
 type AutoPauseReason = "whatsappAuth" | "whatsappNotConnected";
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+const recipientIn = (statuses: string) =>
+  sql`EXISTS (SELECT 1 FROM ${campaignRecipients} WHERE ${campaignRecipients.campaignId} = ${campaigns.id} AND ${campaignRecipients.status} IN (${sql.raw(statuses)}))`;
+
 /**
- * Work for a campaign: a sending campaign with numbers waiting or queued, or a paused or
- * cancelled one whose queued numbers still await their result.
+ * Work for a campaign: a sending campaign with numbers waiting, mid-send or queued, or a paused
+ * or cancelled one with numbers mid-send or queued (their results still matter).
  */
 const hasWorkSql = sql`(
-  (${campaigns.status} = 'sending' AND EXISTS (
-    SELECT 1 FROM ${campaignRecipients}
-    WHERE ${campaignRecipients.campaignId} = ${campaigns.id}
-      AND ${campaignRecipients.status} IN ('pending', 'queued')))
-  OR (${campaigns.status} IN ('paused', 'cancelled') AND EXISTS (
-    SELECT 1 FROM ${campaignRecipients}
-    WHERE ${campaignRecipients.campaignId} = ${campaigns.id}
-      AND ${campaignRecipients.status} = 'queued'))
+  (${campaigns.status} = 'sending' AND ${recipientIn("'pending', 'sending', 'queued'")})
+  OR (${campaigns.status} IN ('paused', 'cancelled') AND ${recipientIn("'sending', 'queued'")})
 )`;
 
-/** The branches with work, or just `centerId` when it has some. */
-async function branchesWithWork(db: Db, centerId?: string): Promise<string[]> {
-  const rows = await db
-    .selectDistinct({ centerId: campaigns.centerId })
+const hasConnectionSql = sql`EXISTS (SELECT 1 FROM ${whatsappConnections} WHERE ${whatsappConnections.centerId} = ${campaigns.centerId})`;
+
+/** The branches with work (or just `centerId`), and whether each has a WhatsApp connection. */
+async function branchesWithWork(db: Db, centerId?: string): Promise<{ centerId: string; connected: boolean }[]> {
+  return db
+    .selectDistinct({ centerId: campaigns.centerId, connected: sql<boolean>`${hasConnectionSql}` })
     .from(campaigns)
     .where(and(centerId ? eq(campaigns.centerId, centerId) : undefined, hasWorkSql));
-  return rows.map((r) => r.centerId);
+}
+
+/** Whether a sending campaign of the branch still has numbers waiting to be sent. */
+async function hasPending(db: Db, centerId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: campaigns.id })
+    .from(campaigns)
+    .where(and(eq(campaigns.centerId, centerId), eq(campaigns.status, "sending"), recipientIn("'pending'")))
+    .limit(1);
+  return !!row;
 }
 
 /**
@@ -107,23 +125,79 @@ async function autoPause(db: Db, centerId: string, reason: AutoPauseReason): Pro
 }
 
 /**
+ * Gives up, without asking WhatsApp: a claim older than 2 minutes (its send died midway: never
+ * resent) and a queued message with no result a day after it was queued.
+ */
+async function giveUpStale(db: Db, centerId: string, at: Date): Promise<void> {
+  const ofBranch = eq(campaignRecipients.centerId, centerId);
+  await db
+    .update(campaignRecipients)
+    .set({ status: "failed", error: INTERRUPTED })
+    .where(
+      and(
+        ofBranch,
+        eq(campaignRecipients.status, "sending"),
+        or(
+          isNull(campaignRecipients.queuedAt),
+          lt(campaignRecipients.queuedAt, new Date(at.getTime() - INTERRUPTED_AFTER_MS)),
+        ),
+      ),
+    );
+  await db
+    .update(campaignRecipients)
+    .set({ status: "failed", error: NO_RESULT })
+    .where(
+      and(
+        ofBranch,
+        eq(campaignRecipients.status, "queued"),
+        or(
+          isNull(campaignRecipients.queuedAt),
+          lt(campaignRecipients.queuedAt, new Date(at.getTime() - QUEUED_GIVE_UP_MS)),
+        ),
+      ),
+    );
+}
+
+/** Sending campaigns with nothing waiting, mid-send or queued are done. */
+async function finishDone(db: Db, centerId: string, at: Date): Promise<void> {
+  await db
+    .update(campaigns)
+    .set({ status: "done", finishedAt: at })
+    .where(
+      and(
+        eq(campaigns.centerId, centerId),
+        eq(campaigns.status, "sending"),
+        sql`NOT ${recipientIn("'pending', 'sending', 'queued'")}`,
+      ),
+    );
+}
+
+/** A branch with no WhatsApp connection: its sending campaigns pause; stale numbers are given up. */
+async function settleWithoutSender(db: Db, centerId: string, at: Date): Promise<void> {
+  await autoPause(db, centerId, "whatsappNotConnected");
+  await giveUpStale(db, centerId, at);
+}
+
+/**
  * Sends one paced batch for the branch. Takes the branch's lease first (none → another worker
- * is on it: nothing is done); resolves queued results; then sends from the oldest sending
- * campaign until the budget is spent, reading the campaign's status before every send. A 429,
- * an outage or a timeout leaves the number pending and ends the batch; a 401/403 or a lost
- * connection pauses the branch's sending campaigns.
+ * is on it: nothing is done); looks up queued results; gives up stale numbers; then claims and
+ * sends from the oldest sending campaign, in upload order, until the budget is spent. The
+ * campaign must still be sending at each claim. A 429, an outage or a timeout returns the
+ * number to pending and ends the batch with `backoff`; a 401/403 or a lost connection pauses
+ * the branch's sending campaigns.
  */
 export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps = {}): Promise<WorkerBatchResult> {
   const now = deps.now ?? (() => new Date());
   const sleep = deps.sleep ?? defaultSleep;
   const budgetMs = deps.budgetMs ?? BATCH_BUDGET_MS;
-  if (!isUuid(centerId)) return { sent: 0, more: false, leased: false };
+  const idle = { sent: 0, more: false, leased: false, backoff: false, onlyQueued: false };
+  if (!isUuid(centerId)) return idle;
 
   const sender =
     deps.sender !== undefined ? deps.sender : await loadSender(db, centerId, { timeoutMs: CALL_TIMEOUT_MS });
   if (!sender) {
-    await autoPause(db, centerId, "whatsappNotConnected");
-    return { sent: 0, more: false, leased: false };
+    await settleWithoutSender(db, centerId, now());
+    return idle;
   }
 
   const deadline = now().getTime() + budgetMs;
@@ -140,38 +214,45 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
       ),
     )
     .returning({ centerId: whatsappConnections.centerId });
-  if (leased.length === 0) return { sent: 0, more: true, leased: false };
+  if (leased.length === 0) return { ...idle, more: true };
 
+  const paused = { ...idle, leased: true };
   try {
     const { client, perMinute } = sender;
 
-    // 1. Results of what was already handed to WhatsApp, whatever the campaign's status now.
+    // 1. Results of what was handed to WhatsApp, whatever the campaign's status now.
     const queued = await db
-      .select({ id: campaignRecipients.id, uuid: campaignRecipients.queuedUuid, at: campaignRecipients.sentAt })
+      .select({ id: campaignRecipients.id, uuid: campaignRecipients.queuedUuid })
       .from(campaignRecipients)
       .where(and(eq(campaignRecipients.centerId, centerId), eq(campaignRecipients.status, "queued")))
-      .orderBy(asc(campaignRecipients.sentAt), asc(campaignRecipients.id))
+      .orderBy(
+        sql`${campaignRecipients.lastCheckedAt} ASC NULLS FIRST`,
+        asc(campaignRecipients.queuedAt),
+        asc(campaignRecipients.id),
+      )
       .limit(LOOKUPS_PER_BATCH);
     for (const q of queued) {
       if (now().getTime() > lastCallAt) break;
       const result = q.uuid ? await client.queuedResult(q.uuid) : ({ state: "retry" } as const);
-      const stillQueued = and(eq(campaignRecipients.id, q.id), eq(campaignRecipients.status, "queued"));
       if (result.state === "auth") {
         await autoPause(db, centerId, "whatsappAuth");
-        return { sent: 0, more: false, leased: true };
+        return paused;
       }
+      const at = now();
+      const stillQueued = and(eq(campaignRecipients.id, q.id), eq(campaignRecipients.status, "queued"));
       if (result.state === "sent") {
+        await db.update(campaignRecipients).set({ status: "sent", sentAt: at, lastCheckedAt: at }).where(stillQueued);
+      } else if (result.state === "failed") {
         await db
           .update(campaignRecipients)
-          .set({ status: "sent", sentAt: sql`coalesce(${campaignRecipients.sentAt}, ${now().toISOString()}::timestamptz)` })
+          .set({ status: "failed", error: result.error, lastCheckedAt: at })
           .where(stillQueued);
-      } else if (result.state === "failed") {
-        await db.update(campaignRecipients).set({ status: "failed", error: result.error }).where(stillQueued);
-      } else if (q.at && now().getTime() - q.at.getTime() >= QUEUED_GIVE_UP_MS) {
-        // Still processing, or the lookup failed (404 included), a day after it was queued.
-        await db.update(campaignRecipients).set({ status: "failed", error: NO_RESULT }).where(stillQueued);
+      } else {
+        // Still processing, or the lookup failed (404 included): asked again in a later run.
+        await db.update(campaignRecipients).set({ lastCheckedAt: at }).where(stillQueued);
       }
     }
+    await giveUpStale(db, centerId, now());
 
     // 2. New sends, paced.
     const intervalMs = MINUTE_MS / perMinute;
@@ -181,10 +262,12 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
       for (;;) {
         const t = now().getTime();
         const recent = await db
-          .select({ at: campaignRecipients.sentAt })
+          .select({ at: campaignRecipients.queuedAt })
           .from(campaignRecipients)
-          .where(and(eq(campaignRecipients.centerId, centerId), gt(campaignRecipients.sentAt, new Date(t - MINUTE_MS))))
-          .orderBy(desc(campaignRecipients.sentAt))
+          .where(
+            and(eq(campaignRecipients.centerId, centerId), gt(campaignRecipients.queuedAt, new Date(t - MINUTE_MS))),
+          )
+          .orderBy(desc(campaignRecipients.queuedAt))
           .limit(perMinute);
         let next = t;
         if (recent[0]?.at) next = Math.max(next, recent[0].at.getTime() + intervalMs);
@@ -197,11 +280,10 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
     };
 
     let sent = 0;
+    let backoff = false;
     while (now().getTime() <= lastCallAt) {
       if (!(await waitForSlot())) break;
 
-      // The campaign's status is read here, right before the send: a pause or a cancel since
-      // the last send stops the batch (or moves on to the next sending campaign).
       const [campaign] = await db
         .select({
           id: campaigns.id,
@@ -212,25 +294,35 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
           mediaName: campaigns.mediaName,
         })
         .from(campaigns)
-        .where(
-          and(
-            eq(campaigns.centerId, centerId),
-            eq(campaigns.status, "sending"),
-            sql`EXISTS (SELECT 1 FROM ${campaignRecipients} WHERE ${campaignRecipients.campaignId} = ${campaigns.id} AND ${campaignRecipients.status} = 'pending')`,
-          ),
-        )
+        .where(and(eq(campaigns.centerId, centerId), eq(campaigns.status, "sending"), recipientIn("'pending'")))
         .orderBy(asc(campaigns.startedAt), asc(campaigns.createdAt), asc(campaigns.id))
         .limit(1);
       if (!campaign) break;
-      const [recipient] = await db
-        .select({ id: campaignRecipients.id, mobile: campaignRecipients.mobile, name: campaignRecipients.name })
+
+      // Claim the next number in upload order, only while the campaign is still sending (the
+      // status is read here, right before the send: a pause or a cancel stops the batch).
+      const claimedAt = now();
+      const next = db
+        .select({ id: campaignRecipients.id })
         .from(campaignRecipients)
         .where(and(eq(campaignRecipients.campaignId, campaign.id), eq(campaignRecipients.status, "pending")))
-        .orderBy(asc(campaignRecipients.id))
-        .limit(1)
-        .for("update", { skipLocked: true });
+        .orderBy(asc(campaignRecipients.position), asc(campaignRecipients.id))
+        .limit(1);
+      const [recipient] = await db
+        .update(campaignRecipients)
+        .set({ status: "sending", queuedAt: claimedAt })
+        .where(
+          and(
+            inArray(campaignRecipients.id, next),
+            eq(campaignRecipients.status, "pending"),
+            sql`EXISTS (SELECT 1 FROM ${campaigns} WHERE ${campaigns.id} = ${campaign.id} AND ${campaigns.status} = 'sending')`,
+          ),
+        )
+        .returning({ id: campaignRecipients.id, mobile: campaignRecipients.mobile, name: campaignRecipients.name });
       if (!recipient) break;
+      const claimed = and(eq(campaignRecipients.id, recipient.id), eq(campaignRecipients.status, "sending"));
 
+      // A throw here leaves the claim: it is failed as interrupted later, never resent.
       const text = personalize(campaign.message, recipient.name);
       const chatId = chatIdFor(recipient.mobile);
       const result =
@@ -242,47 +334,42 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
               text,
             )
           : await client.sendText(chatId, text);
-      const at = now();
 
       if (result.ok) {
         sent++;
-        // A cancel meanwhile turned it `skipped`: it stays skipped, but the send is still
-        // recorded (its time counts toward the pace).
         await db
           .update(campaignRecipients)
           .set({
-            status: sql`CASE WHEN ${campaignRecipients.status} = 'pending' THEN 'queued' ELSE ${campaignRecipients.status} END`,
+            status: "queued",
             queuedUuid: result.queuedUuid,
+            queuedAt: now(),
             attempts: sql`${campaignRecipients.attempts} + 1`,
-            sentAt: at,
           })
-          .where(and(eq(campaignRecipients.id, recipient.id), inArray(campaignRecipients.status, ["pending", "skipped"])));
+          .where(claimed);
         continue;
       }
-      if (result.auth) {
-        await autoPause(db, centerId, "whatsappAuth");
-        return { sent, more: false, leased: true };
+      if (result.auth || result.retry) {
+        // Not sent: back in line.
+        await db.update(campaignRecipients).set({ status: "pending", queuedAt: null }).where(claimed);
+        if (result.auth) {
+          await autoPause(db, centerId, "whatsappAuth");
+          return { ...paused, sent };
+        }
+        backoff = true; // rate-limited or down: the next batch waits longer
+        break;
       }
-      if (result.retry) break; // rate-limited or down: the number stays pending for the next run
+      // Refused (its claim time stays: it counts toward the pace).
       await db
         .update(campaignRecipients)
-        .set({ status: "failed", error: result.error, attempts: sql`${campaignRecipients.attempts} + 1`, sentAt: at })
-        .where(and(eq(campaignRecipients.id, recipient.id), eq(campaignRecipients.status, "pending")));
+        .set({ status: "failed", error: result.error, attempts: sql`${campaignRecipients.attempts} + 1` })
+        .where(claimed);
     }
 
-    // 3. Sending campaigns with nothing waiting and nothing queued are done.
-    await db
-      .update(campaigns)
-      .set({ status: "done", finishedAt: now() })
-      .where(
-        and(
-          eq(campaigns.centerId, centerId),
-          eq(campaigns.status, "sending"),
-          sql`NOT EXISTS (SELECT 1 FROM ${campaignRecipients} WHERE ${campaignRecipients.campaignId} = ${campaigns.id} AND ${campaignRecipients.status} IN ('pending', 'queued'))`,
-        ),
-      );
-
-    return { sent, more: (await branchesWithWork(db, centerId)).length > 0, leased: true };
+    // 3. Finished campaigns, and what is left.
+    await finishDone(db, centerId, now());
+    const more = (await branchesWithWork(db, centerId)).length > 0;
+    const onlyQueued = more && !(await hasPending(db, centerId));
+    return { sent, more, leased: true, backoff, onlyQueued };
   } finally {
     // Only this batch's own lease: if it ran over and another worker took the branch, that
     // lease stays.
@@ -293,43 +380,51 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
   }
 }
 
-/** POSTs to the worker route for one branch; waits only long enough to deliver the request. */
-async function postKick(centerId: string, secret: string, doFetch: typeof fetch): Promise<void> {
+/** POSTs to the worker route for one branch and waits for its 202. */
+async function postKick(centerId: string, round: KickRound, secret: string, doFetch: typeof fetch): Promise<void> {
+  const body: Record<string, unknown> = { centerId };
+  if (round.failures) body.failures = round.failures;
+  if (round.queuedRounds) body.queuedRounds = round.queuedRounds;
   try {
     const res = await doFetch(new URL("/api/campaigns/worker", siteUrl()), {
       method: "POST",
       headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ centerId }),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(KICK_WAIT_MS),
     });
-    if (!res.ok) logServerError("campaign worker kick", new Error(`HTTP ${res.status}`));
+    if (res.status !== 202) logServerError("campaign worker kick", new Error(`HTTP ${res.status}`));
   } catch (err) {
-    // The batch takes longer than the wait: the request is delivered and the worker runs on.
-    if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) return;
     logServerError("campaign worker kick", err);
   }
 }
 
 /**
  * Wakes the campaign worker for a branch, or for every branch with work when `centerId` is left
- * out. Cheap when there is nothing to do (one query, no request). Never throws; failures are
- * logged without the secret.
+ * out. Cheap when there is nothing to do: one query, no request. A branch with work but no
+ * WhatsApp connection gets no request either: its sending campaigns are paused and its stale
+ * numbers given up right here. Never throws; failures are logged without the secret.
  */
 export async function kickWorker(
   centerId?: string,
+  round: KickRound = {},
   deps: { db?: Db; fetch?: typeof fetch } = {},
 ): Promise<void> {
   try {
     if (centerId !== undefined && !isUuid(centerId)) return;
-    const targets = await branchesWithWork(deps.db ?? appDb, centerId);
-    if (targets.length === 0) return;
+    const db = deps.db ?? appDb;
+    const targets = await branchesWithWork(db, centerId);
+    for (const t of targets.filter((b) => !b.connected)) {
+      await settleWithoutSender(db, t.centerId, new Date());
+    }
+    const connected = targets.filter((b) => b.connected);
+    if (connected.length === 0) return;
     const secret = process.env.CRON_SECRET;
     if (!secret || secret.length < 16) {
       logServerError("campaign worker kick", new Error("CRON_SECRET is not set"));
       return;
     }
     const doFetch = deps.fetch ?? fetch;
-    await Promise.all(targets.map((id) => postKick(id, secret, doFetch)));
+    await Promise.all(connected.map((b) => postKick(b.centerId, round, secret, doFetch)));
   } catch (err) {
     logServerError("campaign worker kick", err);
   }

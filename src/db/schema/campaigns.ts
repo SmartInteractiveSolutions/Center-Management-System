@@ -19,7 +19,11 @@ import { centers } from "./centers";
 
 export const CAMPAIGN_STATUSES = ["draft", "sending", "paused", "done", "cancelled"] as const;
 export const CAMPAIGN_MEDIA_KINDS = ["image", "video", "file"] as const;
-export const RECIPIENT_STATUSES = ["pending", "queued", "sent", "failed", "skipped"] as const;
+/**
+ * A number's way through a campaign: `pending` → `sending` (claimed by the worker for one
+ * send) → `queued` (handed to WhatsApp) → `sent` | `failed`; `skipped` when cancelled first.
+ */
+export const RECIPIENT_STATUSES = ["pending", "sending", "queued", "sent", "failed", "skipped"] as const;
 
 export type CampaignStatus = (typeof CAMPAIGN_STATUSES)[number];
 export type CampaignMediaKind = (typeof CAMPAIGN_MEDIA_KINDS)[number];
@@ -87,7 +91,12 @@ export const campaigns = pgTable(
   ],
 );
 
-/** One number of a campaign and how its message went. */
+/**
+ * One number of a campaign and how its message went. `position` is its place in the uploaded
+ * list (sending follows it); `queued_at` is when it was handed to WhatsApp (the pace and the
+ * 24-hour give-up read it); `sent_at` is when WhatsApp reported it sent; `last_checked_at` is
+ * the last result lookup (the least recently checked are looked up first).
+ */
 export const campaignRecipients = pgTable(
   "campaign_recipients",
   {
@@ -96,10 +105,13 @@ export const campaignRecipients = pgTable(
     centerId: uuid("center_id").notNull(),
     mobile: text("mobile").notNull(),
     name: text("name"),
+    position: integer("position").notNull(),
     status: text("status").$type<RecipientStatus>().notNull().default("pending"),
     queuedUuid: text("queued_uuid"),
     error: text("error"),
+    queuedAt: timestamp("queued_at", { withTimezone: true }),
     sentAt: timestamp("sent_at", { withTimezone: true }),
+    lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
     attempts: integer("attempts").notNull().default(0),
   },
   (t) => [
@@ -112,10 +124,10 @@ export const campaignRecipients = pgTable(
     check("campaign_recipients_mobile_check", sql`${t.mobile} ~ '^01[0125][0-9]{8}$'`),
     check(
       "campaign_recipients_status_check",
-      sql`${t.status} IN ('pending', 'queued', 'sent', 'failed', 'skipped')`,
+      sql`${t.status} IN ('pending', 'sending', 'queued', 'sent', 'failed', 'skipped')`,
     ),
     check("campaign_recipients_attempts_check", sql`${t.attempts} >= 0`),
-    index("campaign_recipients_campaign_status_idx").on(t.campaignId, t.status),
+    index("campaign_recipients_campaign_status_position_idx").on(t.campaignId, t.status, t.position),
     index("campaign_recipients_center_idx").on(t.centerId),
   ],
 );

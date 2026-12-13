@@ -193,6 +193,7 @@
       "tooManyRecipients": "A campaign takes up to {max} numbers.",
       "campaignState": "The campaign can't do that in its current state. Refresh the page.",
       "whatsAppSendFailed": "WhatsApp refused the message: {message}",
+      "tooManyTests": "This branch has sent its messages for this minute. Wait a minute and try again.",
       "mediaInvalid": "The attachment isn't accepted. Upload it again."
     },
     "forms": {
@@ -1000,6 +1001,7 @@
       },
       "recipientStatus": {
         "pending": "Waiting",
+        "sending": "Sending",
         "queued": "In queue",
         "sent": "Sent",
         "failed": "Failed",

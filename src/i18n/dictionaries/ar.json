@@ -193,6 +193,7 @@
       "tooManyRecipients": "الحملة الواحدة لحد {max} رقم.",
       "campaignState": "الحملة مش في حالة تسمح بكده دلوقتي. حدّث الصفحة.",
       "whatsAppSendFailed": "واتساب رفض الرسالة: {message}",
+      "tooManyTests": "الفرع بعت أقصى عدد رسايل في الدقيقة. استنى دقيقة وجرّب تاني.",
       "mediaInvalid": "المرفق مش مقبول. ارفعه تاني."
     },
     "forms": {
@@ -1000,6 +1001,7 @@
       },
       "recipientStatus": {
         "pending": "مستني",
+        "sending": "بيتبعت",
         "queued": "في الطابور",
         "sent": "اتبعت",
         "failed": "فشل",
