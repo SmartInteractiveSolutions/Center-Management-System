@@ -252,6 +252,66 @@ describe("typed numbers", () => {
   });
 });
 
+describe("typed lines: short digit groups next to the number", () => {
+  const intl = parseInternational;
+  const group = String.fromCharCode(0x0645, 0x062c, 0x0645, 0x0648, 0x0639, 0x0629);
+  const one = (line: string) => parseTypedNumbers(line, intl);
+
+  it.each<[string, string, string | null]>([
+    [`${group} 2 01012345678`, "01012345678", `${group} 2`],
+    ["Grade 3 01012345678", "01012345678", "Grade 3"],
+    ["G1 01012345678", "01012345678", "G1"],
+    ["01012345678 - 2", "01012345678", null],
+    ["01012345678 2 Ali", "01012345678", "2 Ali"],
+  ])("%j keeps the number apart from the short group", (line, mobile, name) => {
+    expect(one(line)).toEqual({ recipients: [{ mobile, name }], skipped: [], tooMany: false });
+  });
+
+  it("never merges a trailing short group into a foreign number that would still be valid", () => {
+    expect(parseInternational("+436641234562")).toBe("+436641234562"); // valid on its own: the risk
+    expect(one("+43 664 123456 2").recipients).toEqual([{ mobile: "+43664123456", name: null }]);
+  });
+
+  it("never drops the country code group to make a number valid", () => {
+    expect(one("+44 1012 345678").recipients).toEqual([]);
+  });
+
+  it("a line with no valid reading is skipped with the whole number's reason", () => {
+    expect(one("Grade 3 966501234567").skipped).toEqual([
+      { row: 1, value: "Grade 3 966501234567", reason: "noCountryCode", typed: true },
+    ]);
+  });
+});
+
+describe("typed lines: the name", () => {
+  const intl = parseInternational;
+  it.each<[string, string | null]>([
+    ["1\t01012345678\tAhmed", "Ahmed"],
+    ["(01012345678) Ahmed", "Ahmed"],
+    ["01012345678 (Ahmed)", "Ahmed"],
+    ['"Mona" 01012345678', "Mona"],
+    ["[Omar] - 01012345678", "Omar"],
+    ["01012345678 - 2 - 3", null],
+    ["7\t01012345678\t9", null],
+  ])("%j -> %j", (line, name) => {
+    expect(parseTypedNumbers(line, intl).recipients).toEqual([{ mobile: "01012345678", name }]);
+  });
+});
+
+describe("+20 followed by the number with its 0", () => {
+  it.each(["+20 01012345678", "+2001012345678", "0020 01012345678", "002001012345678"])("%j is Egyptian", (raw) => {
+    expect(toCampaignMobile(raw, parseInternational)).toBe("01012345678");
+  });
+});
+
+describe("without the international parser (it failed to load)", () => {
+  it("Egyptian numbers still work; foreign ones are skipped with a reason", () => {
+    const { recipients, skipped } = parseTypedNumbers("01012345678\n+966501234567\n966501234567");
+    expect(recipients).toEqual([{ mobile: "01012345678", name: null }]);
+    expect(skipped.map((x) => x.reason)).toEqual(["badInternational", "noCountryCode"]);
+  });
+});
+
 describe("combineRecipients", () => {
   const intl = parseInternational;
   const table = {

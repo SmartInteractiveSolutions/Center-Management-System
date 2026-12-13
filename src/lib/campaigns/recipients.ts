@@ -82,8 +82,9 @@ export function checkCampaignMobile(raw: unknown, intl?: InternationalParser | n
     if (!groups.every((g, i) => (i === 0 ? /^\+?\d{2,4}$/ : /^\d{3,4}$/).test(g))) return refuse("notMobile");
     s = groups.join("");
   }
-  if (s.startsWith("+20")) s = `0${s.slice(3)}`;
-  else if (s.startsWith("0020")) s = `0${s.slice(4)}`;
+  // `+20` / `0020`, then the number with or without its 0 («+20 01012345678» is Egyptian too).
+  if (s.startsWith("+20")) s = withTrunkZero(s.slice(3));
+  else if (s.startsWith("0020")) s = withTrunkZero(s.slice(4));
   else if (s.startsWith("+") || s.startsWith("00")) return international(s.slice(s.startsWith("+") ? 1 : 2), intl);
   else if (/^20\d{10}$/.test(s)) s = `0${s.slice(2)}`;
   else if (/^1\d{9}$/.test(s)) s = `0${s}`;
@@ -93,6 +94,8 @@ export function checkCampaignMobile(raw: unknown, intl?: InternationalParser | n
   // Digits that don't start with Egypt's 0: most likely a number from abroad without its code.
   return refuse(/^[1-9]\d{7,14}$/.test(s) ? "noCountryCode" : "notMobile");
 }
+
+const withTrunkZero = (rest: string) => (rest.startsWith("0") ? rest : `0${rest}`);
 
 function international(digits: string, intl: InternationalParser | null | undefined): MobileCheck {
   if (!/^\d+$/.test(digits)) return refuse("notMobile");
@@ -183,33 +186,103 @@ const DIGIT = "0-9\\u0660-\\u0669\\u06f0-\\u06f9";
 /** A number as typed: an optional `(` / `+`, then digits with spaces, dashes, dots or brackets between them. */
 const NUMBER_RUN = new RegExp(`\\(?\\+?\\(?[${DIGIT}](?:[${DIGIT} \\u00a0().\\-]*[${DIGIT}])?`, "g");
 const DIGITS = new RegExp(`[${DIGIT}]`, "g");
-/** Separators around a typed name: spaces, commas (the Arabic one too), dashes, colons, semicolons, bars. */
-const NAME_EDGES = /^[\s,\u060c;\u061b:|\-\u2013\u2014]+|[\s,\u060c;\u061b:|\-\u2013\u2014]+$/g;
+/** Separators and brackets around a typed name: spaces, commas (the Arabic one too), dashes, colons, quotes. */
+const NAME_EDGES = /^[\s,\u060c;\u061b:|\-\u2013\u2014()[\]"'\u00ab\u00bb]+|[\s,\u060c;\u061b:|\-\u2013\u2014()[\]"'\u00ab\u00bb]+$/g;
+/** The groups of a number run, split on spaces and dashes. */
+const GROUP = /[^\s\u00a0\-\u2013\u2014]+/g;
+/** Short groups (1-3 digits) at either end may be dropped: at most this many from each end. */
+const MAX_DROPPED = 3;
+
+type Reading = { start: number; end: number; check: MobileCheck; digits: number };
+
+const digitCount = (s: string) => s.match(DIGITS)?.length ?? 0;
 
 /**
- * One typed line as its number and name: the number is the longest run of digits; the name is
- * what is next to it, before it if anything is, else after it. A tab separates cells (a row
- * pasted from Excel): the name is the cell next to the number.
+ * The number in one run of digits. The whole run is tried first; when it isn't a number, short
+ * groups (1-3 digits, set off by a space or a dash) are dropped from either end, keeping as many
+ * groups as possible. A valid reading then still drops a short end group whenever the rest is
+ * valid too, so «+43 664 123456 2» is +43664123456, never +436641234562. A leading group
+ * carrying the country code (`+…`, `00…`) is never dropped.
  */
-export function splitTypedLine(line: string): { number: string; name: string } | null {
-  let best: RegExpExecArray | null = null;
-  let bestDigits = 0;
-  for (const m of line.matchAll(NUMBER_RUN)) {
-    const n = m[0].match(DIGITS)?.length ?? 0;
-    if (n > bestDigits) {
-      best = m;
-      bestDigits = n;
+function readRun(line: string, run: RegExpExecArray, intl: InternationalParser | null | undefined): Reading {
+  const at = run.index;
+  const groups = [...run[0].matchAll(GROUP)].map((g) => ({
+    start: at + g.index,
+    end: at + g.index + g[0].length,
+    digits: digitCount(g[0]),
+    code: /^\(?(?:\+|00)/.test(toWesternDigits(g[0])),
+  }));
+  const n = groups.length;
+  const read = (i: number, j: number): Reading => ({
+    start: groups[i].start,
+    end: groups[j - 1].end,
+    check: checkCampaignMobile(line.slice(groups[i].start, groups[j - 1].end), intl),
+    digits: groups.slice(i, j).reduce((sum, g) => sum + g.digits, 0),
+  });
+  const short = (k: number) => groups[k].digits >= 1 && groups[k].digits <= 3;
+  /** Whether groups [0, lead) and [n - trail, n) may be dropped. */
+  const droppable = (lead: number, trail: number) => {
+    if (lead > MAX_DROPPED || trail > MAX_DROPPED || lead + trail >= n) return false;
+    for (let k = 0; k < lead; k++) if (!short(k) || groups[k].code) return false;
+    for (let k = n - trail; k < n; k++) if (!short(k)) return false;
+    return true;
+  };
+
+  const whole = read(0, n);
+  let found: { lead: number; trail: number; reading: Reading } | null = null;
+  for (let dropped = 0; dropped <= 2 * MAX_DROPPED && !found; dropped++) {
+    for (let lead = 0; lead <= dropped && !found; lead++) {
+      const trail = dropped - lead;
+      if (!droppable(lead, trail)) continue;
+      const reading = dropped === 0 ? whole : read(lead, n - trail);
+      if (reading.check.ok) found = { lead, trail, reading };
     }
   }
-  if (!best) return null;
+  if (!found) return whole;
+  // Shrink while a shorter reading is valid too: a short group next to the number isn't part of it.
+  for (;;) {
+    const lead: number = found.lead;
+    const trail: number = found.trail;
+    const shorter: [number, number][] = [
+      [lead, trail + 1],
+      [lead + 1, trail],
+    ];
+    const next = shorter.find(([l, t]) => droppable(l, t) && read(l, n - t).check.ok);
+    if (!next) return found.reading;
+    found = { lead: next[0], trail: next[1], reading: read(next[0], n - next[1]) };
+  }
+}
+
+/**
+ * One typed line as its number and name. The number is the first run of digits that reads as
+ * one (see `readRun`), else the longest run (for the reason). The name is the text next to it,
+ * before it if that has a letter, else after it; a tab separates cells (a row pasted from Excel),
+ * and the name is the nearest cell with a letter.
+ */
+function readTypedLine(
+  line: string,
+  intl: InternationalParser | null | undefined,
+): { check: MobileCheck; name: string } | null {
+  let chosen: Reading | null = null;
+  let longest: Reading | null = null;
+  for (const run of line.matchAll(NUMBER_RUN)) {
+    const reading = readRun(line, run, intl);
+    if (reading.check.ok) {
+      chosen = reading;
+      break;
+    }
+    if (!longest || reading.digits > longest.digits) longest = reading;
+  }
+  const pick = chosen ?? longest;
+  if (!pick) return null;
   const cells = (part: string) =>
     part
       .split("\t")
       .map((c) => c.replace(NAME_EDGES, ""))
-      .filter(Boolean);
-  const before = cells(line.slice(0, best.index));
-  const after = cells(line.slice(best.index + best[0].length));
-  return { number: best[0], name: before.at(-1) ?? after[0] ?? "" };
+      .filter((c) => /\p{L}/u.test(c));
+  const before = cells(line.slice(0, pick.start));
+  const after = cells(line.slice(pick.end));
+  return { check: pick.check, name: before.at(-1) ?? after[0] ?? "" };
 }
 
 function typedCandidates(text: string, intl: InternationalParser | null | undefined): Candidate[] {
@@ -217,13 +290,13 @@ function typedCandidates(text: string, intl: InternationalParser | null | undefi
   text.split(/\r\n|\r|\n/).forEach((raw, i) => {
     const value = raw.trim();
     if (!value) return;
-    const parts = splitTypedLine(value);
+    const read = readTypedLine(value, intl);
     out.push({
       row: i + 1,
       value,
       typed: true,
-      check: parts ? checkCampaignMobile(parts.number, intl) : { ok: false, reason: "notMobile" },
-      name: parts?.name ?? "",
+      check: read ? read.check : { ok: false, reason: "notMobile" },
+      name: read?.name ?? "",
     });
   });
   return out;

@@ -29,6 +29,7 @@ import {
   mediaProblem,
   type MediaKind,
 } from "@/lib/campaigns/media";
+import { saveBlocker, type NumbersState } from "@/lib/campaigns/builder-state";
 import { MESSAGE_MAX, NAME_TOKENS, personalize } from "@/lib/campaigns/message";
 import { readSheet, SheetError } from "@/lib/campaigns/read-sheet";
 import {
@@ -54,8 +55,6 @@ const SKIPPED_SHOWN = 200;
 
 /** The typed box is read this long after the last keystroke. */
 const TYPED_DEBOUNCE_MS = 300;
-/** Enough for 5,000 lines of a number and a name. */
-const TYPED_MAX = 200_000;
 
 /** A file name that is safe as a Blob path: no folders, no odd characters, not too long. */
 function blobName(name: string): string {
@@ -99,9 +98,10 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
   const [cols, setCols] = useState<{ phone: number | null; name: number | null }>({ phone: null, name: null });
   const [typedText, setTypedText] = useState("");
   const [typed, setTyped] = useState("");
-  // Numbers from abroad are read by libphonenumber-js, loaded only once there are numbers to read.
+  // Numbers from abroad are read by libphonenumber-js, loaded only once there are numbers to
+  // read. If it can't be loaded, the list is read without it (Egyptian numbers still work).
   const [intl, setIntl] = useState<{ parse: InternationalParser } | null>(null);
-  const [intlFailed, setIntlFailed] = useState(false);
+  const [numbers, setNumbers] = useState<NumbersState>("idle");
   const [message, setMessage] = useState("");
   const [media, setMedia] = useState<Media | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
@@ -119,13 +119,15 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
   }, [typedText]);
 
   const ensureIntl = useCallback(async (): Promise<InternationalParser | null> => {
+    setNumbers((cur) => (cur === "ready" ? cur : "loading"));
     try {
       const parse = await loadInternational();
       setIntl((cur) => cur ?? { parse });
-      setIntlFailed(false);
+      setNumbers("ready");
       return parse;
     } catch {
-      setIntlFailed(true);
+      // `loadInternational` tries again on the next call (the next file or keystroke).
+      setNumbers("failed");
       return null;
     }
   }, []);
@@ -135,9 +137,9 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
       sheet.kind === "ready" && cols.phone !== null
         ? { table: sheet.table, cols: { phone: cols.phone, name: cols.name } }
         : null;
-    if ((!file && !typed.trim()) || !intl) return null;
-    return combineRecipients(file, typed, intl.parse);
-  }, [sheet, cols, typed, intl]);
+    if ((!file && !typed.trim()) || numbers === "idle" || numbers === "loading") return null;
+    return combineRecipients(file, typed, intl?.parse ?? null);
+  }, [sheet, cols, typed, intl, numbers]);
   const recipients = built?.recipients ?? [];
   const uploading = progress !== null;
 
@@ -159,7 +161,7 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
 
   const onTyped = (value: string) => {
     setTypedText(value);
-    if (value.trim() && !intl) void ensureIntl();
+    if (value.trim() && numbers !== "ready" && numbers !== "loading") void ensureIntl();
   };
 
   const insertName = () => {
@@ -231,12 +233,15 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
   const describe = (result: ActionResult<unknown> | null, field: string, hint?: string) =>
     [hasFieldError(result, field) ? fieldErrorId(field) : null, hint ?? null].filter(Boolean).join(" ") || undefined;
   const canSave =
-    recipients.length > 0 &&
-    !built?.tooMany &&
-    typed === typedText &&
-    message.trim().length > 0 &&
-    name.trim().length > 0 &&
-    !uploading;
+    saveBlocker({
+      numbers,
+      typing: typed !== typedText,
+      recipients: recipients.length,
+      tooMany: built?.tooMany ?? false,
+      name,
+      message,
+      uploading,
+    }) === null;
 
   return (
     <div className="flex flex-col gap-6">
@@ -328,7 +333,6 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
             dir="auto"
             value={typedText}
             onChange={(e) => onTyped(e.target.value)}
-            maxLength={TYPED_MAX}
             rows={5}
             placeholder={c.typedPlaceholder}
             autoComplete="off"
@@ -340,8 +344,14 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
           </p>
         </div>
 
-        {intlFailed && (
-          <p role="alert" className="text-sm text-destructive">
+        {numbers === "loading" && (
+          <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+            <Loader2Icon aria-hidden className="size-4 animate-spin" />
+            {c.readingNumbers}
+          </p>
+        )}
+        {numbers === "failed" && (
+          <p role="status" className="text-sm text-muted-foreground">
             {c.numbersLoadFailed}
           </p>
         )}
