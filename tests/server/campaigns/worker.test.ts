@@ -1100,6 +1100,56 @@ describe("runWorkerBatch: several attachments", () => {
     expect(f.calls).toHaveLength(0);
   });
 
+  describe("a cancel while a number is being sent (it skips only waiting numbers, not this one)", () => {
+    const setStatus = (id: string, status: "cancelled" | "paused") =>
+      fx.db.update(campaigns).set({ status }).where(eq(campaigns.id, id));
+
+    it("a number put back after some of its messages went is failed, saying how far it got", async () => {
+      const id = await makeCampaign({ message: "Hi", attachments: [A(1), A(2), A(3)], recipients: [{ mobile: mobile(1) }] });
+      const c = clock();
+      let cancelled = false;
+      const f = fakeSender(c, {
+        replies: [{ ok: true, queuedUuid: "p1" }, { ok: false, retry: true, error: "Too Many Attempts." }],
+        onSend: async () => {
+          if (!cancelled) await setStatus(id, "cancelled");
+          cancelled = true;
+        },
+      });
+      await run(c, f.sender);
+      expect(await recipient(id, mobile(1))).toMatchObject({
+        status: "failed",
+        partsSent: 1,
+        error: "cancelled after 1 of 3 messages",
+      });
+      c.advance(60_000);
+      const g = fakeSender(c);
+      await run(c, g.sender);
+      expect(g.calls).toHaveLength(0);
+    });
+
+    it("a number put back before any of its messages went is skipped", async () => {
+      const id = await makeCampaign({ message: "Hi", recipients: [{ mobile: mobile(1) }] });
+      const c = clock();
+      const f = fakeSender(c, {
+        replies: [{ ok: false, retry: true, error: "Too Many Attempts." }],
+        onSend: () => setStatus(id, "cancelled"),
+      });
+      await run(c, f.sender);
+      expect(await recipient(id, mobile(1))).toMatchObject({ status: "skipped", partsSent: 0, error: null });
+    });
+
+    it("a pause instead keeps the number waiting, for the resume", async () => {
+      const id = await makeCampaign({ message: "Hi", recipients: [{ mobile: mobile(1) }] });
+      const c = clock();
+      const f = fakeSender(c, {
+        replies: [{ ok: false, retry: true, error: "Too Many Attempts." }],
+        onSend: () => setStatus(id, "paused"),
+      });
+      await run(c, f.sender);
+      expect(await recipient(id, mobile(1))).toMatchObject({ status: "pending", partsSent: 0, error: null });
+    });
+  });
+
   it("a claim lost during a part's send (failed by another run) stops there: no further part goes", async () => {
     const id = await makeCampaign({ message: "Hi", attachments: [A(1), A(2), A(3)], recipients: [{ mobile: mobile(1) }] });
     const c = clock();

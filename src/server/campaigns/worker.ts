@@ -14,6 +14,7 @@ import type { Db } from "@/db/types";
 import { personalize } from "@/lib/campaigns/message";
 import {
   campaignParts,
+  cancelledError,
   interruptedError,
   partCount,
   refusedError,
@@ -371,14 +372,44 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
         });
       if (!recipient) break;
       const claimed = and(eq(campaignRecipients.id, recipient.id), eq(campaignRecipients.status, "sending"));
-      /** Not sent (or not all of it): back in line, keeping the parts already sent. */
-      const release = () => db.update(campaignRecipients).set({ status: "pending", queuedAt: null }).where(claimed);
 
       // A throw here leaves the claim: it is failed as interrupted later, never resent.
       const parts: CampaignPart[] = campaignParts(
         personalize(campaign.message, recipient.name),
         await attachmentsFor(campaign.id),
       );
+      /**
+       * Not sent (or not all of it): back in line, keeping the parts already sent, while the
+       * campaign is sending or paused (a resume picks it up). A cancel skips only waiting
+       * numbers, so if one came in meanwhile, this number is resolved here as the cancel would
+       * have: skipped if none of its messages went, else failed with how far it got. The
+       * campaign row is locked so a cancel in flight finishes first (it locks it for update).
+       */
+      const release = () =>
+        db.transaction(async (tx) => {
+          const [row] = await tx
+            .select({ status: campaigns.status })
+            .from(campaigns)
+            .where(eq(campaigns.id, campaign.id))
+            .for("share");
+          const [held] = await tx
+            .select({ partsSent: campaignRecipients.partsSent })
+            .from(campaignRecipients)
+            .where(claimed)
+            .for("update");
+          if (!held) return;
+          const live = row?.status === "sending" || row?.status === "paused";
+          await tx
+            .update(campaignRecipients)
+            .set(
+              live
+                ? { status: "pending", queuedAt: null }
+                : held.partsSent === 0
+                  ? { status: "skipped", queuedAt: null }
+                  : { status: "failed", error: cancelledError(held.partsSent, parts.length) },
+            )
+            .where(claimed);
+        });
       const chatId = chatIdFor(recipient.mobile);
 
       for (let k = recipient.partsSent; k < parts.length; k++) {
