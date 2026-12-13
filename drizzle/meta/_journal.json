@@ -78,6 +78,13 @@
       "when": 1797179996250,
       "tag": "0010_multiple_owners",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797181396862,
+      "tag": "0011_campaigns",
+      "breakpoints": true
     }
   ]
 }
