@@ -32,7 +32,7 @@ export const user = pgTable(
     banned: boolean("banned").default(false),
     banReason: text("ban_reason"),
     banExpires: timestamp("ban_expires", { withTimezone: true }),
-    // Hand-edited after generation: FK to centers. Null only for the developer and the owner.
+    // Hand-edited after generation: FK to centers. Null only for the developer and owners.
     centerId: uuid("center_id").references(() => centers.id),
     phone: text("phone"),
     // Added in 0004: the user's saved interface language (mirrors LOCALES in @/i18n/config).
@@ -58,8 +58,7 @@ export const user = pgTable(
     ),
     // Hand-added in 0004: only the supported languages.
     check("user_locale_check", sql`${table.locale} IN ('ar', 'en')`),
-    // Added in 0002: at most one owner (partial unique index over the owner rows).
-    uniqueIndex("user_single_owner").on(table.role).where(sql`role = 'owner'`),
+    // 0002's "user_single_owner" (at most one owner) was dropped in 0010: any number of owners.
     // Added in 0003: at most one developer.
     uniqueIndex("user_single_developer").on(table.role).where(sql`role = 'developer'`),
     // Added in 0006: only staff hold a set; a manager never keeps one (spec §12.5).

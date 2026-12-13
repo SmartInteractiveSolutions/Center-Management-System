@@ -4,8 +4,9 @@ import type { Auth } from "./auth-config";
 export type CreateAuthUserInput = {
   username: string;
   /**
-   * A real login email (the developer's). Omit for everyone else: they get the
-   * synthetic `syntheticEmail(username)`. Better Auth stores it lowercased.
+   * A real login email (the developer's, or a staff account made with one). Omit for
+   * username-only logins (students, parents, older staff): they get the synthetic
+   * `syntheticEmail(username)`. Better Auth stores it lowercased.
    */
   email?: string;
   password: string;
@@ -21,6 +22,16 @@ export const SYNTHETIC_EMAIL_DOMAIN = "users.saqr.local";
 /** Synthetic email Better Auth requires. Never shown in the UI. */
 export function syntheticEmail(normalizedUsername: string): string {
   return `${normalizedUsername}@${SYNTHETIC_EMAIL_DOMAIN}`;
+}
+
+/** True for a (normalized) synthetic `…@users.saqr.local` email. */
+export function isSyntheticEmail(normalized: string): boolean {
+  return normalized.endsWith(`@${SYNTHETIC_EMAIL_DOMAIN}`);
+}
+
+/** The stored email when it is a real one to sign in with, or null for a synthetic one. */
+export function loginEmail(stored: string): string | null {
+  return isSyntheticEmail(stored) ? null : stored;
 }
 
 /**

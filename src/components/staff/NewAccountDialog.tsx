@@ -26,16 +26,22 @@ import { PermissionSetSelect } from "./PermissionSetSelect";
 /**
  * "New account" on the staff list: a button that opens the form in a popup. `roles` and
  * `sets` are what the server lets this actor create and give here; the service re-checks
- * both. No roles means the actor must pick a branch first. `defaultOpen` is for tests.
+ * both. No roles means the actor must pick a branch first. `branchName` is the switcher's
+ * branch, where a manager or staff account goes (null in "all branches"); an owner goes to
+ * no branch. `defaultOpen` and `defaultRole` are for tests.
  */
 export function NewAccountDialog({
   roles,
   sets,
+  branchName = null,
   defaultOpen = false,
+  defaultRole,
 }: {
   roles: Role[];
   sets: AssignableSet[];
+  branchName?: string | null;
   defaultOpen?: boolean;
+  defaultRole?: Role;
 }) {
   const { t } = useI18n();
   const s = t.staff;
@@ -72,7 +78,14 @@ export function NewAccountDialog({
               </DialogFooter>
             </>
           ) : (
-            <NewAccountFields key={n} roles={roles} sets={sets} onDone={close} />
+            <NewAccountFields
+              key={n}
+              roles={roles}
+              sets={sets}
+              branchName={branchName}
+              defaultRole={defaultRole}
+              onDone={close}
+            />
           )}
         </DialogContent>
       </Dialog>
@@ -80,8 +93,24 @@ export function NewAccountDialog({
   );
 }
 
-/** The password input is uncontrolled and never leaves the form except in the submission. */
-function NewAccountFields({ roles, sets, onDone }: { roles: Role[]; sets: AssignableSet[]; onDone: () => void }) {
+/**
+ * The password input is uncontrolled and never leaves the form except in the submission.
+ * «Owner» is never preselected unless it is the only role, so an owner is made on purpose;
+ * picking it hides the branch and the set, which an owner never has.
+ */
+function NewAccountFields({
+  roles,
+  sets,
+  branchName,
+  defaultRole,
+  onDone,
+}: {
+  roles: Role[];
+  sets: AssignableSet[];
+  branchName: string | null;
+  defaultRole?: Role;
+  onDone: () => void;
+}) {
   const { t } = useI18n();
   const s = t.staff;
   const uid = useId();
@@ -94,13 +123,14 @@ function NewAccountFields({ roles, sets, onDone }: { roles: Role[]; sets: Assign
   // Controlled, so a failed save keeps what was typed (the password is the exception).
   const [values, setValues] = useState({
     name: "",
-    username: "",
+    email: "",
     phone: "",
-    role: roles[0] ?? "",
+    role: (defaultRole && roles.includes(defaultRole) ? defaultRole : roles.find((r) => r !== "owner")) ?? roles[0] ?? "",
     permissionSetId: "",
   });
   const set = (k: keyof typeof values) => (v: string) => setValues((p) => ({ ...p, [k]: v }));
   const isStaff = values.role === "staff";
+  const inBranch = values.role !== "owner" && branchName !== null;
   const blocked = isStaff && sets.length === 0;
 
   return (
@@ -120,21 +150,23 @@ function NewAccountFields({ roles, sets, onDone }: { roles: Role[]; sets: Assign
             />
           )}
         </FormField>
-        <FormField id={`${uid}-username`} name="username" label={s.username} hint={s.usernameHint} result={state}>
+        <FormField id={`${uid}-email`} name="email" label={s.email} hint={s.emailHint} result={state}>
           {(aria) => (
             <Input
-              id={`${uid}-username`}
-              name="username"
+              id={`${uid}-email`}
+              name="email"
+              type="email"
               required
               dir="ltr"
               className="text-start"
-              maxLength={30}
+              maxLength={254}
+              placeholder={s.emailPlaceholder}
               autoCapitalize="none"
               autoCorrect="off"
               spellCheck={false}
               autoComplete="off"
-              value={values.username}
-              onChange={(e) => set("username")(e.target.value)}
+              value={values.email}
+              onChange={(e) => set("email")(e.target.value)}
               {...aria}
             />
           )}
@@ -191,6 +223,14 @@ function NewAccountFields({ roles, sets, onDone }: { roles: Role[]; sets: Assign
             </select>
           )}
         </FormField>
+        {inBranch && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-sm font-medium">{s.branch}</span>
+            <p className="rounded-lg bg-muted px-3 py-2 text-sm">
+              <bdi>{branchName}</bdi>
+            </p>
+          </div>
+        )}
         {isStaff &&
           (sets.length > 0 ? (
             <PermissionSetSelect
@@ -209,6 +249,9 @@ function NewAccountFields({ roles, sets, onDone }: { roles: Role[]; sets: Assign
             </div>
           ))}
       </div>
+      {!roles.some((r) => r !== "owner") && branchName === null && (
+        <p className="text-sm text-muted-foreground">{s.ownerOnlyHere}</p>
+      )}
 
       <DialogFooter>
         <DialogClose asChild>

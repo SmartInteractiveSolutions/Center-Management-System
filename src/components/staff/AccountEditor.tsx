@@ -14,6 +14,7 @@ import { PermissionSetPicker } from "@/components/staff/PermissionSetPicker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { fill } from "@/i18n/fill";
 import { useI18n } from "@/i18n/I18nProvider";
 import type { ActionResult } from "@/lib/action-result";
 import type { Permission } from "@/lib/permissions";
@@ -23,7 +24,10 @@ import type { AssignableSet } from "@/server/permission-sets";
 export type EditableAccount = {
   id: string;
   name: string;
+  /** Shown only when there is no `email` (a username-made account). */
   username: string;
+  /** The email the account signs in with, or null for a username-made account. */
+  email: string | null;
   phone: string | null;
   role: Role;
   active: boolean;
@@ -79,7 +83,16 @@ function DetailsSection({ account, roleOptions }: { account: EditableAccount; ro
   const uid = useId();
   const [state, action] = useActionState<State, FormData>(updateAccountAction.bind(null, account.id), null);
   useResultToast(state);
-  const [values, setValues] = useState({ name: account.name, phone: account.phone ?? "", role: account.role });
+  const [values, setValues] = useState({
+    name: account.name,
+    email: account.email ?? "",
+    phone: account.phone ?? "",
+    role: account.role,
+  });
+  // A username-made account may get an email (or stay as it is); a real one can't be emptied.
+  const emailHint = account.email
+    ? s.emailHint
+    : fill(s.emailUnsetHint, { username: <bdi dir="ltr">{account.username}</bdi> });
   return (
     <Section title={s.detailsTitle}>
       <form action={action} className="grid gap-4">
@@ -98,12 +111,27 @@ function DetailsSection({ account, roleOptions }: { account: EditableAccount; ro
               />
             )}
           </FormField>
-          <div className="flex flex-col gap-1.5">
-            <span className="text-sm font-medium">{s.username}</span>
-            <span dir="ltr" className="flex h-8 items-center text-start text-sm">
-              {account.username}
-            </span>
-          </div>
+          <FormField id={`${uid}-email`} name="email" label={s.email} hint={emailHint} result={state}>
+            {(aria) => (
+              <Input
+                id={`${uid}-email`}
+                name="email"
+                type="email"
+                required={account.email !== null}
+                dir="ltr"
+                className="text-start"
+                maxLength={254}
+                placeholder={s.emailPlaceholder}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                autoComplete="off"
+                value={values.email}
+                onChange={(e) => setValues((p) => ({ ...p, email: e.target.value }))}
+                {...aria}
+              />
+            )}
+          </FormField>
           <FormField id={`${uid}-phone`} name="phone" label={`${s.phone} (${s.optional})`} result={state}>
             {(aria) => (
               <Input

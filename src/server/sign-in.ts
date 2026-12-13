@@ -9,7 +9,7 @@ import { user } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { normalizeUsername } from "@/lib/roles";
 import type { Auth } from "./auth-config";
-import { SYNTHETIC_EMAIL_DOMAIN } from "./auth-users";
+import { isSyntheticEmail } from "./auth-users";
 import {
   clearLoginFailures,
   isLoginThrottled,
@@ -32,10 +32,7 @@ export class RefusedIdentifierError extends Error {
   }
 }
 
-/** True for a (normalized) synthetic `…@users.saqr.local` email. */
-export function isSyntheticEmail(normalized: string): boolean {
-  return normalized.endsWith(`@${SYNTHETIC_EMAIL_DOMAIN}`);
-}
+export { isSyntheticEmail };
 
 /**
  * The throttle bucket for a (normalized) identifier: one per account. A username is

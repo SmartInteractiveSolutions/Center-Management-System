@@ -7,7 +7,8 @@ import { UserMenu } from "./UserMenu";
 
 interface TopBarProps {
   name: string;
-  username: string;
+  /** What the user signs in with: their email, or their username when they have none. */
+  login: string;
   /** The flattened sidebar entries, labels already in the page's language. */
   searchEntries: readonly SearchEntry[];
   soonLabel: string;
@@ -18,7 +19,7 @@ interface TopBarProps {
 }
 
 /** Drawer button (mobile), page search, then language, theme and the account menu. */
-export function TopBar({ name, username, searchEntries, soonLabel, canSearchStudents, drawer }: TopBarProps) {
+export function TopBar({ name, login, searchEntries, soonLabel, canSearchStudents, drawer }: TopBarProps) {
   return (
     <header className="sticky top-0 z-30 border-b border-brown-800/10 bg-white/85 backdrop-blur-md dark:border-border dark:bg-background/85">
       <div className="flex h-16 items-center gap-1.5 px-3 sm:gap-2 sm:px-5 lg:px-8">
@@ -27,7 +28,7 @@ export function TopBar({ name, username, searchEntries, soonLabel, canSearchStud
         <div aria-hidden className="hidden flex-1 sm:block" />
         <LanguageSwitch />
         <ThemeToggle />
-        <UserMenu name={name} username={username} />
+        <UserMenu name={name} login={login} />
       </div>
     </header>
   );

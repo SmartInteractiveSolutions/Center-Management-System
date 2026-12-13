@@ -14,7 +14,7 @@ async function violated(p: PromiseLike<unknown>): Promise<string | undefined> {
   return pgErrorInfo(err)?.constraint;
 }
 
-/** Database-level guarantees on "user" (migrations 0002, 0003, 0006), independent of Better Auth. */
+/** Database-level guarantees on "user" (migrations 0002, 0003, 0006, 0010), independent of Better Auth. */
 describe("user table constraints", () => {
   let db: Db;
   let miamiId: string;
@@ -44,13 +44,15 @@ describe("user table constraints", () => {
     };
   }
 
-  it("accepts one developer, one owner and every valid center-bound role", async () => {
+  it("accepts one developer, several owners and every valid center-bound role", async () => {
     await db.insert(user).values(row("dev1", "developer", null));
     await db.insert(user).values(row("owner1", "owner", null));
+    await db.insert(user).values(row("owner2", "owner", null));
+    await db.insert(user).values(row("owner3", "owner", null));
     for (const role of ["manager", "staff", "student", "parent"]) {
       await db.insert(user).values(row(`${role}1`, role, miamiId));
     }
-    expect(await db.select().from(user)).toHaveLength(6);
+    expect(await db.select().from(user)).toHaveLength(8);
   });
 
   it("rejects a developer with a center", async () => {
@@ -70,10 +72,14 @@ describe("user table constraints", () => {
     expect(await db.select().from(user)).toHaveLength(0);
   });
 
-  it("rejects a second owner", async () => {
+  it("accepts a second owner (0010 dropped user_single_owner); each still needs no center", async () => {
     await db.insert(user).values(row("owner1", "owner", null));
-    await expect(db.insert(user).values(row("owner2", "owner", null))).rejects.toThrow();
-    expect(await db.select().from(user)).toHaveLength(1);
+    await db.insert(user).values(row("owner2", "owner", null));
+    await expect(db.insert(user).values(row("owner3", "owner", seoufId))).rejects.toThrow();
+    const owners = await db.select().from(user).where(sql`role = 'owner'`);
+    expect(owners.map((o) => o.id).sort()).toEqual(["owner1", "owner2"]);
+    const index = await db.execute(sql`select 1 from pg_indexes where indexname = 'user_single_owner'`);
+    expect((index as unknown as { rows: unknown[] }).rows).toHaveLength(0);
   });
 
   it.each(["admin", "Owner", "Developer", "dev", "teacher", ""])("rejects the invalid role %j", async (role) => {

@@ -11,13 +11,15 @@ export type AccountTarget = {
 
 export type AccountActor = PermissionHolder & { userId: string; centerId: string | null };
 
-/** Roles the actor may create; `ownerExists` removes "owner" for the developer. */
-export function creatableRoles(actor: AccountActor, ownerExists: boolean): Role[] {
+/**
+ * Roles the actor may create. "owner" (any number of them, never in a branch) only for
+ * the developer and owners; the service refuses it from anyone else.
+ */
+export function creatableRoles(actor: AccountActor): Role[] {
   switch (actor.role) {
     case "developer":
-      return ownerExists ? ["manager", "staff"] : ["owner", "manager", "staff"];
     case "owner":
-      return ["manager", "staff"];
+      return ["owner", "manager", "staff"];
     case "manager":
       return ["staff"];
     case "staff":
@@ -37,7 +39,9 @@ export function canSeeAccount(actor: AccountActor, target: AccountTarget): boole
 }
 
 /**
- * Decision 2. Nobody manages themselves here; `target` must be the stored account. Staff
+ * Decision 2. Nobody manages themselves here; `target` must be the stored account. The
+ * developer manages every owner; an owner manages no other owner, so two owners can't
+ * lock each other out. Staff
  * need `staff.edit` for a staff target (holding everything it holds), and `students.edit`
  * or `parents.edit` for a student or parent (R10).
  */
@@ -45,7 +49,7 @@ export function canManage(actor: AccountActor, target: AccountTarget): boolean {
   if (actor.userId === target.id) return false;
   if (actor.role === "developer") return true;
   if (target.role === "developer") return false;
-  if (actor.role === "owner") return true;
+  if (actor.role === "owner") return target.role !== "owner";
   if (actor.centerId === null || target.centerId !== actor.centerId) return false;
 
   if (actor.role === "manager") {

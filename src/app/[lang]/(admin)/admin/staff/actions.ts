@@ -27,7 +27,7 @@ export async function createAccountAction(
     const { actor, scope } = await authorize("staff.add");
     return createAccount(db, auth, actor, scope, {
       name: text(form, "name"),
-      username: text(form, "username"),
+      email: text(form, "email"),
       password: text(form, "password"),
       role: text(form, "role"),
       phone: text(form, "phone"),
@@ -47,6 +47,7 @@ export async function updateAccountAction(
       name: text(form, "name"),
       phone: text(form, "phone"),
       role: text(form, "role"),
+      email: text(form, "email"),
     });
   });
 }

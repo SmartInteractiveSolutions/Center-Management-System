@@ -54,7 +54,7 @@ async function StaffAccount({ params }: Pick<Props, "params">) {
       ? await listAssignableSets(db, actor, account.centerId)
       : [];
   const roleOptions = (account.role === "manager" || account.role === "staff"
-    ? creatableRoles(actor, true).filter((r) => r === "manager" || r === "staff")
+    ? creatableRoles(actor).filter((r) => r === "manager" || r === "staff")
     : []);
 
   return (
@@ -81,6 +81,7 @@ async function StaffAccount({ params }: Pick<Props, "params">) {
             id: account.id,
             name: account.name,
             username: account.username,
+            email: account.email,
             phone: account.phone,
             role: account.role,
             active: account.active,
@@ -94,10 +95,22 @@ async function StaffAccount({ params }: Pick<Props, "params">) {
         <section className="flex flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
           <p className="text-sm text-muted-foreground">{s.readOnlyNote}</p>
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
-            <dt className="text-muted-foreground">{s.username}</dt>
-            <dd dir="ltr" className="text-start">
-              {account.username}
-            </dd>
+            {account.email ? (
+              <>
+                <dt className="text-muted-foreground">{s.email}</dt>
+                <dd className="min-w-0 break-all">
+                  <bdi dir="ltr">{account.email}</bdi>
+                </dd>
+              </>
+            ) : (
+              <>
+                <dt className="text-muted-foreground">{s.username}</dt>
+                <dd className="flex flex-wrap items-baseline gap-x-2">
+                  <bdi dir="ltr">{account.username}</bdi>
+                  <span className="text-xs text-muted-foreground">{s.noEmail}</span>
+                </dd>
+              </>
+            )}
             <dt className="text-muted-foreground">{s.role}</dt>
             <dd>{roles[account.role]}</dd>
             <dt className="text-muted-foreground">{s.branch}</dt>
