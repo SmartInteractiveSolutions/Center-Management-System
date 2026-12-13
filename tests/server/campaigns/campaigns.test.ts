@@ -515,13 +515,47 @@ describe("the campaign's states", () => {
       "01212345678": "skipped",
     });
     const log = (await logs()).find((l) => l.action === "campaign.cancel");
-    expect(log?.details).toEqual({ name: "عروض الترم", skipped: 1 });
+    expect(log?.details).toEqual({ name: "عروض الترم", skipped: 1, cutShort: 0 });
 
     expect(await codeOf(cancelCampaign(fx.db, staffEdit, miami, id))).toBe("campaignState");
     const done = await make();
     await setStatus(done.id, "done");
     expect(await codeOf(cancelCampaign(fx.db, staffEdit, miami, done.id))).toBe("campaignState");
     await expect(cancelCampaign(fx.db, staffView, miami, done.id)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("cancel fails a number left mid-way (some of its messages went), saying how far it got; the rest are skipped", async () => {
+    const { id } = await make({
+      attachments: [MEDIA, { ...MEDIA, fileName: "b.png" }, { ...MEDIA, fileName: "c.png" }],
+      recipients: [
+        { mobile: "01012345678", name: null },
+        { mobile: "01112345678", name: null },
+        { mobile: "01212345678", name: null },
+      ],
+    });
+    await setStatus(id, "paused");
+    // The first went whole; the second was put back in line after 2 of its 3 messages.
+    await fx.db
+      .update(campaignRecipients)
+      .set({ status: "queued", partsSent: 3 })
+      .where(and(eq(campaignRecipients.campaignId, id), eq(campaignRecipients.mobile, "01012345678")));
+    await fx.db
+      .update(campaignRecipients)
+      .set({ partsSent: 2 })
+      .where(and(eq(campaignRecipients.campaignId, id), eq(campaignRecipients.mobile, "01112345678")));
+    await cancelCampaign(fx.db, manager, miami, id);
+    const rs = await fx.db
+      .select({ mobile: campaignRecipients.mobile, status: campaignRecipients.status, error: campaignRecipients.error })
+      .from(campaignRecipients)
+      .where(eq(campaignRecipients.campaignId, id))
+      .orderBy(campaignRecipients.position);
+    expect(rs).toEqual([
+      { mobile: "01012345678", status: "queued", error: null },
+      { mobile: "01112345678", status: "failed", error: "cancelled after 2 of 3 messages" },
+      { mobile: "01212345678", status: "skipped", error: null },
+    ]);
+    const log = (await logs()).find((l) => l.action === "campaign.cancel");
+    expect(log?.details).toMatchObject({ skipped: 1, cutShort: 1 });
   });
 
   it("delete: a draft, done or cancelled campaign with its recipients; never one that is sending or paused", async () => {

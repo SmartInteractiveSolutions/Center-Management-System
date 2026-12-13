@@ -1092,7 +1092,11 @@ describe("runWorkerBatch: several attachments", () => {
     const c = clock();
     const f = fakeSender(c);
     await run(c, f.sender);
-    expect(await recipient(id, mobile(1))).toMatchObject({ status: "failed", error: INTERRUPTED, partsSent: 1 });
+    expect(await recipient(id, mobile(1))).toMatchObject({
+      status: "failed",
+      error: "sending was interrupted after 1 of 3 messages — check this number by hand",
+      partsSent: 1,
+    });
     expect(f.calls).toHaveLength(0);
   });
 

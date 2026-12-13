@@ -31,6 +31,7 @@ describe("saving the builder", () => {
 
   it("is blocked over the cap, without numbers, name or message, and during an upload", () => {
     expect(saveBlocker({ ...ready, tooMany: true })).toBe("tooMany");
+    expect(saveBlocker({ ...ready, typedCut: true })).toBe("typedTooLong");
     expect(saveBlocker({ ...ready, numbers: "idle", recipients: 0 })).toBe("noRecipients");
     expect(saveBlocker({ ...ready, name: "  " })).toBe("noName");
     expect(saveBlocker({ ...ready, message: " " })).toBe("noMessage");

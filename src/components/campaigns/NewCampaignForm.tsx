@@ -19,7 +19,7 @@ import { localizePath } from "@/i18n/config";
 import { formatNumber } from "@/i18n/format";
 import { formatError } from "@/i18n/format-error";
 import { useI18n } from "@/i18n/I18nProvider";
-import { interpolate } from "@/i18n/interpolate";
+import { interpolate, isolate } from "@/i18n/interpolate";
 import type { ActionResult } from "@/lib/action-result";
 import {
   MAX_ATTACHMENTS,
@@ -36,6 +36,7 @@ import { MESSAGE_MAX, NAME_TOKENS, personalize } from "@/lib/campaigns/message";
 import { readSheet, SheetError } from "@/lib/campaigns/read-sheet";
 import {
   MAX_RECIPIENTS,
+  MAX_TYPED_LINES,
   combineRecipients,
   guessColumns,
   loadInternational,
@@ -44,7 +45,11 @@ import {
   type SkippedRow,
 } from "@/lib/campaigns/recipients";
 
-type Media = { url: string; kind: MediaKind; mimetype: string; fileName: string };
+/** An uploaded attachment; `id` only keys its row in this page (it isn't sent). */
+type Media = { id: string; url: string; kind: MediaKind; mimetype: string; fileName: string };
+
+const withoutIds = (list: Media[]) =>
+  list.map((a) => ({ url: a.url, kind: a.kind, mimetype: a.mimetype, fileName: a.fileName }));
 
 type SheetState =
   | { kind: "idle" }
@@ -106,6 +111,7 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
   const [numbers, setNumbers] = useState<NumbersState>("idle");
   const [message, setMessage] = useState("");
   const [attachments, setAttachments] = useState<Media[]>([]);
+  const attachmentIds = useRef(0);
   const [makingTemplate, setMakingTemplate] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [blobMissing, setBlobMissing] = useState(!blobReady);
@@ -201,7 +207,7 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
         contentType: mimetype,
         onUploadProgress: ({ percentage }) => setProgress(Math.round(percentage)),
       });
-      const added = { url: blob.url, kind, mimetype, fileName: file.name.slice(0, 200) || blobName(file.name) };
+      const added = { id: `attachment-${++attachmentIds.current}`, url: blob.url, kind, mimetype, fileName: file.name.slice(0, 200) || blobName(file.name) };
       setAttachments((list) => (list.length >= MAX_ATTACHMENTS ? list : [...list, added]));
     } catch {
       if (await blobIsMissing()) setBlobMissing(true);
@@ -239,7 +245,7 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
 
   const save = (start: boolean) =>
     startSave(async () => {
-      const res = await createCampaignAction({ centerId, name, message, recipients, attachments }, start);
+      const res = await createCampaignAction({ centerId, name, message, recipients, attachments: withoutIds(attachments) }, start);
       setSaveResult(res);
       if (!res.ok) {
         toast.error(formatError(t.errors, locale, res.error));
@@ -253,7 +259,7 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
 
   const sendTest = () =>
     startTest(async () => {
-      const res = await sendTestMessageAction({ centerId, mobile: testMobile, message, attachments });
+      const res = await sendTestMessageAction({ centerId, mobile: testMobile, message, attachments: withoutIds(attachments) });
       setTestResult(res);
       if (res.ok) toast.success(c.testSent);
       else toast.error(formatError(t.errors, locale, res.error));
@@ -268,6 +274,7 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
       typing: typed !== typedText,
       recipients: recipients.length,
       tooMany: built?.tooMany ?? false,
+      typedCut: built?.typedCut ?? false,
       name,
       message,
       uploading,
@@ -397,6 +404,11 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
           </p>
         )}
         {built && <SheetSummary valid={built.recipients.length} skipped={built.skipped} />}
+        {built?.typedCut && (
+          <p role="alert" className="text-sm text-destructive">
+            {interpolate(c.typedTooLong, { max: formatNumber(MAX_TYPED_LINES, locale) })}
+          </p>
+        )}
         {built?.tooMany && (
           <p role="alert" className="text-sm text-destructive">
             {interpolate(c.tooManyTotal, { max: formatNumber(MAX_RECIPIENTS, locale) })}
@@ -592,25 +604,31 @@ export function AttachmentField({
       {attachments.length > 0 && (
         <ol className="flex flex-col gap-1">
           {attachments.map((a, i) => (
-            <li key={`${i}-${a.url}`} className="flex flex-wrap items-center gap-1 text-sm">
+            <li key={a.id} className="flex flex-wrap items-center gap-1 text-sm">
               <PaperclipIcon aria-hidden className="size-4 shrink-0" />
               <span className="min-w-0 flex-1 truncate">
                 {c.kinds[a.kind]}: <bdi>{a.fileName}</bdi>
               </span>
-              <Button type="button" variant="ghost" size="icon-sm" aria-label={c.moveUp} disabled={i === 0} onClick={() => onMove(i, -1)}>
+              <Button type="button" variant="ghost" size="icon-sm" aria-label={interpolate(c.moveUp, { name: isolate(a.fileName) })} disabled={i === 0} onClick={() => onMove(i, -1)}>
                 <ArrowUpIcon aria-hidden />
               </Button>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                aria-label={c.moveDown}
+                aria-label={interpolate(c.moveDown, { name: isolate(a.fileName) })}
                 disabled={i === attachments.length - 1}
                 onClick={() => onMove(i, 1)}
               >
                 <ArrowDownIcon aria-hidden />
               </Button>
-              <Button type="button" variant="ghost" size="sm" onClick={() => onRemove(i)}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={interpolate(c.removeNamed, { name: isolate(a.fileName) })}
+                onClick={() => onRemove(i)}
+              >
                 <XIcon aria-hidden />
                 {c.removeAttachment}
               </Button>

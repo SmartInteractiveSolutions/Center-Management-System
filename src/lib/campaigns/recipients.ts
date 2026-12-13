@@ -2,6 +2,8 @@ import { toWesternDigits } from "@/lib/digits";
 import { normalizeEgyptianMobile } from "@/lib/phone";
 
 export const MAX_RECIPIENTS = 5000;
+/** The typed box is read up to this many non-empty lines; the rest are left out, with a warning. */
+export const MAX_TYPED_LINES = 2 * MAX_RECIPIENTS;
 
 const NAME_MAX = 80;
 
@@ -173,8 +175,11 @@ export type SkippedRow = {
 
 export type Recipient = { mobile: string; name: string | null };
 
-/** The recipients kept (first one of each number wins), the rows left out, and whether the kept ones pass the cap. */
-export type BuiltRecipients = { recipients: Recipient[]; skipped: SkippedRow[]; tooMany: boolean };
+/**
+ * The recipients kept (first one of each number wins), the rows left out, whether the kept ones
+ * pass the cap, and whether the typed box had more lines than are read (`MAX_TYPED_LINES`).
+ */
+export type BuiltRecipients = { recipients: Recipient[]; skipped: SkippedRow[]; tooMany: boolean; typedCut: boolean };
 
 type Candidate = {
   row: number;
@@ -221,8 +226,9 @@ const digitCount = (s: string) => s.match(DIGITS)?.length ?? 0;
  * The number in one run of digits. The whole run is tried first; when it isn't a number, short
  * groups (1-3 digits, set off by a space or a dash) are dropped from either end, keeping as many
  * groups as possible. A valid reading then still drops a short end group whenever the rest is
- * valid too, so «+43 664 123456 2» is +43664123456, never +436641234562. A leading group
- * carrying the country code (`+…`, `00…`) is never dropped.
+ * valid too and the group next to it has 4+ digits, so «+43 664 123456 2» is +43664123456,
+ * never +436641234562; when that group is short too («+43 664 123 456 78»), the line is
+ * refused as ambiguous. A leading group carrying the country code (`+…`, `00…`) is never dropped.
  */
 function readRun(line: string, run: RegExpExecArray, intl: InternationalParser | null | undefined): Reading {
   const at = run.index;
@@ -259,17 +265,23 @@ function readRun(line: string, run: RegExpExecArray, intl: InternationalParser |
     }
   }
   if (!found) return whole;
-  // Shrink while a shorter reading is valid too: a short group next to the number isn't part of it.
+  // Shrink while a shorter reading is valid too: a short group set off next to a long one
+  // (4+ digits) isn't part of the number. When the group next to it is short as well, both
+  // readings may be real numbers, so the line is refused rather than guessed.
   for (;;) {
     const lead: number = found.lead;
     const trail: number = found.trail;
-    const shorter: [number, number][] = [
-      [lead, trail + 1],
-      [lead + 1, trail],
+    const shorter: { l: number; t: number; neighbour: number }[] = [
+      { l: lead, t: trail + 1, neighbour: n - trail - 2 },
+      { l: lead + 1, t: trail, neighbour: lead + 1 },
     ];
-    const next = shorter.find(([l, t]) => droppable(l, t) && read(l, n - t).check.ok);
-    if (!next) return found.reading;
-    found = { lead: next[0], trail: next[1], reading: read(next[0], n - next[1]) };
+    const valid = shorter.filter(({ l, t }) => droppable(l, t) && read(l, n - t).check.ok);
+    if (valid.length === 0) return found.reading;
+    if (valid.some(({ neighbour }) => groups[neighbour].digits < 4)) {
+      return { ...found.reading, check: { ok: false, reason: "badInternational" } };
+    }
+    const { l, t } = valid[0];
+    found = { lead: l, trail: t, reading: read(l, n - t) };
   }
 }
 
@@ -305,11 +317,19 @@ function readTypedLine(
   return { check: pick.check, name: before.at(-1) ?? after[0] ?? "" };
 }
 
-function typedCandidates(text: string, intl: InternationalParser | null | undefined): Candidate[] {
+function typedCandidates(
+  text: string,
+  intl: InternationalParser | null | undefined,
+): { candidates: Candidate[]; cut: boolean } {
   const out: Candidate[] = [];
+  let cut = false;
   text.split(/\r\n|\r|\n/).forEach((raw, i) => {
     const value = raw.trim();
-    if (!value) return;
+    if (!value || cut) return;
+    if (out.length >= MAX_TYPED_LINES) {
+      cut = true;
+      return;
+    }
     const read = readTypedLine(value, intl);
     out.push({
       row: i + 1,
@@ -319,11 +339,11 @@ function typedCandidates(text: string, intl: InternationalParser | null | undefi
       name: read?.name ?? "",
     });
   });
-  return out;
+  return { candidates: out, cut };
 }
 
 /** Keeps the first of each number, in order, and says why every other row was left out. */
-function collect(candidates: Candidate[]): BuiltRecipients {
+function collect(candidates: Candidate[], typedCut = false): BuiltRecipients {
   const recipients: Recipient[] = [];
   const skipped: SkippedRow[] = [];
   const seen = new Set<string>();
@@ -341,7 +361,7 @@ function collect(candidates: Candidate[]): BuiltRecipients {
     seen.add(c.check.mobile);
     recipients.push({ mobile: c.check.mobile, name: cutName(c.name) || null });
   }
-  return { recipients, skipped, tooMany: recipients.length > MAX_RECIPIENTS };
+  return { recipients, skipped, tooMany: recipients.length > MAX_RECIPIENTS, typedCut };
 }
 
 /** Cleans, de-duplicates and names a file's recipients. Row numbers are as Excel shows them (header = 1). */
@@ -355,7 +375,8 @@ export function buildRecipients(
 
 /** The typed box's recipients: one a line, blank lines ignored; skipped lines carry their line number. */
 export function parseTypedNumbers(text: string, intl?: InternationalParser | null): BuiltRecipients {
-  return collect(typedCandidates(text, intl));
+  const typed = typedCandidates(text, intl);
+  return collect(typed.candidates, typed.cut);
 }
 
 /**
@@ -367,5 +388,6 @@ export function combineRecipients(
   typed: string,
   intl?: InternationalParser | null,
 ): BuiltRecipients {
-  return collect([...(file ? fileCandidates(file.table, file.cols, intl) : []), ...typedCandidates(typed, intl)]);
+  const lines = typedCandidates(typed, intl);
+  return collect([...(file ? fileCandidates(file.table, file.cols, intl) : []), ...lines.candidates], lines.cut);
 }

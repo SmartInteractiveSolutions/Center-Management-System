@@ -6,6 +6,7 @@ import { I18nProvider } from "@/i18n/I18nProvider";
 import ar from "@/i18n/dictionaries/ar.json";
 import en from "@/i18n/dictionaries/en.json";
 import { formatNumber } from "@/i18n/format";
+import { interpolate, isolate } from "@/i18n/interpolate";
 import { MAX_RECIPIENTS, buildRecipients } from "@/lib/campaigns/recipients";
 
 // The form imports server actions (database, session); a render test needs none of them.
@@ -95,6 +96,7 @@ describe("new campaign form", () => {
   });
 
   const att = (n: number, kind: "image" | "file" = "file") => ({
+    id: `a${n}`,
     url: `https://x.public.blob.vercel-storage.com/campaigns/${n}.pdf`,
     kind,
     mimetype: "application/pdf",
@@ -121,10 +123,12 @@ describe("new campaign form", () => {
     expect(html.indexOf("<bdi>ملف-2.pdf</bdi>")).toBeLessThan(html.indexOf("<bdi>ملف-3.pdf</bdi>"));
     expect(html.split(c.removeAttachment).length - 1).toBe(3);
     // The first can't go up, the last can't go down.
-    const buttons = (label: string) => (html.match(/<button[^>]*>/g) ?? []).filter((b) => b.includes(`aria-label="${label}"`));
-    expect(buttons(c.moveUp)).toHaveLength(3);
-    expect(buttons(c.moveUp).map((b) => b.includes('disabled=""'))).toEqual([true, false, false]);
-    expect(buttons(c.moveDown).map((b) => b.includes('disabled=""'))).toEqual([false, false, true]);
+    // Each button names its file; the first can't go up, the last can't go down.
+    const button = (label: string, n: number) =>
+      (html.match(/<button[^>]*>/g) ?? []).find((b) => b.includes(`aria-label="${interpolate(label, { name: isolate(`ملف-${n}.pdf`) })}"`));
+    expect([1, 2, 3].map((n) => button(c.moveUp, n)?.includes('disabled=""'))).toEqual([true, false, false]);
+    expect([1, 2, 3].map((n) => button(c.moveDown, n)?.includes('disabled=""'))).toEqual([false, false, true]);
+    expect([1, 2, 3].every((n) => button(c.removeNamed, n))).toBe(true);
     expect(html).toContain('type="file"');
     expect(html).toContain(c.attachmentsOrder.replace("{max}", "5"));
   });

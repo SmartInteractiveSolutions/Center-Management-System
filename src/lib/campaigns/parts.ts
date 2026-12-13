@@ -20,3 +20,22 @@ export function campaignParts(
     return i === 0 ? { kind: a.kind, media, caption: text } : { kind: a.kind, media };
   });
 }
+
+/** How far a number's messages got: «after 2 of 3 messages». One wording for every cut-short send. */
+export const afterParts = (sent: number, total: number) => `after ${sent} of ${total} messages`;
+
+/** A refused part: WhatsApp's reason, and how far the number got when it has several messages. */
+export const refusedError = (error: string, sent: number, total: number) =>
+  total > 1 ? `${error} — stopped ${afterParts(sent, total)}` : error;
+
+/** A campaign cancelled while a number was mid-way through its messages. */
+export const cancelledError = (sent: number, total: number) => `cancelled ${afterParts(sent, total)}`;
+
+/** A send that died mid-way (its claim went stale): never resent, a person checks it. */
+export const interruptedError = (sent: number, total: number) =>
+  total > 1
+    ? `sending was interrupted ${afterParts(sent, total)} — check this number by hand`
+    : "sending was interrupted — check this number by hand";
+
+/** How many messages a number gets: one per attachment, or the text alone. */
+export const partCount = (attachments: number) => Math.max(1, attachments);

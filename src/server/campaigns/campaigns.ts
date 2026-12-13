@@ -24,7 +24,7 @@ import {
   type MediaKind,
 } from "@/lib/campaigns/media";
 import { MESSAGE_MAX, personalize } from "@/lib/campaigns/message";
-import { campaignParts } from "@/lib/campaigns/parts";
+import { campaignParts, cancelledError, partCount } from "@/lib/campaigns/parts";
 import { parseInternational } from "@/lib/campaigns/international";
 import { MAX_RECIPIENTS, checkCampaignMobile, toCampaignMobile } from "@/lib/campaigns/recipients";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
@@ -452,7 +452,8 @@ export async function pauseCampaign(db: Db, actor: Actor, scope: CenterScope, id
 
 /**
  * Cancels a draft, sending or paused campaign: whoever is still waiting is skipped. Messages
- * already handed to WhatsApp (queued) keep their result. Needs edit.
+ * already handed to WhatsApp (queued) keep their result. A number left mid-way (some of its
+ * messages went, the rest were waiting) is failed with how far it got, not skipped. Needs edit.
  */
 export async function cancelCampaign(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<void> {
   requirePermission(actor, "campaigns.edit");
@@ -460,6 +461,20 @@ export async function cancelCampaign(db: Db, actor: Actor, scope: CenterScope, i
     const row = await lockCampaign(tx, scope, id);
     if (row.status !== "draft" && row.status !== "sending" && row.status !== "paused") throw stateError();
     await tx.update(campaigns).set({ status: "cancelled", finishedAt: new Date() }).where(eq(campaigns.id, row.id));
+    const waiting = and(eq(campaignRecipients.campaignId, row.id), eq(campaignRecipients.status, "pending"));
+    const cutShort = await tx
+      .select({ id: campaignRecipients.id, partsSent: campaignRecipients.partsSent })
+      .from(campaignRecipients)
+      .where(and(waiting, gt(campaignRecipients.partsSent, 0)));
+    if (cutShort.length > 0) {
+      const total = partCount((await attachmentsOf(tx, row.id)).length);
+      for (const r of cutShort) {
+        await tx
+          .update(campaignRecipients)
+          .set({ status: "failed", error: cancelledError(r.partsSent, total) })
+          .where(and(eq(campaignRecipients.id, r.id), eq(campaignRecipients.status, "pending")));
+      }
+    }
     const skipped = await tx
       .update(campaignRecipients)
       .set({ status: "skipped" })
@@ -471,7 +486,7 @@ export async function cancelCampaign(db: Db, actor: Actor, scope: CenterScope, i
       action: "campaign.cancel",
       entity: "campaign",
       entityId: row.id,
-      details: { name: row.name, skipped: skipped.length },
+      details: { name: row.name, skipped: skipped.length, cutShort: cutShort.length },
     });
   });
 }

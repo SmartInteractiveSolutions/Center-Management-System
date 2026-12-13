@@ -12,7 +12,13 @@ import {
 } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { personalize } from "@/lib/campaigns/message";
-import { campaignParts, type CampaignPart } from "@/lib/campaigns/parts";
+import {
+  campaignParts,
+  interruptedError,
+  partCount,
+  refusedError,
+  type CampaignPart,
+} from "@/lib/campaigns/parts";
 import { siteUrl } from "@/lib/site-url";
 import { isUuid } from "@/lib/uuid";
 import { logServerError } from "../log";
@@ -44,7 +50,6 @@ const QUEUED_GIVE_UP_MS = 24 * 60 * 60 * 1000;
 /** A claim this old belongs to a send that died midway. */
 const INTERRUPTED_AFTER_MS = 2 * 60 * 1000;
 const NO_RESULT = "no result from WhatsApp";
-const INTERRUPTED = "sending was interrupted — check this number by hand";
 const MINUTE_MS = 60_000;
 /** The send log keeps this much; the pace only reads the last minute. */
 const SEND_LOG_KEEP_MS = 60 * 60 * 1000;
@@ -146,19 +151,26 @@ async function giveUpStale(db: Db, centerId: string, at: Date): Promise<void> {
     .delete(campaignSends)
     .where(and(eq(campaignSends.centerId, centerId), lt(campaignSends.sentAt, new Date(at.getTime() - SEND_LOG_KEEP_MS))));
   const ofBranch = eq(campaignRecipients.centerId, centerId);
-  await db
-    .update(campaignRecipients)
-    .set({ status: "failed", error: INTERRUPTED })
-    .where(
-      and(
-        ofBranch,
-        eq(campaignRecipients.status, "sending"),
-        or(
-          isNull(campaignRecipients.queuedAt),
-          lt(campaignRecipients.queuedAt, new Date(at.getTime() - INTERRUPTED_AFTER_MS)),
-        ),
-      ),
-    );
+  const staleClaim = and(
+    ofBranch,
+    eq(campaignRecipients.status, "sending"),
+    or(isNull(campaignRecipients.queuedAt), lt(campaignRecipients.queuedAt, new Date(at.getTime() - INTERRUPTED_AFTER_MS))),
+  );
+  // Few at a time (one per send that died); each says how many of its messages went out.
+  const stale = await db
+    .select({
+      id: campaignRecipients.id,
+      partsSent: campaignRecipients.partsSent,
+      attachments: sql<number>`(SELECT count(*)::int FROM ${campaignAttachments} WHERE ${campaignAttachments.campaignId} = ${campaignRecipients.campaignId})`,
+    })
+    .from(campaignRecipients)
+    .where(staleClaim);
+  for (const r of stale) {
+    await db
+      .update(campaignRecipients)
+      .set({ status: "failed", error: interruptedError(r.partsSent, partCount(Number(r.attachments))) })
+      .where(and(eq(campaignRecipients.id, r.id), staleClaim));
+  }
   await db
     .update(campaignRecipients)
     .set({ status: "failed", error: NO_RESULT })
@@ -419,7 +431,7 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
           .update(campaignRecipients)
           .set({
             status: "failed",
-            error: parts.length > 1 ? `${result.error} — stopped after ${k} of ${parts.length} messages` : result.error,
+            error: refusedError(result.error, k, parts.length),
             attempts: sql`${campaignRecipients.attempts} + 1`,
           })
           .where(claimed);

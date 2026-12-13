@@ -11,6 +11,7 @@ export type SaveBlocker =
   | "loadingNumbers"
   | "typing"
   | "tooMany"
+  | "typedTooLong"
   | "noRecipients"
   | "noName"
   | "noMessage";
@@ -26,6 +27,8 @@ export function saveBlocker(s: {
   typing: boolean;
   recipients: number;
   tooMany: boolean;
+  /** The typed box had more lines than are read: some numbers would be left out. */
+  typedCut?: boolean;
   name: string;
   message: string;
   uploading: boolean;
@@ -34,6 +37,7 @@ export function saveBlocker(s: {
   if (s.numbers === "loading") return "loadingNumbers";
   if (s.typing) return "typing";
   if (s.tooMany) return "tooMany";
+  if (s.typedCut) return "typedTooLong";
   if (s.recipients === 0) return "noRecipients";
   if (!s.name.trim()) return "noName";
   if (!s.message.trim()) return "noMessage";

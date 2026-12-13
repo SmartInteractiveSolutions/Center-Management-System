@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   MAX_RECIPIENTS,
+  MAX_TYPED_LINES,
   buildRecipients,
   checkCampaignMobile,
   combineRecipients,
@@ -243,7 +244,7 @@ describe("typed numbers", () => {
       { row: 6, value: "01012345678 again", reason: "duplicate", typed: true },
       { row: 7, value: "+9665012", reason: "badInternational", typed: true },
     ]);
-    expect(parseTypedNumbers("  \n\n", intl)).toEqual({ recipients: [], skipped: [], tooMany: false });
+    expect(parseTypedNumbers("  \n\n", intl)).toEqual({ recipients: [], skipped: [], tooMany: false, typedCut: false });
   });
 
   it("cuts typed names to 80 characters", () => {
@@ -264,12 +265,23 @@ describe("typed lines: short digit groups next to the number", () => {
     ["01012345678 - 2", "01012345678", null],
     ["01012345678 2 Ali", "01012345678", "2 Ali"],
   ])("%j keeps the number apart from the short group", (line, mobile, name) => {
-    expect(one(line)).toEqual({ recipients: [{ mobile, name }], skipped: [], tooMany: false });
+    expect(one(line)).toEqual({ recipients: [{ mobile, name }], skipped: [], tooMany: false, typedCut: false });
   });
 
   it("never merges a trailing short group into a foreign number that would still be valid", () => {
     expect(parseInternational("+436641234562")).toBe("+436641234562"); // valid on its own: the risk
     expect(one("+43 664 123456 2").recipients).toEqual([{ mobile: "+43664123456", name: null }]);
+  });
+
+  it("refuses a line whose number reads two valid ways when the group next to the short one is short too", () => {
+    expect(parseInternational("+4366412345678")).toBe("+4366412345678");
+    expect(parseInternational("+43664123456")).toBe("+43664123456");
+    expect(one("+43 664 123 456 78")).toEqual({
+      recipients: [],
+      skipped: [{ row: 1, value: "+43 664 123 456 78", reason: "badInternational", typed: true }],
+      tooMany: false,
+      typedCut: false,
+    });
   });
 
   it("never drops the country code group to make a number valid", () => {
@@ -312,6 +324,18 @@ describe("without the international parser (it failed to load)", () => {
   });
 });
 
+describe("a very long typed box", () => {
+  it("reads up to 2 × 5,000 non-empty lines and says it left the rest out", () => {
+    const line = (i: number) => `010${String(i).padStart(8, "0")}`;
+    const exact = Array.from({ length: MAX_TYPED_LINES }, (_, i) => line(i)).join("\n\n");
+    expect(parseTypedNumbers(exact).typedCut).toBe(false);
+    const over = parseTypedNumbers(`${exact}\n${line(MAX_TYPED_LINES)}`);
+    expect(over.typedCut).toBe(true);
+    expect(over.recipients).toHaveLength(MAX_TYPED_LINES);
+    expect(MAX_TYPED_LINES).toBe(2 * MAX_RECIPIENTS);
+  });
+});
+
 describe("combineRecipients", () => {
   const intl = parseInternational;
   const table = {
@@ -343,7 +367,7 @@ describe("combineRecipients", () => {
   it("either part may be missing", () => {
     expect(combineRecipients(null, "01012345678", intl).recipients).toEqual([{ mobile: "01012345678", name: null }]);
     expect(combineRecipients({ table, cols: { phone: 1, name: null } }, "", intl).recipients).toHaveLength(2);
-    expect(combineRecipients(null, "", intl)).toEqual({ recipients: [], skipped: [], tooMany: false });
+    expect(combineRecipients(null, "", intl)).toEqual({ recipients: [], skipped: [], tooMany: false, typedCut: false });
   });
 
   it("the 5,000 cap covers the file and the typed numbers together", () => {
