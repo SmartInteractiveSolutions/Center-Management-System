@@ -91,7 +91,7 @@ describe.each(["ar", "en"] as const)("staff accounts by email (%s)", (locale) =>
     expect(email).toMatch(/\srequired=""/);
     expect(email).toMatch(/\smaxLength="254"/);
     expect(email).toMatch(/\sdir="ltr"/);
-    expect(email).toContain('placeholder="esraa@saqr.com"');
+    expect(email).not.toMatch(/\splaceholder=/);
     expect(textOf(html)).toContain(s.email);
     expect(textOf(html)).toContain(s.emailHint);
     // The other fields stay.
