@@ -54,7 +54,7 @@ async function StaffAccount({ params }: Pick<Props, "params">) {
       ? await listAssignableSets(db, actor, account.centerId)
       : [];
   const roleOptions = (account.role === "manager" || account.role === "staff"
-    ? creatableRoles(actor, true).filter((r) => r === "manager" || r === "staff")
+    ? creatableRoles(actor).filter((r) => r === "manager" || r === "staff")
     : []);
 
   return (

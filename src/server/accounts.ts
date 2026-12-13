@@ -134,7 +134,7 @@ function requireManage(actor: Actor, p: "staff.view" | "staff.add" | "staff.edit
   requirePermission(actor, p);
 }
 
-/** Rows the scope allows; center-less rows (the owner) count only in "all" scope. */
+/** Rows the scope allows; center-less rows (owners) count only in "all" scope. */
 function scopeCondition(scope: CenterScope): SQL {
   const inScope = centerFilter(user.centerId, scope);
   return scope.kind === "all" ? (or(isNull(user.centerId), inScope) as SQL) : inScope;
@@ -315,15 +315,6 @@ export async function getAccount(
   return { ...toRow(actor, row, target), permissions };
 }
 
-export async function ownerExists(db: Db): Promise<boolean> {
-  const [row] = await db.select({ id: user.id }).from(user).where(eq(user.role, "owner")).limit(1);
-  return !!row;
-}
-
-const CREATE_ERRORS = {
-  user_single_owner: { code: "ownerExists", field: "role" },
-} as const;
-
 const EMAIL_ERRORS = {
   user_email_unique: { code: "emailTaken", field: "email" },
 } as const;
@@ -379,7 +370,7 @@ async function createWithGeneratedUsername(
       return { id, username };
     } catch (err) {
       if (await emailInUse(db, input.email)) throw emailTaken();
-      if (!(await usernameInUse(db, username))) translateDbError(err, CREATE_ERRORS);
+      if (!(await usernameInUse(db, username))) translateDbError(err, {});
       taken.add(username);
     }
   }
@@ -396,11 +387,9 @@ export async function createAccount(
   requireManage(actor, "staff.add");
   const data = parseInput(createSchema, input, { maxLengths: MAX_LENGTHS });
 
-  const hasOwner = await ownerExists(db);
-  if (data.role === "owner" && hasOwner && actor.role === "developer") {
-    throw new ValidationError("ownerExists", { role: { code: "ownerExists" } });
-  }
-  if (!creatableRoles(actor, hasOwner).includes(data.role)) throw new ForbiddenError();
+  // An owner (only the developer or an owner may make one) belongs to no branch, whatever
+  // branch the switcher shows; any number of owners may exist.
+  if (!creatableRoles(actor).includes(data.role)) throw new ForbiddenError();
 
   const centerId = data.role === "owner" ? null : requireWriteCenter(scope);
 
@@ -473,7 +462,7 @@ export async function updateAccount(
     const allowed =
       (target.role === "manager" || target.role === "staff") &&
       (data.role === "manager" || data.role === "staff") &&
-      creatableRoles(actor, true).includes(data.role);
+      creatableRoles(actor).includes(data.role);
     if (!allowed) throw new ForbiddenError();
     newRole = data.role;
   }

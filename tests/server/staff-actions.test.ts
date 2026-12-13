@@ -45,6 +45,7 @@ import {
 } from "@/app/[lang]/(admin)/admin/staff/actions";
 
 let owner: Actor;
+let manager: Actor;
 let target: Actor;
 let miamiSet: string;
 let seoufSet: string;
@@ -60,6 +61,7 @@ function form(fields: Record<string, string | string[]>): FormData {
 beforeAll(async () => {
   h.fx = await createFixture();
   owner = await makeActor(h.fx, { role: "owner", username: "action.owner" });
+  manager = await makeActor(h.fx, { role: "manager", center: "miami", username: "action.manager" });
   target = await makeActor(h.fx, {
     role: "staff",
     center: "miami",
@@ -157,5 +159,31 @@ describe("staff actions with a real Better Auth user id", () => {
     expect(r.ok).toBe(true);
     const [row] = await h.fx.db.select().from(user).where(eq(user.id, target.userId));
     expect(row.email).toBe("target@saqr.com");
+  });
+
+  it("createAccountAction lets an owner create another owner, with no branch", async () => {
+    for (const scope of ["all", "miami"] as const) {
+      h.scope = scope;
+      const r = await createAccountAction(
+        null,
+        form({ name: `Owner ${scope}`, email: `owner.${scope}@saqr.com`, password: "password-1", role: "owner" }),
+      );
+      expect(r, scope).toMatchObject({ ok: true });
+      if (!r.ok) return;
+      const [row] = await h.fx.db.select().from(user).where(eq(user.id, r.data.id));
+      expect(row).toMatchObject({ role: "owner", centerId: null, permissionSetId: null });
+    }
+  });
+
+  it("createAccountAction refuses an owner from a manager, server-side", async () => {
+    h.actor = manager;
+    h.scope = "miami";
+    const r = await createAccountAction(
+      null,
+      form({ name: "Not an owner", email: "not.an.owner@saqr.com", password: "password-1", role: "owner" }),
+    );
+    expect(r).toMatchObject({ ok: false, error: { code: "forbidden" } });
+    const rows = await h.fx.db.select().from(user).where(eq(user.email, "not.an.owner@saqr.com"));
+    expect(rows).toEqual([]);
   });
 });

@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { activityLog, permissionSets, session, user } from "@/db/schema";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
@@ -118,7 +118,7 @@ async function userRow(id: string) {
 }
 
 describe("owner creation", () => {
-  it("developer creates the owner in all scope; a second owner is refused", async () => {
+  it("the developer creates an owner with no branch, recording one activity row", async () => {
     const all = await testScope(fx, "all");
     const { id } = await createAccount(fx.db, fx.auth, fx.developer, all, {
       name: "The Owner",
@@ -126,33 +126,146 @@ describe("owner creation", () => {
       password: "password-1",
       role: "owner",
     });
-    const [row] = await fx.db.select().from(user).where(eq(user.id, id));
+    const row = await userRow(id);
     expect(row.centerId).toBeNull();
     expect(row.role).toBe("owner");
+    expect(row.permissionSetId).toBeNull();
     owner = (await loadActor(fx.db, id))!;
-    expect(
-      await codeOf(
-        createAccount(fx.db, fx.auth, fx.developer, all, {
-          name: "Second",
-          email: "second.owner@saqr.com",
-          password: "password-1",
-          role: "owner",
-        }),
-      ),
-    ).toBe("ownerExists");
+    const activity = await fx.db.select().from(activityLog).where(eq(activityLog.entityId, id));
+    expect(activity).toHaveLength(1);
+    expect(activity[0]).toMatchObject({
+      action: "account.create",
+      entity: "account",
+      userId: fx.developer.userId,
+      centerId: null,
+    });
+    expect(activity[0].details).toEqual({ role: "owner", email: "the.owner@saqr.com", username: "the.owner" });
   });
 
-  it("the owner cannot create an owner", async () => {
-    const all = await testScope(fx, "all");
+  it("an owner created from a branch's scope still gets no branch", async () => {
+    const miami = await testScope(fx, fx.miamiId);
+    const { id } = await createAccount(fx.db, fx.auth, fx.developer, miami, {
+      name: "Branch-side Owner",
+      email: "branch.side.owner@saqr.com",
+      password: "password-1",
+      role: "owner",
+    });
+    expect((await userRow(id)).centerId).toBeNull();
+    // A permission set is a staff thing; an owner never holds one.
     expect(
       await codeOf(
-        createAccount(fx.db, fx.auth, owner, all, {
+        createAccount(fx.db, fx.auth, fx.developer, miami, {
           name: "x",
-          email: "owner.two@saqr.com",
+          email: "owner.with.set@saqr.com",
           password: "password-1",
           role: "owner",
+          permissionSetId: attendanceSet,
         }),
       ),
+    ).toBe("permissionsStaffOnly");
+  });
+
+  it("an owner creates another owner; several owners exist at once and each can sign in", async () => {
+    const all = await testScope(fx, "all");
+    const { id } = await createAccount(fx.db, fx.auth, owner, all, {
+      name: "Second Owner",
+      email: "second.owner@saqr.com",
+      password: "password-2",
+      role: "owner",
+    });
+    const second = await loadActor(fx.db, id);
+    expect(second).toMatchObject({ role: "owner", centerId: null });
+    const owners = await fx.db.select().from(user).where(eq(user.role, "owner"));
+    expect(owners.length).toBeGreaterThanOrEqual(3);
+    expect(owners.every((o) => o.centerId === null)).toBe(true);
+    const activity = await fx.db.select().from(activityLog).where(eq(activityLog.entityId, id));
+    expect(activity).toHaveLength(1);
+    expect(activity[0]).toMatchObject({ action: "account.create", userId: owner.userId, centerId: null });
+    // Both owners list each other.
+    const rows = await listAccounts(fx.db, second!, all, { role: "owner" });
+    expect(rows.map((r) => r.id)).toEqual(expect.arrayContaining([owner.userId, id]));
+  });
+
+  it("a manager or staff member can't create an owner, in any scope", async () => {
+    const miami = await testScope(fx, fx.miamiId);
+    const before = (await fx.db.select().from(user)).length;
+    for (const actor of [miamiManager, staffManager]) {
+      expect(
+        await codeOf(
+          createAccount(fx.db, fx.auth, actor, miami, {
+            name: "Sneaky",
+            email: `sneaky.${actor.role}@saqr.com`,
+            password: "password-1",
+            role: "owner",
+          }),
+        ),
+        actor.role,
+      ).toBe("forbidden");
+    }
+    expect((await fx.db.select().from(user)).length).toBe(before);
+  });
+});
+
+describe("managing owners", () => {
+  let other: Actor;
+
+  beforeAll(async () => {
+    const all = await testScope(fx, "all");
+    const { id } = await createAccount(fx.db, fx.auth, fx.developer, all, {
+      name: "Other Owner",
+      email: "other.owner@saqr.com",
+      password: "password-1",
+      role: "owner",
+    });
+    other = (await loadActor(fx.db, id))!;
+  });
+
+  it("an owner sees another owner but can't manage them", async () => {
+    const all = await testScope(fx, "all");
+    const rows = await listAccounts(fx.db, owner, all, { role: "owner" });
+    expect(rows.find((r) => r.id === other.userId)?.manageable).toBe(false);
+    expect((await getAccount(fx.db, owner, all, other.userId)).manageable).toBe(false);
+  });
+
+  it("an owner can't edit, reset or deactivate another owner", async () => {
+    const all = await testScope(fx, "all");
+    expect(await codeOf(updateAccount(fx.db, owner, all, other.userId, { name: "Taken over" }))).toBe("forbidden");
+    expect(
+      await codeOf(
+        updateAccount(fx.db, owner, all, other.userId, { name: "Other Owner", email: "grab.owner@saqr.com" }),
+      ),
+    ).toBe("forbidden");
+    expect(
+      await codeOf(resetAccountPassword(fx.db, fx.auth, owner, all, other.userId, { password: "locked-out-1" })),
+    ).toBe("forbidden");
+    expect(await codeOf(setAccountActive(fx.db, fx.auth, owner, all, other.userId, false))).toBe("forbidden");
+    const row = await userRow(other.userId);
+    expect(row).toMatchObject({ name: "Other Owner", email: "other.owner@saqr.com", banned: false });
+    expect((await signIn("other.owner", "password-1")).response.user.id).toBe(other.userId);
+  });
+
+  it("the developer edits, resets, deactivates and reactivates an owner", async () => {
+    const all = await testScope(fx, "all");
+    expect((await getAccount(fx.db, fx.developer, all, other.userId)).manageable).toBe(true);
+    await updateAccount(fx.db, fx.developer, all, other.userId, { name: "Renamed Owner", phone: "01112345678" });
+    expect(await userRow(other.userId)).toMatchObject({ name: "Renamed Owner", phone: "01112345678", centerId: null });
+    await resetAccountPassword(fx.db, fx.auth, fx.developer, all, other.userId, { password: "fresh-pass-1" });
+    expect((await signIn("other.owner", "fresh-pass-1")).response.user.id).toBe(other.userId);
+    await setAccountActive(fx.db, fx.auth, fx.developer, all, other.userId, false);
+    expect((await userRow(other.userId)).banned).toBe(true);
+    expect(await sessionCount(other.userId)).toBe(0);
+    await setAccountActive(fx.db, fx.auth, fx.developer, all, other.userId, true);
+    expect((await userRow(other.userId)).banned).toBe(false);
+  });
+
+  it("an owner can't become another role, nor anyone become an owner, through an edit", async () => {
+    const all = await testScope(fx, "all");
+    const miami = await testScope(fx, fx.miamiId);
+    expect(
+      await codeOf(updateAccount(fx.db, fx.developer, all, other.userId, { name: "x", role: "manager" })),
+    ).toBe("forbidden");
+    expect(
+      await codeOf(updateAccount(fx.db, owner, miami, miamiManager.userId, { name: "x", role: "owner" })),
     ).toBe("forbidden");
   });
 });
@@ -547,7 +660,7 @@ describe("password reset", () => {
     const logs = await fx.db
       .select()
       .from(activityLog)
-      .where(eq(activityLog.action, "account.password_reset"));
+      .where(and(eq(activityLog.action, "account.password_reset"), eq(activityLog.entityId, id)));
     expect(logs.length).toBe(1);
     expect(JSON.stringify(logs)).not.toContain("brand-new-pass");
   });

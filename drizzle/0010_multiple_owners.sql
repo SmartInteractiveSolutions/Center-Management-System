@@ -1,0 +1,1 @@
+DROP INDEX "user_single_owner";

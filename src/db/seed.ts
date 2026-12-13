@@ -10,8 +10,8 @@ import { createAuthUser } from "@/server/auth-users";
 export type DeveloperSeed = { email: string; username: string; password: string; name: string };
 
 /**
- * The seed creates the developer, never an owner: the developer creates the owner's
- * account later (stage 2 accounts screen).
+ * The seed creates the developer, never an owner: the developer creates the owners'
+ * accounts later (accounts screen), and an owner may add more owners.
  */
 export type SeedOptions = {
   developer: DeveloperSeed;

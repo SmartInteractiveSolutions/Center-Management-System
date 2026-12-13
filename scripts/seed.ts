@@ -30,7 +30,7 @@ async function main() {
     console.log(`  miami center id: ${result.miamiId}`);
     console.log(`  seouf center id: ${result.seoufId}`);
     console.log(`  developer user id: ${result.developerId}`);
-    console.log("  No owner is seeded: sign in as the developer to create the owner's account.");
+    console.log("  No owner is seeded: sign in as the developer to create the owners' accounts.");
     if (demo) console.warn(`\n${demoWarning()}\n`);
   } finally {
     // Never let a failing pool.end() mask the original error.

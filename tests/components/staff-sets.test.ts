@@ -141,6 +141,40 @@ describe.each(["ar", "en"] as const)("staff and permission sets (%s)", (locale) 
     expect(html.match(CHECKS)).toHaveLength(1);
   });
 
+  it("offers «owner» when given, defaulting to a branch role that shows the branch", () => {
+    const html = dialog(locale, { roles: ["owner", "manager", "staff"], branchName: "ميامي" });
+    const role = html.match(/<select[^>]*name="role"[^>]*>([\s\S]*?)<\/select>/)![1];
+    expect(role).toContain('value="owner"');
+    expect(unescape(role)).toContain(t.roles.owner);
+    // Never preselected, so an owner is only ever made on purpose.
+    expect(selected(role)).toEqual(["manager"]);
+    expect(html).toMatch(/<bdi>ميامي<\/bdi>/);
+    expect(unescape(textOf(html))).toContain(t.staff.branch);
+  });
+
+  it("choosing «owner» hides the branch and the set fields", () => {
+    const html = dialog(locale, { roles: ["owner", "manager", "staff"], branchName: "ميامي", defaultRole: "owner" });
+    const role = html.match(/<select[^>]*name="role"[^>]*>([\s\S]*?)<\/select>/)![1];
+    expect(selected(role)).toEqual(["owner"]);
+    expect(html).not.toContain("ميامي");
+    expect(html).not.toContain('name="permissionSetId"');
+    expect(unescape(html)).not.toContain(t.staff.noSetsAvailable);
+    expect(html.match(/<button[^>]*type="submit"[^>]*>/)![0]).not.toMatch(/\sdisabled=""/);
+  });
+
+  it("with no branch chosen, only «owner» is offered, with a hint for the other roles", () => {
+    const html = dialog(locale, { roles: ["owner"], branchName: null });
+    expect(html).toContain("<form");
+    const role = html.match(/<select[^>]*name="role"[^>]*>([\s\S]*?)<\/select>/)![1];
+    expect([...role.matchAll(/value="([^"]*)"/g)].map((m) => m[1])).toEqual(["owner"]);
+    expect(html).not.toContain('name="permissionSetId"');
+    expect(unescape(html)).toContain(t.staff.ownerOnlyHere);
+  });
+
+  it("a staff-only actor is never offered «owner»", () => {
+    expect(dialog(locale, { roles: ["staff"] })).not.toContain('value="owner"');
+  });
+
   it("shows no key-like text", () => {
     for (const html of [
       dialog(locale),

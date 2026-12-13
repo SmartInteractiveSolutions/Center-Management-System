@@ -12,10 +12,12 @@ import { db } from "@/db/client";
 import { DEFAULT_LOCALE, isLocale, localizePath } from "@/i18n/config";
 import { currentLocale } from "@/i18n/current-locale";
 import { getDictionary } from "@/i18n/get-dictionary";
+import { localName } from "@/i18n/local-name";
 import { creatableRoles } from "@/lib/accounts";
 import { guardPage } from "@/server/guard";
-import { listAccounts, ownerExists, type AccountFilter } from "@/server/accounts";
+import { listAccounts, type AccountFilter } from "@/server/accounts";
 import { listAssignableSets } from "@/server/permission-sets";
+import { scopeCenter } from "@/server/scope";
 
 export async function generateMetadata({
   params,
@@ -63,12 +65,9 @@ async function Staff({ searchParams }: Pick<PageProps<"/[lang]/admin/staff">, "s
   };
   const filtered = !!(filters.role || filters.status || filters.q?.trim());
 
-  const [accounts, hasOwner] = await Promise.all([
-    listAccounts(db, actor, scope, filters),
-    ownerExists(db),
-  ]);
-  const creatable = creatableRoles(actor, hasOwner);
-  // In "all branches" only the owner (no branch) can be created, and only by the developer.
+  const [accounts, center] = await Promise.all([listAccounts(db, actor, scope, filters), scopeCenter(db, scope)]);
+  const creatable = creatableRoles(actor);
+  // In "all branches" only an owner (no branch) can be created, by the developer or an owner.
   const addRoles = scope.kind === "all" ? creatable.filter((r) => r === "owner") : creatable;
   // The sets this actor may give in the switcher's branch (a branch actor's scope is their own).
   const sets =
@@ -80,7 +79,9 @@ async function Staff({ searchParams }: Pick<PageProps<"/[lang]/admin/staff">, "s
         <h1 id="staff-heading" className="text-2xl font-black">
           {s.title}
         </h1>
-        {creatable.length > 0 && <NewAccountDialog roles={addRoles} sets={sets} />}
+        {creatable.length > 0 && (
+          <NewAccountDialog roles={addRoles} sets={sets} branchName={center ? localName(center, locale) : null} />
+        )}
       </div>
 
       <form method="get" role="search" aria-label={s.filtersLabel} className="grid gap-3 rounded-xl bg-card p-4 ring-1 ring-foreground/10 sm:grid-cols-3">

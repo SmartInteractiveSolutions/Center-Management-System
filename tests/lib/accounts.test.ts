@@ -44,6 +44,8 @@ describe("canManage", () => {
     ["developer -> owner", developer, target("own", "owner", null), true],
     ["owner -> developer", owner, target("dev", "developer", null), false],
     ["owner -> themselves", owner, target("own", "owner", null), false],
+    ["owner -> another owner", owner, target("own2", "owner", null), false],
+    ["developer -> a second owner", developer, target("own2", "owner", null), true],
     ["developer -> themselves", developer, target("dev", "developer", null), false],
     ["owner -> Seouf manager", owner, target("x", "manager", SEOUF), true],
     ["Miami manager -> Seouf staff", manager, target("x", "staff", SEOUF), false],
@@ -98,8 +100,9 @@ describe("canSeeAccount", () => {
     expect(canSeeAccount(developer, target("own", "owner", null))).toBe(true);
     expect(canSeeAccount(developer, target("x", "staff", SEOUF))).toBe(true);
   });
-  it("owner sees everyone but the developer", () => {
+  it("owner sees everyone but the developer, other owners included", () => {
     expect(canSeeAccount(owner, target("dev", "developer", null))).toBe(false);
+    expect(canSeeAccount(owner, target("own2", "owner", null))).toBe(true);
     expect(canSeeAccount(owner, target("x", "manager", SEOUF))).toBe(true);
   });
   it("center-bound actors see their own center only", () => {
@@ -118,21 +121,20 @@ describe("canSeeAccount", () => {
 });
 
 describe("creatableRoles", () => {
-  it("developer", () => {
-    expect(creatableRoles(developer, false)).toEqual(["owner", "manager", "staff"]);
-    expect(creatableRoles(developer, true)).toEqual(["manager", "staff"]);
+  it("developer: an owner too, however many owners exist", () => {
+    expect(creatableRoles(developer)).toEqual(["owner", "manager", "staff"]);
   });
-  it("owner", () => {
-    expect(creatableRoles(owner, false)).toEqual(["manager", "staff"]);
+  it("owner: another owner too", () => {
+    expect(creatableRoles(owner)).toEqual(["owner", "manager", "staff"]);
   });
-  it("manager and staff with staff.add", () => {
-    expect(creatableRoles(manager, true)).toEqual(["staff"]);
-    expect(creatableRoles(staffManager, true)).toEqual(["staff"]);
+  it("manager and staff with staff.add: never an owner", () => {
+    expect(creatableRoles(manager)).toEqual(["staff"]);
+    expect(creatableRoles(staffManager)).toEqual(["staff"]);
   });
   it("anyone else", () => {
-    expect(creatableRoles(plainStaff, true)).toEqual([]);
-    expect(creatableRoles(staffEditorOnly, true)).toEqual([]);
-    expect(creatableRoles(staffViewer, true)).toEqual([]);
-    expect(creatableRoles(actor("st", "student", MIAMI), true)).toEqual([]);
+    expect(creatableRoles(plainStaff)).toEqual([]);
+    expect(creatableRoles(staffEditorOnly)).toEqual([]);
+    expect(creatableRoles(staffViewer)).toEqual([]);
+    expect(creatableRoles(actor("st", "student", MIAMI))).toEqual([]);
   });
 });
