@@ -184,7 +184,9 @@
       "loginExists": "عنده حساب بالفعل.",
       "noLogin": "مفيش حساب لسه.",
       "cleanupPending": "الفرع ده فيه تنضيف ترم مستني. اعمل تراجع، أو استنى لحد ما يتمسح.",
-      "cleanupClashes": "مينفعش نتراجع دلوقتي. الأرقام دي اتسجلت تاني لولي أمر جديد: {phones}. غيّر أو امسح ولي الأمر الجديد الأول، وبعدين اعمل تراجع تاني."
+      "cleanupClashes": "مينفعش نتراجع دلوقتي. الأرقام دي اتسجلت تاني لولي أمر جديد: {phones}. غيّر أو امسح ولي الأمر الجديد الأول، وبعدين اعمل تراجع تاني.",
+      "instanceIdFormat": "رقم الـ Instance مش صحيح. انسخه زي ما هو من لوحة Hypersender.",
+      "perMinuteRange": "عدد الرسايل في الدقيقة من 1 لـ 100."
     },
     "forms": {
       "saving": "جارٍ الحفظ…",
@@ -238,7 +240,28 @@
       "deleteConfirm": "حذف الفرع",
       "recentlyDeleted": "المحذوفة مؤخرًا",
       "erasedOn": "يُمسح نهائيًا في {date}",
-      "undo": "تراجع"
+      "undo": "تراجع",
+      "whatsapp": {
+        "title": "واتساب",
+        "connected": "متوصّل",
+        "notConnected": "مش متوصّل",
+        "intro": "وصّل الفرع ده برقم واتساب من Hypersender عشان يقدر يبعت الحملات.",
+        "instanceId": "رقم الـ Instance",
+        "instanceIdHint": "تلاقيه في لوحة Hypersender جنب الرقم.",
+        "token": "التوكن",
+        "tokenHint": "بيتحفظ متشفّر ومش بيظهر تاني بعد الحفظ.",
+        "tokenKeep": "سيبه فاضي عشان يفضل زي ما هو",
+        "perMinute": "رسايل في الدقيقة",
+        "perMinuteHint": "من 1 لـ 100. تجربة Hypersender المجانية بتسمح بـ 10 بس.",
+        "save": "احفظ",
+        "test": "جرّب الاتصال",
+        "testOk": "الاتصال شغّال",
+        "testFailed": "الاتصال مش شغّال: راجع رقم الـ Instance والتوكن",
+        "disconnect": "افصل",
+        "disconnectTitle": "تفصل واتساب الفرع ده؟",
+        "disconnectBody": "التوكن هيتمسح، والحملات مش هتتبعت لحد ما توصّله تاني.",
+        "disconnected": "اتفصل"
+      }
     },
     "settings": {
       "title": "الإعدادات",
@@ -533,6 +556,7 @@
         "financialReports": "التقارير المالية",
         "attendanceReports": "تقارير الحضور",
         "staff": "الموظفين",
+        "campaigns": "الحملات",
         "activityLog": "سجل النشاط"
       },
       "verbs": {
@@ -583,6 +607,10 @@
         "staff.add": "إضافة الموظفين",
         "staff.edit": "تعديل الموظفين",
         "staff.delete": "حذف الموظفين",
+        "campaigns.view": "عرض الحملات",
+        "campaigns.add": "إنشاء الحملات وإرسالها",
+        "campaigns.edit": "إيقاف الحملات وتعديلها",
+        "campaigns.delete": "حذف الحملات",
         "activityLog.view": "عرض سجل النشاط"
       }
     },

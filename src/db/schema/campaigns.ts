@@ -1,0 +1,121 @@
+import { sql } from "drizzle-orm";
+import {
+  check,
+  foreignKey,
+  index,
+  integer,
+  pgTable,
+  text,
+  timestamp,
+  unique,
+  uuid,
+} from "drizzle-orm/pg-core";
+import { user } from "./auth";
+import { centers } from "./centers";
+
+// Campaigns (spec 2026-12-13-campaigns-design): each branch sends WhatsApp messages through
+// its own Hypersender instance. Every table has a `center_id` and sits in the branch registry
+// (src/server/branches/registry.ts), children first.
+
+export const CAMPAIGN_STATUSES = ["draft", "sending", "paused", "done", "cancelled"] as const;
+export const CAMPAIGN_MEDIA_KINDS = ["image", "video", "file"] as const;
+export const RECIPIENT_STATUSES = ["pending", "queued", "sent", "failed", "skipped"] as const;
+
+export type CampaignStatus = (typeof CAMPAIGN_STATUSES)[number];
+export type CampaignMediaKind = (typeof CAMPAIGN_MEDIA_KINDS)[number];
+export type RecipientStatus = (typeof RECIPIENT_STATUSES)[number];
+
+/**
+ * A branch's Hypersender connection: one row per branch. The API token is stored sealed
+ * (`sealSecret`, AES-256-GCM) and never leaves the server. `lease_until` lets one worker
+ * at a time send for the branch.
+ */
+export const whatsappConnections = pgTable(
+  "whatsapp_connections",
+  {
+    centerId: uuid("center_id")
+      .primaryKey()
+      .references(() => centers.id, { onDelete: "restrict" }),
+    instanceId: text("instance_id").notNull(),
+    tokenCipher: text("token_cipher").notNull(),
+    perMinute: integer("per_minute").notNull().default(10),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check("whatsapp_connections_per_minute_check", sql`${t.perMinute} BETWEEN 1 AND 100`)],
+);
+
+/** One WhatsApp campaign of a branch: a message (with an optional attachment) for its recipients. */
+export const campaigns = pgTable(
+  "campaigns",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    centerId: uuid("center_id")
+      .notNull()
+      .references(() => centers.id, { onDelete: "restrict" }),
+    name: text("name").notNull(),
+    message: text("message").notNull(),
+    mediaUrl: text("media_url"),
+    mediaKind: text("media_kind").$type<CampaignMediaKind>(),
+    mediaMimetype: text("media_mimetype"),
+    mediaName: text("media_name"),
+    status: text("status").$type<CampaignStatus>().notNull().default("draft"),
+    createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("campaigns_id_center_unique").on(t.id, t.centerId),
+    check("campaigns_name_check", sql`char_length(btrim(${t.name})) >= 1`),
+    check("campaigns_message_check", sql`char_length(${t.message}) BETWEEN 1 AND 4000`),
+    check(
+      "campaigns_media_kind_check",
+      sql`${t.mediaKind} IS NULL OR ${t.mediaKind} IN ('image', 'video', 'file')`,
+    ),
+    // An attachment is all four columns or none of them.
+    check(
+      "campaigns_media_check",
+      sql`(${t.mediaUrl} IS NULL AND ${t.mediaKind} IS NULL AND ${t.mediaMimetype} IS NULL AND ${t.mediaName} IS NULL) OR (${t.mediaUrl} IS NOT NULL AND ${t.mediaKind} IS NOT NULL AND ${t.mediaMimetype} IS NOT NULL AND ${t.mediaName} IS NOT NULL)`,
+    ),
+    check(
+      "campaigns_status_check",
+      sql`${t.status} IN ('draft', 'sending', 'paused', 'done', 'cancelled')`,
+    ),
+    index("campaigns_center_created_idx").on(t.centerId, t.createdAt),
+    index("campaigns_status_idx").on(t.status),
+  ],
+);
+
+/** One number of a campaign and how its message went. */
+export const campaignRecipients = pgTable(
+  "campaign_recipients",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    campaignId: uuid("campaign_id").notNull(),
+    centerId: uuid("center_id").notNull(),
+    mobile: text("mobile").notNull(),
+    name: text("name"),
+    status: text("status").$type<RecipientStatus>().notNull().default("pending"),
+    queuedUuid: text("queued_uuid"),
+    error: text("error"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    attempts: integer("attempts").notNull().default(0),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.campaignId, t.centerId],
+      foreignColumns: [campaigns.id, campaigns.centerId],
+      name: "campaign_recipients_campaign_fk",
+    }).onDelete("cascade"),
+    unique("campaign_recipients_campaign_mobile_unique").on(t.campaignId, t.mobile),
+    check("campaign_recipients_mobile_check", sql`${t.mobile} ~ '^01[0125][0-9]{8}$'`),
+    check(
+      "campaign_recipients_status_check",
+      sql`${t.status} IN ('pending', 'queued', 'sent', 'failed', 'skipped')`,
+    ),
+    check("campaign_recipients_attempts_check", sql`${t.attempts} >= 0`),
+    index("campaign_recipients_campaign_status_idx").on(t.campaignId, t.status),
+    index("campaign_recipients_center_idx").on(t.centerId),
+  ],
+);

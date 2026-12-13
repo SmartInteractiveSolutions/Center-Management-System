@@ -9,6 +9,7 @@ import { canManageBranches } from "@/lib/roles";
 import { listBranches } from "@/server/branches/branches";
 import { listDeletedBranches } from "@/server/branches/deletion";
 import { guardPage } from "@/server/guard";
+import { getWhatsAppConnection } from "@/server/whatsapp/connections";
 
 export async function generateMetadata({
   params,
@@ -36,5 +37,9 @@ async function Branches() {
     listBranches(db, guard.actor),
     listDeletedBranches(db, guard.actor),
   ]);
-  return <BranchesManager branches={branches} deleted={deleted} />;
+  const connections = await Promise.all(
+    branches.map((branch) => getWhatsAppConnection(db, guard.actor, guard.scope, branch.id)),
+  );
+  const whatsapp = Object.fromEntries(branches.map((branch, i) => [branch.id, connections[i]]));
+  return <BranchesManager branches={branches} deleted={deleted} whatsapp={whatsapp} />;
 }

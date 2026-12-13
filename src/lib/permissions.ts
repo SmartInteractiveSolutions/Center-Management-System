@@ -22,6 +22,7 @@ export const ACCESS_TABLE = [
   { area: "financialReports", verbs: ["view"], built: false },
   { area: "attendanceReports", verbs: ["view"], built: false },
   { area: "staff", verbs: ["view", "add", "edit", "delete"], built: true },
+  { area: "campaigns", verbs: ["view", "add", "edit", "delete"], built: false },
   { area: "activityLog", verbs: ["view"], built: false },
 ] as const satisfies readonly { area: string; verbs: readonly PermissionVerb[]; built: boolean }[];
 
@@ -141,6 +142,11 @@ export function canManageCards(who: { role: Role }): boolean {
 
 /** The new-term clean-up and its Excel export (spec §9, §10): the developer, the owner and managers; never staff. */
 export function canRunTermCleanup(who: { role: Role }): boolean {
+  return hasAllPermissions(who.role);
+}
+
+/** A branch's WhatsApp connection (campaigns spec): the developer, the owner and managers; never staff. */
+export function canManageWhatsApp(who: { role: Role }): boolean {
   return hasAllPermissions(who.role);
 }
 

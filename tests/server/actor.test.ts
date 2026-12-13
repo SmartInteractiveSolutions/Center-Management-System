@@ -116,11 +116,11 @@ describe("loadActor", () => {
     expect([...actor!.permissions]).toEqual(["attendance.add"]);
   });
 
-  it("gives a manager all 42 permissions", async () => {
+  it("gives a manager all 46 permissions", async () => {
     const actor = await loadActor(db, managerMiamiId);
     expect(actor!.role).toBe("manager");
     expect(actor!.centerId).toBe(miamiId);
-    expect(actor!.permissions.size).toBe(42);
+    expect(actor!.permissions.size).toBe(46);
     expect(new Set(actor!.permissions)).toEqual(new Set(PERMISSIONS));
   });
 

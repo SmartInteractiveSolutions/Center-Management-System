@@ -6,3 +6,4 @@ export * from "./setup";
 export * from "./activity-log";
 export * from "./students";
 export * from "./social-links";
+export * from "./campaigns";

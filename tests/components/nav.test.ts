@@ -54,19 +54,19 @@ describe("visibleNav with the real NAV_GROUPS", () => {
     ]);
   });
 
-  it("staff holding all 42 keys don't see permission sets", () => {
+  it("staff holding all 46 keys don't see permission sets", () => {
     expect(keys(visibleNav(holder("staff", [...PERMISSIONS])))).not.toContain("permissionSets");
     expect(keys(visibleNav(holder("staff", [...PERMISSIONS]), allBuilt))).not.toContain("permissionSets");
   });
 
-  it("staff holding all 42 keys don't see cards; the developer, the owner and managers do", () => {
+  it("staff holding all 46 keys don't see cards; the developer, the owner and managers do", () => {
     expect(keys(visibleNav(holder("staff", [...PERMISSIONS]), allBuilt))).not.toContain("cards");
     for (const role of ["developer", "owner", "manager"] as const) {
       expect(keys(visibleNav(holder(role))), role).toContain("cards");
     }
   });
 
-  it("staff holding all 42 keys don't see new term; the developer, the owner and managers do", () => {
+  it("staff holding all 46 keys don't see new term; the developer, the owner and managers do", () => {
     expect(keys(visibleNav(holder("staff", [...PERMISSIONS]), allBuilt))).not.toContain("newTerm");
     for (const role of ["developer", "owner", "manager"] as const) {
       expect(keys(visibleNav(holder(role))), role).toContain("newTerm");

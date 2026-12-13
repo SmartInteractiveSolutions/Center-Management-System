@@ -184,7 +184,9 @@
       "loginExists": "This already has a login.",
       "noLogin": "There's no login yet.",
       "cleanupPending": "This branch already has a new-term clean-up waiting. Undo it, or wait until it's erased.",
-      "cleanupClashes": "Can't undo yet. These phone numbers were registered again for a new parent: {phones}. Change or delete each new parent first, then undo again."
+      "cleanupClashes": "Can't undo yet. These phone numbers were registered again for a new parent: {phones}. Change or delete each new parent first, then undo again.",
+      "instanceIdFormat": "That Instance ID isn't right. Copy it exactly from the Hypersender dashboard.",
+      "perMinuteRange": "Messages a minute: 1 to 100."
     },
     "forms": {
       "saving": "Saving…",
@@ -238,7 +240,28 @@
       "deleteConfirm": "Delete branch",
       "recentlyDeleted": "Recently deleted",
       "erasedOn": "Erased for good on {date}",
-      "undo": "Undo"
+      "undo": "Undo",
+      "whatsapp": {
+        "title": "WhatsApp",
+        "connected": "Connected",
+        "notConnected": "Not connected",
+        "intro": "Connect this branch to a Hypersender WhatsApp number so it can send campaigns.",
+        "instanceId": "Instance ID",
+        "instanceIdHint": "It's in your Hypersender dashboard, next to the number.",
+        "token": "Token",
+        "tokenHint": "Stored encrypted and never shown again after saving.",
+        "tokenKeep": "Leave blank to keep the current one",
+        "perMinute": "Messages a minute",
+        "perMinuteHint": "1 to 100. The Hypersender free trial allows 10.",
+        "save": "Save",
+        "test": "Test the connection",
+        "testOk": "The connection works",
+        "testFailed": "The connection doesn't work: check the Instance ID and the token",
+        "disconnect": "Disconnect",
+        "disconnectTitle": "Disconnect this branch's WhatsApp?",
+        "disconnectBody": "The token is erased, and campaigns can't send until you connect it again.",
+        "disconnected": "Disconnected"
+      }
     },
     "settings": {
       "title": "Settings",
@@ -533,6 +556,7 @@
         "financialReports": "Financial reports",
         "attendanceReports": "Attendance reports",
         "staff": "Staff accounts",
+        "campaigns": "Campaigns",
         "activityLog": "Activity log"
       },
       "verbs": {
@@ -583,6 +607,10 @@
         "staff.add": "Add staff accounts",
         "staff.edit": "Edit staff accounts",
         "staff.delete": "Delete staff accounts",
+        "campaigns.view": "View campaigns",
+        "campaigns.add": "Create and send campaigns",
+        "campaigns.edit": "Pause and edit campaigns",
+        "campaigns.delete": "Delete campaigns",
         "activityLog.view": "View the activity log"
       }
     },

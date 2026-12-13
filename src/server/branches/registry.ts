@@ -1,6 +1,8 @@
 import { and, count, eq, inArray } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import {
+  campaignRecipients,
+  campaigns,
   cardBatches,
   enrollments,
   groupPauses,
@@ -17,6 +19,7 @@ import {
   teachers,
   termCleanups,
   user,
+  whatsappConnections,
 } from "@/db/schema";
 import type { Executor } from "@/db/types";
 
@@ -43,6 +46,9 @@ export type BranchTable = {
  * `tests/server/branches/registry.test.ts` fails when a table with a `center_id` is neither here nor in the exceptions.
  */
 export const BRANCH_TABLES: readonly BranchTable[] = [
+  { name: "campaign_recipients", table: campaignRecipients, centerColumn: campaignRecipients.centerId },
+  { name: "campaigns", table: campaigns, centerColumn: campaigns.centerId },
+  { name: "whatsapp_connections", table: whatsappConnections, centerColumn: whatsappConnections.centerId },
   { name: "enrollments", table: enrollments, centerColumn: enrollments.centerId },
   { name: "student_cards", table: studentCards, centerColumn: studentCards.centerId },
   { name: "card_batches", table: cardBatches, centerColumn: cardBatches.centerId },

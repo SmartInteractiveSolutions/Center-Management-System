@@ -1,0 +1,179 @@
+/**
+ * A small client for the Hypersender WhatsApp API (docs.hypersender.com, v2). It takes an
+ * injected `fetch`, so tests never reach the network. Errors it returns are short and never
+ * contain the token.
+ */
+
+export const HYPERSENDER_BASE = "https://app.hypersender.com/api/whatsapp/v2";
+
+const DEFAULT_TIMEOUT_MS = 15_000;
+const MAX_ERROR = 200;
+
+export type SendResult = { ok: true; queuedUuid: string } | { ok: false; retry: boolean; error: string };
+
+export type QueuedResult =
+  | { state: "processing" }
+  | { state: "sent" }
+  | { state: "failed"; error: string }
+  | { state: "retry" };
+
+export type MediaKind = "image" | "video" | "file";
+
+export type Hypersender = {
+  sendText(chatId: string, text: string): Promise<SendResult>;
+  sendMedia(
+    kind: MediaKind,
+    chatId: string,
+    media: { url: string; mimetype: string; fileName: string },
+    caption: string,
+  ): Promise<SendResult>;
+  queuedResult(uuid: string): Promise<QueuedResult>;
+  /** True when the instance and token work (2xx); false otherwise (401/403/404, an outage, a timeout). */
+  checkConnection(): Promise<boolean>;
+};
+
+export type HypersenderOptions = {
+  instanceId: string;
+  token: string;
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+};
+
+/** The WhatsApp chat of an Egyptian mobile: `01012345678` → `201012345678@c.us`. */
+export function chatIdFor(mobile: string): string {
+  if (!/^01[0125]\d{8}$/.test(mobile)) throw new Error("chatIdFor: not an Egyptian mobile in 01XXXXXXXXX form");
+  return `20${mobile.slice(1)}@c.us`;
+}
+
+type Reply = { status: number; body: unknown };
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+export function createHypersender(opts: HypersenderOptions): Hypersender {
+  const doFetch = opts.fetch ?? fetch;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const base = `${HYPERSENDER_BASE}/${encodeURIComponent(opts.instanceId)}`;
+
+  /** Short, single-line, without the token. */
+  const clean = (text: string): string => {
+    let s = text.replace(/\s+/g, " ").trim();
+    if (opts.token) s = s.split(opts.token).join("[hidden]");
+    return s.length > MAX_ERROR ? s.slice(0, MAX_ERROR) : s;
+  };
+
+  /** The `message` of a JSON error body (or the text itself), or `fallback`. */
+  const messageOf = (body: unknown, fallback: string): string => {
+    if (typeof body === "string") {
+      const trimmed = body.trim();
+      if (trimmed.startsWith("{")) {
+        try {
+          return messageOf(JSON.parse(trimmed), fallback);
+        } catch {
+          // not JSON: use the text itself
+        }
+      }
+      return clean(trimmed || fallback);
+    }
+    if (isRecord(body) && typeof body.message === "string" && body.message.trim()) return clean(body.message);
+    return clean(fallback);
+  };
+
+  /** One request; throws only on a network error or timeout. */
+  async function request(method: "GET" | "POST", path: string, payload?: unknown): Promise<Reply> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await doFetch(`${base}${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${opts.token}`,
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: payload === undefined ? undefined : JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      const text = await res.text();
+      let body: unknown = text;
+      if (text) {
+        try {
+          body = JSON.parse(text);
+        } catch {
+          // keep the text
+        }
+      }
+      return { status: res.status, body };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function send(path: string, payload: Record<string, unknown>): Promise<SendResult> {
+    let reply: Reply;
+    try {
+      reply = await request("POST", path, payload);
+    } catch (err) {
+      const timedOut = err instanceof Error && err.name === "AbortError";
+      return { ok: false, retry: true, error: timedOut ? "timeout" : "network error" };
+    }
+    const { status, body } = reply;
+    if (status >= 200 && status < 300) {
+      const uuid = isRecord(body) ? body.queued_request_uuid : undefined;
+      if (typeof uuid === "string" && uuid) return { ok: true, queuedUuid: uuid };
+      // Accepted but with no id to follow: never resend (it may have gone out), so it fails.
+      return { ok: false, retry: false, error: "no queued request id in the reply" };
+    }
+    const retry = status === 429 || status >= 500;
+    return { ok: false, retry, error: messageOf(body, `HTTP ${status}`) };
+  }
+
+  return {
+    sendText(chatId, text) {
+      return send("/send-text-safe", { chatId, text });
+    },
+
+    sendMedia(kind, chatId, media, caption) {
+      return send(`/send-${kind}`, {
+        chatId,
+        url: media.url,
+        mimetype: media.mimetype,
+        fileName: media.fileName,
+        caption,
+      });
+    },
+
+    async queuedResult(uuid) {
+      let reply: Reply;
+      try {
+        reply = await request("GET", `/queued-requests/${encodeURIComponent(uuid)}`);
+      } catch {
+        return { state: "retry" };
+      }
+      const { status, body } = reply;
+      if (status === 429 || status >= 500) return { state: "retry" };
+      if (status < 200 || status >= 300) return { state: "failed", error: messageOf(body, `HTTP ${status}`) };
+      const record = isRecord(body) && isRecord(body.data) && !("response_status" in body) ? body.data : body;
+      const raw = isRecord(record) ? record.response_status : undefined;
+      if (raw === null || raw === undefined || raw === "") return { state: "processing" };
+      const code = Number(raw);
+      if (!Number.isFinite(code)) return { state: "retry" };
+      if (code >= 200 && code < 300) return { state: "sent" };
+      if (code >= 400 && code < 500) {
+        const responseBody = isRecord(record) ? record.response_body : undefined;
+        return { state: "failed", error: messageOf(responseBody, `HTTP ${code}`) };
+      }
+      return { state: "retry" };
+    },
+
+    async checkConnection() {
+      try {
+        const { status } = await request("GET", "/contacts/get-all?per_page=1");
+        return status >= 200 && status < 300;
+      } catch {
+        return false;
+      }
+    },
+  };
+}

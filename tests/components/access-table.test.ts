@@ -39,10 +39,10 @@ describe.each(["ar", "en"] as const)("AccessTable (%s)", (locale) => {
   const t = DICTS[locale].client;
   const cells = t.permissions.cells as Record<string, string>;
 
-  it("has 13 fieldsets and exactly 42 checkboxes", () => {
+  it("has 14 fieldsets and exactly 46 checkboxes", () => {
     const html = render(locale, { value: [] });
-    expect(count(html, /<fieldset/g)).toBe(13);
-    expect(count(html, CHECKBOX)).toBe(42);
+    expect(count(html, /<fieldset/g)).toBe(14);
+    expect(count(html, CHECKBOX)).toBe(46);
   });
 
   it("the attendance row has 3 checkboxes and one dash", () => {
@@ -54,14 +54,14 @@ describe.each(["ar", "en"] as const)("AccessTable (%s)", (locale) => {
   it("every aria-label is a cell label, and every checkbox is named permissions", () => {
     const html = render(locale, { value: [] });
     const labels = [...html.matchAll(/aria-label="([^"]*)"/g)].map((m) => m[1]);
-    expect(labels).toHaveLength(42);
+    expect(labels).toHaveLength(46);
     const known = new Set(Object.values(cells).map((v) => v.replace(/&/g, "&amp;")));
     for (const l of labels) expect(known.has(l), l).toBe(true);
-    expect(count(html, /name="permissions"/g)).toBe(42);
+    expect(count(html, /name="permissions"/g)).toBe(46);
   });
 
   it("uses the given input name", () => {
-    expect(count(render(locale, { value: [], name: "grants" }), /name="grants"/g)).toBe(42);
+    expect(count(render(locale, { value: [], name: "grants" }), /name="grants"/g)).toBe(46);
   });
 
   it("shows no key-like text", () => {

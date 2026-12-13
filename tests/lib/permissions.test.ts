@@ -35,9 +35,9 @@ const noOldKey: Permission = "settings.manage";
 void [noAttendanceDelete, noFinancialAdd, noOldKey];
 
 describe("PERMISSIONS", () => {
-  it("has 42 cells, in table order with verbs in PERMISSION_VERBS order", () => {
-    expect(PERMISSIONS).toHaveLength(42);
-    expect(new Set(PERMISSIONS).size).toBe(42);
+  it("has 46 cells, in table order with verbs in PERMISSION_VERBS order", () => {
+    expect(PERMISSIONS).toHaveLength(46);
+    expect(new Set(PERMISSIONS).size).toBe(46);
     const expected = ACCESS_TABLE.flatMap((row) =>
       PERMISSION_VERBS.filter((v) => (row.verbs as readonly string[]).includes(v)).map((v) => `${row.area}.${v}`),
     );
@@ -56,8 +56,8 @@ describe("PERMISSIONS", () => {
     }
   });
 
-  it("has 13 areas, the built ones being students, parents, teachers, groups, rooms, levels and staff", () => {
-    expect(ACCESS_TABLE).toHaveLength(13);
+  it("has 14 areas, the built ones being students, parents, teachers, groups, rooms, levels and staff", () => {
+    expect(ACCESS_TABLE).toHaveLength(14);
     expect(ACCESS_TABLE.filter((r) => r.built).map((r) => r.area)).toEqual([
       "students",
       "parents",
@@ -88,7 +88,7 @@ describe("permission labels", () => {
           expect(value).not.toMatch(CODE_LIKE);
         }
       }
-      expect(Object.keys(labels.areas)).toHaveLength(13);
+      expect(Object.keys(labels.areas)).toHaveLength(14);
       expect(Object.keys(labels.verbs)).toHaveLength(4);
     });
   }

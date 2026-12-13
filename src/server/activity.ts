@@ -67,7 +67,10 @@ export type ActivityAction =
   | "social_link.create"
   | "social_link.update"
   | "social_link.delete"
-  | "social_link.move";
+  | "social_link.move"
+  | "whatsapp_connection.create"
+  | "whatsapp_connection.update"
+  | "whatsapp_connection.delete";
 
 export type ActivityEntry = {
   actor: Actor | null;

@@ -21,7 +21,7 @@ let fx: Fixture;
 let owner: Actor;
 let miamiManager: Actor;
 let seoufManager: Actor;
-/** Miami staff holding all 42 keys; still never manages sets. */
+/** Miami staff holding all 46 keys; still never manages sets. */
 let allKeysStaff: Actor;
 let all: CenterScope;
 let miami: CenterScope;
@@ -88,7 +88,7 @@ beforeAll(async () => {
 
 describe("isolation", () => {
   it("the owner lists M and G in Miami scope, and M, S and G in all scope; G is editable", async () => {
-    expect(allKeysStaff.permissions.size).toBe(42);
+    expect(allKeysStaff.permissions.size).toBe(46);
     const inMiami = (await listPermissionSets(fx.db, owner, miami)).map((s) => s.id);
     expect(inMiami).toContain(setM);
     expect(inMiami).toContain(setG);
