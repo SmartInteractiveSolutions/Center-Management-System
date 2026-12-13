@@ -56,7 +56,11 @@ export const whatsappConnections = pgTable(
   (t) => [check("whatsapp_connections_per_minute_check", sql`${t.perMinute} BETWEEN 1 AND 100`)],
 );
 
-/** One WhatsApp campaign of a branch: a message (with an optional attachment) for its recipients. */
+/**
+ * One WhatsApp campaign of a branch: a message for its recipients, with up to 5 attachments
+ * (`campaign_attachments`). The `media_*` columns held the single attachment of the first
+ * version; they are no longer read or written (migration 0013 copied them over).
+ */
 export const campaigns = pgTable(
   "campaigns",
   {
@@ -125,6 +129,8 @@ export const campaignRecipients = pgTable(
     sentAt: timestamp("sent_at", { withTimezone: true }),
     lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
     attempts: integer("attempts").notNull().default(0),
+    /** The messages of this number already handed to WhatsApp (text or attachments); a resumed send starts here. */
+    partsSent: integer("parts_sent").notNull().default(0),
   },
   (t) => [
     foreignKey({
@@ -143,9 +149,55 @@ export const campaignRecipients = pgTable(
       sql`${t.status} IN ('pending', 'sending', 'queued', 'sent', 'failed', 'skipped')`,
     ),
     check("campaign_recipients_attempts_check", sql`${t.attempts} >= 0`),
+    check("campaign_recipients_parts_sent_check", sql`${t.partsSent} >= 0`),
     index("campaign_recipients_campaign_status_position_idx").on(t.campaignId, t.status, t.position),
     index("campaign_recipients_center_idx").on(t.centerId),
     // The worker's pace: the branch's hand-offs in the last minute, newest first.
     index("campaign_recipients_center_queued_idx").on(t.centerId, t.queuedAt),
   ],
+);
+
+/**
+ * A campaign's attachments, in sending order (`position` 0-4): the first goes with the message
+ * as its caption, the others after it.
+ */
+export const campaignAttachments = pgTable(
+  "campaign_attachments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    campaignId: uuid("campaign_id").notNull(),
+    centerId: uuid("center_id").notNull(),
+    position: integer("position").notNull(),
+    kind: text("kind").$type<CampaignMediaKind>().notNull(),
+    url: text("url").notNull(),
+    mimetype: text("mimetype").notNull(),
+    fileName: text("file_name").notNull(),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.campaignId, t.centerId],
+      foreignColumns: [campaigns.id, campaigns.centerId],
+      name: "campaign_attachments_campaign_fk",
+    }).onDelete("cascade"),
+    unique("campaign_attachments_campaign_position_unique").on(t.campaignId, t.position),
+    check("campaign_attachments_position_check", sql`${t.position} BETWEEN 0 AND 4`),
+    check("campaign_attachments_kind_check", sql`${t.kind} IN ('image', 'video', 'file')`),
+    index("campaign_attachments_center_idx").on(t.centerId),
+  ],
+);
+
+/**
+ * Every WhatsApp message a branch handed over (campaign parts and test sends alike), for the
+ * pace: `per_minute` counts these. Rows older than an hour are cleared by the worker.
+ */
+export const campaignSends = pgTable(
+  "campaign_sends",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    centerId: uuid("center_id")
+      .notNull()
+      .references(() => centers.id, { onDelete: "restrict" }),
+    sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("campaign_sends_center_sent_idx").on(t.centerId, t.sentAt)],
 );

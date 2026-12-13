@@ -94,18 +94,51 @@ describe("new campaign form", () => {
     expect(html).toContain("{name}");
   });
 
-  it("an uploaded attachment shows its name and a remove button", () => {
-    const html = render(
+  const att = (n: number, kind: "image" | "file" = "file") => ({
+    url: `https://x.public.blob.vercel-storage.com/campaigns/${n}.pdf`,
+    kind,
+    mimetype: "application/pdf",
+    fileName: `ملف-${n}.pdf`,
+  });
+  const field = (attachments: ReturnType<typeof att>[], locale: "ar" | "en" = "ar") =>
+    render(
       createElement(AttachmentField, {
         inputId: "a",
         blobMissing: false,
-        media: { url: "https://x.public.blob.vercel-storage.com/campaigns/a.pdf", kind: "file", mimetype: "application/pdf", fileName: "جدول.pdf" },
+        attachments,
         progress: null,
         onPick: () => {},
+        onMove: () => {},
         onRemove: () => {},
       }),
+      locale,
     );
-    expect(html).toContain("<bdi>جدول.pdf</bdi>");
-    expect(html).toContain(ar.client.campaigns.removeAttachment);
+
+  it("lists the uploaded attachments in order, each with move up/down and remove", () => {
+    const html = field([att(1), att(2), att(3)]);
+    const c = ar.client.campaigns;
+    expect(html.indexOf("<bdi>ملف-1.pdf</bdi>")).toBeLessThan(html.indexOf("<bdi>ملف-2.pdf</bdi>"));
+    expect(html.indexOf("<bdi>ملف-2.pdf</bdi>")).toBeLessThan(html.indexOf("<bdi>ملف-3.pdf</bdi>"));
+    expect(html.split(c.removeAttachment).length - 1).toBe(3);
+    // The first can't go up, the last can't go down.
+    const buttons = (label: string) => (html.match(/<button[^>]*>/g) ?? []).filter((b) => b.includes(`aria-label="${label}"`));
+    expect(buttons(c.moveUp)).toHaveLength(3);
+    expect(buttons(c.moveUp).map((b) => b.includes('disabled=""'))).toEqual([true, false, false]);
+    expect(buttons(c.moveDown).map((b) => b.includes('disabled=""'))).toEqual([false, false, true]);
+    expect(html).toContain('type="file"');
+    expect(html).toContain(c.attachmentsOrder.replace("{max}", "5"));
+  });
+
+  it("at 5 attachments there is no picker, only the note that the list is full", () => {
+    const html = field([1, 2, 3, 4, 5].map((n) => att(n)), "en");
+    expect(html).not.toContain('type="file"');
+    expect(html).toContain(en.client.campaigns.attachmentsFull.replace("{max}", "5").replace(/'/g, "&#x27;"));
+  });
+
+  it("offers the sample file next to the upload, in both languages", () => {
+    for (const [locale, dict] of [["ar", ar], ["en", en]] as const) {
+      const html = render(createElement(NewCampaignForm, { centerId: CENTER, blobReady: true }), locale);
+      expect(html).toContain(`${dict.client.campaigns.template.download}</button>`);
+    }
   });
 });

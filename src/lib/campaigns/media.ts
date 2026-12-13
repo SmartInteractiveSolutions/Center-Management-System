@@ -6,6 +6,18 @@
 export const MEDIA_KINDS = ["image", "video", "file"] as const;
 export type MediaKind = (typeof MEDIA_KINDS)[number];
 
+/** A campaign takes up to this many attachments, sent in order after (the first with) the message. */
+export const MAX_ATTACHMENTS = 5;
+
+/** The list with item `i` moved one place up (-1) or down (+1); unchanged at either end. */
+export function moveItem<T>(list: readonly T[], i: number, dir: -1 | 1): T[] {
+  const j = i + dir;
+  const out = [...list];
+  if (i < 0 || i >= list.length || j < 0 || j >= list.length) return out;
+  [out[i], out[j]] = [out[j], out[i]];
+  return out;
+}
+
 const MB = 1024 * 1024;
 
 /** Allowed types (null: any type, sent as a file) and the largest size, per kind. */

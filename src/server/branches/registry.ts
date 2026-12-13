@@ -1,7 +1,9 @@
 import { and, count, eq, inArray } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import {
+  campaignAttachments,
   campaignRecipients,
+  campaignSends,
   campaigns,
   cardBatches,
   enrollments,
@@ -47,7 +49,9 @@ export type BranchTable = {
  */
 export const BRANCH_TABLES: readonly BranchTable[] = [
   { name: "campaign_recipients", table: campaignRecipients, centerColumn: campaignRecipients.centerId },
+  { name: "campaign_attachments", table: campaignAttachments, centerColumn: campaignAttachments.centerId },
   { name: "campaigns", table: campaigns, centerColumn: campaigns.centerId },
+  { name: "campaign_sends", table: campaignSends, centerColumn: campaignSends.centerId },
   { name: "whatsapp_connections", table: whatsappConnections, centerColumn: whatsappConnections.centerId },
   { name: "enrollments", table: enrollments, centerColumn: enrollments.centerId },
   { name: "student_cards", table: studentCards, centerColumn: studentCards.centerId },

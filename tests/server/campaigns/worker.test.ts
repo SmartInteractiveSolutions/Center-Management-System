@@ -2,7 +2,9 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   activityLog,
+  campaignAttachments,
   campaignRecipients,
+  campaignSends,
   campaigns,
   centers,
   whatsappConnections,
@@ -45,6 +47,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await fx.db.delete(campaigns);
+  await fx.db.delete(campaignSends);
   await fx.db.delete(activityLog).where(eq(activityLog.entity, "campaign"));
   await connect(fx.miamiId);
   await connect(fx.seoufId);
@@ -76,7 +79,8 @@ type Clock = ReturnType<typeof clock>;
 type SendCall = {
   kind: "text" | MediaKind;
   chatId: string;
-  text: string;
+  /** The text, or the attachment's caption (none after the first attachment). */
+  text: string | undefined;
   media?: { url: string; mimetype: string; fileName: string };
   at: number;
 };
@@ -141,13 +145,17 @@ type RecipientSeed = {
   queuedAt?: Date;
   lastCheckedAt?: Date;
   position?: number;
+  partsSent?: number;
 };
+
+type AttachmentSeed = { url: string; kind: MediaKind; mimetype: string; name: string };
 
 async function makeCampaign(opts: {
   centerId?: string;
   status?: CampaignStatus;
   message?: string;
-  media?: { url: string; kind: MediaKind; mimetype: string; name: string };
+  media?: AttachmentSeed;
+  attachments?: AttachmentSeed[];
   startedAt?: Date;
   recipients: RecipientSeed[];
 }): Promise<string> {
@@ -158,14 +166,24 @@ async function makeCampaign(opts: {
       centerId,
       name: "حملة",
       message: opts.message ?? "أهلاً {name}، عندنا عرض",
-      mediaUrl: opts.media?.url ?? null,
-      mediaKind: opts.media?.kind ?? null,
-      mediaMimetype: opts.media?.mimetype ?? null,
-      mediaName: opts.media?.name ?? null,
       status: opts.status ?? "sending",
       startedAt: opts.startedAt ?? new Date(T0 - HOUR),
     })
     .returning({ id: campaigns.id });
+  const attachments = opts.attachments ?? (opts.media ? [opts.media] : []);
+  if (attachments.length) {
+    await fx.db.insert(campaignAttachments).values(
+      attachments.map((a, i) => ({
+        campaignId: c.id,
+        centerId,
+        position: i,
+        kind: a.kind,
+        url: a.url,
+        mimetype: a.mimetype,
+        fileName: a.name,
+      })),
+    );
+  }
   if (opts.recipients.length) {
     await fx.db.insert(campaignRecipients).values(
       opts.recipients.map((r, i) => ({
@@ -178,6 +196,7 @@ async function makeCampaign(opts: {
         queuedUuid: r.queuedUuid ?? null,
         queuedAt: r.queuedAt ?? null,
         lastCheckedAt: r.lastCheckedAt ?? null,
+        partsSent: r.partsSent ?? 0,
       })),
     );
   }
@@ -438,13 +457,12 @@ describe("runWorkerBatch: pace", () => {
     await fx.db.update(whatsappConnections).set({ perMinute: 2 }).where(eq(whatsappConnections.centerId, fx.miamiId));
     // Two handed to WhatsApp 50 and 45 seconds ago (by another run): the 30 s spacing has
     // passed, but the minute is full until the older one is a minute old.
-    await makeCampaign({
-      status: "done",
-      recipients: [
-        { mobile: mobile(1), status: "sent", queuedAt: new Date(T0 - 50_000) },
-        { mobile: mobile(2), status: "failed", queuedAt: new Date(T0 - 45_000) },
-      ],
-    });
+    await fx.db.insert(campaignSends).values([
+      { centerId: fx.miamiId, sentAt: new Date(T0 - 50_000) },
+      { centerId: fx.miamiId, sentAt: new Date(T0 - 45_000) },
+      // Another branch's sends don't count.
+      { centerId: fx.seoufId, sentAt: new Date(T0 - 5_000) },
+    ]);
     await makeCampaign({ recipients: [{ mobile: mobile(3) }] });
     const c = clock();
     const f = fakeSender(c, { perMinute: 2 });
@@ -965,5 +983,148 @@ describe("kickWorker", () => {
     await kick("nope");
     expect(calls).toHaveLength(0);
     expect(errors).not.toHaveBeenCalled();
+  });
+});
+
+describe("runWorkerBatch: several attachments", () => {
+  const EXT = { image: ["png", "image/png"], video: ["mp4", "video/mp4"], file: ["pdf", "application/pdf"] } as const;
+  const A = (n: number, kind: MediaKind = "image"): AttachmentSeed => ({
+    url: `https://abc.public.blob.vercel-storage.com/campaigns/a${n}.${EXT[kind][0]}`,
+    kind,
+    mimetype: EXT[kind][1],
+    name: `a${n}.${EXT[kind][0]}`,
+  });
+  const media = (a: AttachmentSeed) => ({ url: a.url, mimetype: a.mimetype, fileName: a.name });
+  const parts = (calls: SendCall[]) => calls.map((x) => [x.kind, x.chatId, x.text, x.media?.fileName ?? null]);
+
+  it("sends the first attachment with the message as its caption, then the others without, in order, to each number", async () => {
+    const id = await makeCampaign({
+      message: "أهلاً {name}",
+      attachments: [A(1), A(2, "file"), A(3, "video")],
+      recipients: [
+        { mobile: mobile(1), name: "منى" },
+        { mobile: mobile(2), name: null },
+      ],
+    });
+    const c = clock();
+    const f = fakeSender(c);
+    expect(await run(c, f.sender)).toMatchObject({ sent: 6 });
+    expect(parts(f.calls)).toEqual([
+      ["image", chat(mobile(1)), "أهلاً منى", "a1.png"],
+      ["file", chat(mobile(1)), undefined, "a2.pdf"],
+      ["video", chat(mobile(1)), undefined, "a3.mp4"],
+      ["image", chat(mobile(2)), "أهلاً", "a1.png"],
+      ["file", chat(mobile(2)), undefined, "a2.pdf"],
+      ["video", chat(mobile(2)), undefined, "a3.mp4"],
+    ]);
+    const rows = await recipientsOf(id);
+    // The last part's id is kept for the result lookup.
+    expect(rows.map((r) => [r.status, r.partsSent, r.queuedUuid, r.attempts])).toEqual([
+      ["queued", 3, "q-3", 1],
+      ["queued", 3, "q-6", 1],
+    ]);
+  });
+
+  it("a first attachment that is a file still carries the caption (as with one attachment)", async () => {
+    await makeCampaign({ message: "Hi {name}", attachments: [A(1, "file"), A(2)], recipients: [{ mobile: mobile(1), name: "Ali" }] });
+    const c = clock();
+    const f = fakeSender(c);
+    await run(c, f.sender);
+    expect(parts(f.calls)).toEqual([
+      ["file", chat(mobile(1)), "Hi Ali", "a1.pdf"],
+      ["image", chat(mobile(1)), undefined, "a2.png"],
+    ]);
+    expect(f.calls[0].media).toEqual(media(A(1, "file")));
+  });
+
+  it("a retry mid-way puts the number back to pending with the parts sent so far; the next claim resumes there", async () => {
+    const id = await makeCampaign({ message: "Hi", attachments: [A(1), A(2), A(3)], recipients: [{ mobile: mobile(1) }] });
+    const c = clock();
+    const f = fakeSender(c, { replies: [{ ok: true, queuedUuid: "p1" }, { ok: false, retry: true, error: "Too Many Attempts." }] });
+    expect(await run(c, f.sender)).toMatchObject({ sent: 1, backoff: true });
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "pending", partsSent: 1, error: null, attempts: 0 });
+
+    c.advance(60_000);
+    const g = fakeSender(c);
+    await run(c, g.sender);
+    expect(parts(g.calls)).toEqual([
+      ["image", chat(mobile(1)), undefined, "a2.png"],
+      ["image", chat(mobile(1)), undefined, "a3.png"],
+    ]);
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "queued", partsSent: 3, attempts: 1 });
+    // Every part went exactly once across both runs.
+    expect([...f.calls, ...g.calls].filter((x) => x.media?.fileName === "a1.png")).toHaveLength(1);
+  });
+
+  it("a 401 mid-way pauses the campaign and keeps the parts sent; resuming sends only the rest", async () => {
+    const id = await makeCampaign({ message: "Hi", attachments: [A(1), A(2)], recipients: [{ mobile: mobile(1) }] });
+    const c = clock();
+    const f = fakeSender(c, { replies: [{ ok: true, queuedUuid: "p1" }, { ok: false, retry: false, auth: true, error: "Unauthenticated." }] });
+    await run(c, f.sender);
+    expect((await campaignRow(id)).status).toBe("paused");
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "pending", partsSent: 1 });
+    await fx.db.update(campaigns).set({ status: "sending", pausedReason: null }).where(eq(campaigns.id, id));
+    c.advance(60_000);
+    const g = fakeSender(c);
+    await run(c, g.sender);
+    expect(parts(g.calls)).toEqual([["image", chat(mobile(1)), undefined, "a2.png"]]);
+  });
+
+  it("a refused second part fails the number, saying how far it got, and the next number goes on", async () => {
+    const id = await makeCampaign({ message: "Hi", attachments: [A(1), A(2), A(3)], recipients: [{ mobile: mobile(1) }, { mobile: mobile(2) }] });
+    const c = clock();
+    const f = fakeSender(c, { replies: [{ ok: true, queuedUuid: "p1" }, { ok: false, retry: false, error: "Media too large" }] });
+    await run(c, f.sender);
+    const failed = await recipient(id, mobile(1));
+    expect(failed).toMatchObject({ status: "failed", partsSent: 1, attempts: 1 });
+    expect(failed.error).toContain("Media too large");
+    expect(failed.error).toContain("stopped after 1 of 3 messages");
+    expect(f.calls.filter((x) => x.chatId === chat(mobile(1)))).toHaveLength(2);
+    expect(await recipient(id, mobile(2))).toMatchObject({ status: "queued", partsSent: 3 });
+  });
+
+  it("a claim left mid-way is failed after 2 minutes and none of its parts is ever sent again", async () => {
+    const id = await makeCampaign({
+      message: "Hi",
+      attachments: [A(1), A(2), A(3)],
+      recipients: [{ mobile: mobile(1), status: "sending", partsSent: 1, queuedAt: new Date(T0 - 3 * 60_000) }],
+    });
+    const c = clock();
+    const f = fakeSender(c);
+    await run(c, f.sender);
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "failed", error: INTERRUPTED, partsSent: 1 });
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it("a claim lost during a part's send (failed by another run) stops there: no further part goes", async () => {
+    const id = await makeCampaign({ message: "Hi", attachments: [A(1), A(2), A(3)], recipients: [{ mobile: mobile(1) }] });
+    const c = clock();
+    const f = fakeSender(c, {
+      onSend: async () => {
+        await fx.db.update(campaignRecipients).set({ status: "failed", error: INTERRUPTED }).where(eq(campaignRecipients.campaignId, id));
+      },
+    });
+    await run(c, f.sender);
+    expect(f.calls).toHaveLength(1);
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "failed", error: INTERRUPTED });
+  });
+
+  it("the pace counts every message, attachments included: 2 a minute, 3 parts each", async () => {
+    await fx.db.update(whatsappConnections).set({ perMinute: 2 }).where(eq(whatsappConnections.centerId, fx.miamiId));
+    const id = await makeCampaign({ message: "Hi", attachments: [A(1), A(2), A(3)], recipients: [{ mobile: mobile(1) }, { mobile: mobile(2) }] });
+    const c = clock();
+    const f = fakeSender(c, { perMinute: 2 });
+    for (let i = 0; i < 20; i++) {
+      await run(c, f.sender);
+      if ((await recipientsOf(id)).every((r) => r.status === "queued")) break;
+      c.advance(4_000);
+    }
+    expect(f.calls).toHaveLength(6);
+    const times = f.calls.map((x) => x.at);
+    for (const t of times) expect(times.filter((s) => s > t - 60_000 && s <= t).length).toBeLessThanOrEqual(2);
+    for (let i = 1; i < times.length; i++) expect(times[i] - times[i - 1]).toBeGreaterThanOrEqual(30_000);
+    // One row per message in the send log.
+    expect(await fx.db.select().from(campaignSends).where(eq(campaignSends.centerId, fx.miamiId))).toHaveLength(6);
+    for (const r of await recipientsOf(id)) expect(r).toMatchObject({ status: "queued", partsSent: 3 });
   });
 });

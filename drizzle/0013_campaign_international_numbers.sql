@@ -1,2 +1,0 @@
-ALTER TABLE "campaign_recipients" DROP CONSTRAINT "campaign_recipients_mobile_check";--> statement-breakpoint
-ALTER TABLE "campaign_recipients" ADD CONSTRAINT "campaign_recipients_mobile_check" CHECK ("campaign_recipients"."mobile" ~ '^01[0125][0-9]{8}$' OR ("campaign_recipients"."mobile" ~ '^\+[1-9][0-9]{6,14}$' AND "campaign_recipients"."mobile" !~ '^\+20'));

@@ -1,5 +1,6 @@
 "use client";
 
+import { FileIcon, ImageIcon, VideoIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useTransition } from "react";
 import { toast } from "sonner";
@@ -33,7 +34,8 @@ export type CampaignViewData = {
   name: string;
   status: CampaignStatus;
   message: string;
-  media: CampaignMedia | null;
+  /** In sending order. */
+  attachments: CampaignMedia[];
   counts: RecipientCounts;
   total: number;
   createdAt: Date;
@@ -209,27 +211,35 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
           {c.messageTitle}
         </h2>
         <bdi className="block whitespace-pre-wrap break-words text-sm">{campaign.message}</bdi>
-        {campaign.media && <MediaPreview media={campaign.media} label={c.attachmentTitle} open={c.openAttachment} kind={c.kinds[campaign.media.kind]} />}
+        {campaign.attachments.length > 0 && <AttachmentList attachments={campaign.attachments} />}
       </section>
     </div>
   );
 }
 
-/** The attachment: a picture or a video shown in place, any other file as a link. */
-function MediaPreview({ media, label, open, kind }: { media: CampaignMedia; label: string; open: string; kind: string }) {
+const KIND_ICONS = { image: ImageIcon, video: VideoIcon, file: FileIcon } as const;
+
+/** The attachments in sending order: each one's kind (icon and word) and its file name as a link. */
+function AttachmentList({ attachments }: { attachments: CampaignMedia[] }) {
+  const { t } = useI18n();
+  const c = t.campaigns;
   return (
     <div className="flex flex-col gap-2">
-      <h3 className="text-sm font-medium text-muted-foreground">
-        {label} · {kind}
-      </h3>
-      {media.kind === "image" && (
-        // eslint-disable-next-line @next/next/no-img-element -- a public Blob file shown as is; next/image would proxy it
-        <img src={media.url} alt="" className="max-h-64 w-fit max-w-full rounded-lg object-contain" />
-      )}
-      {media.kind === "video" && <video src={media.url} controls preload="metadata" className="max-h-64 w-fit max-w-full rounded-lg" />}
-      <a href={media.url} target="_blank" rel="noopener noreferrer" className="w-fit text-sm underline underline-offset-4">
-        {open}: <bdi>{media.fileName}</bdi>
-      </a>
+      <h3 className="text-sm font-medium text-muted-foreground">{c.attachmentTitle}</h3>
+      <ol className="flex flex-col gap-1.5">
+        {attachments.map((a, i) => {
+          const Icon = KIND_ICONS[a.kind];
+          return (
+            <li key={`${i}-${a.url}`} className="flex items-center gap-2 text-sm">
+              <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+              <span className="text-muted-foreground">{c.kinds[a.kind]}:</span>
+              <a href={a.url} target="_blank" rel="noopener noreferrer" className="min-w-0 truncate underline underline-offset-4">
+                <bdi>{a.fileName}</bdi>
+              </a>
+            </li>
+          );
+        })}
+      </ol>
     </div>
   );
 }

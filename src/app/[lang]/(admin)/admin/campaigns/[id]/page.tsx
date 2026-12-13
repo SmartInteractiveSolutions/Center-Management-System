@@ -70,7 +70,7 @@ async function Campaign({ params, searchParams }: Pick<Props, "params" | "search
           name: campaign.name,
           status: campaign.status,
           message: campaign.message,
-          media: campaign.media,
+          attachments: campaign.attachments,
           counts: campaign.counts,
           total: campaign.total,
           createdAt: campaign.createdAt,

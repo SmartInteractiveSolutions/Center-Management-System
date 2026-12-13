@@ -24,7 +24,7 @@ const base: CampaignViewData = {
   name: "عروض الترم",
   status: "draft",
   message: "أهلاً يا جماعة",
-  media: null,
+  attachments: [],
   counts: { pending: 530, sending: 0, queued: 10, sent: 320, failed: 5, skipped: 0 },
   total: 865,
   createdAt: new Date("2026-12-13T10:00:00Z"),
@@ -101,11 +101,24 @@ describe("campaign view", () => {
     expect(render({ status: "cancelled", pausedReason: "branchDeleted" })).not.toContain(c.pauseReasons.branchDeleted);
   });
 
-  it("shows a picture attachment and a link to it", () => {
-    const url = "https://abc.public.blob.vercel-storage.com/campaigns/flyer-x.png";
-    const html = render({ media: { url, kind: "image", mimetype: "image/png", fileName: "flyer.png" } }, ALL, "en");
-    expect(html).toContain(`<img src="${url}"`);
-    expect(html).toContain("<bdi>flyer.png</bdi>");
-    expect(html).toContain(en.client.campaigns.openAttachment);
+  it("lists the attachments in order, each with its kind and a link", () => {
+    const url = (n: string) => `https://abc.public.blob.vercel-storage.com/campaigns/${n}`;
+    const html = render(
+      {
+        attachments: [
+          { url: url("flyer.png"), kind: "image", mimetype: "image/png", fileName: "flyer.png" },
+          { url: url("t.pdf"), kind: "file", mimetype: "application/pdf", fileName: "جدول.pdf" },
+        ],
+      },
+      ALL,
+      "en",
+    );
+    const k = en.client.campaigns.kinds;
+    expect(html.indexOf("<bdi>flyer.png</bdi>")).toBeLessThan(html.indexOf("<bdi>جدول.pdf</bdi>"));
+    expect(html).toContain(`href="${url("flyer.png")}"`);
+    expect(html).toContain(`href="${url("t.pdf")}"`);
+    expect(html).toContain(k.image);
+    expect(html).toContain(k.file);
+    expect(render({}, ALL, "en")).not.toContain(en.client.campaigns.attachmentTitle);
   });
 });

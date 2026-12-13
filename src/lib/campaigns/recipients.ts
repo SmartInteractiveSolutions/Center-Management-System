@@ -10,6 +10,19 @@ const ARABIC_NAME = String.fromCharCode(0x0627, 0x0633, 0x0645);
 const ARABIC_THE_NAME = String.fromCharCode(0x0627, 0x0644) + ARABIC_NAME;
 /** Whole words only: `name`, `first_name`, `اسم`, `الاسم`, but not `username` or `filename`. */
 const NAME_HEADER = new RegExp(`(?<![\\p{L}\\p{N}])(?:name|${ARABIC_THE_NAME}|${ARABIC_NAME})(?![\\p{L}\\p{N}])`, "iu");
+/** "موبايل", "تليفون", "هاتف", "واتساب" as code points, each with or without "ال". */
+const ARABIC_PHONE_WORDS = [
+  [0x0645, 0x0648, 0x0628, 0x0627, 0x064a, 0x0644],
+  [0x062a, 0x0644, 0x064a, 0x0641, 0x0648, 0x0646],
+  [0x0647, 0x0627, 0x062a, 0x0641],
+  [0x0648, 0x0627, 0x062a, 0x0633, 0x0627, 0x0628],
+].map((w) => String.fromCharCode(...w));
+const ARABIC_THE = String.fromCharCode(0x0627, 0x0644);
+/** A phone column's title, whole words only: `Phone`, `mobile`, `WhatsApp`, «رقم الموبايل»… */
+const PHONE_HEADER = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:phone|mobile|whatsapp|tel|(?:${ARABIC_THE})?(?:${ARABIC_PHONE_WORDS.join("|")}))(?![\\p{L}\\p{N}])`,
+  "iu",
+);
 
 /**
  * Reads a number written with its country code (`+9665…`, digits only) as E.164 when it is a
@@ -114,7 +127,10 @@ export function toCampaignMobile(raw: unknown, intl?: InternationalParser | null
 
 export type SheetTable = { headers: string[]; rows: string[][] };
 
-/** The phone column is the one where most cells are mobiles; the name column is found by its header. */
+/**
+ * The phone column is the one where most cells are mobiles (when none is, the one titled like a
+ * phone column, as in the builder's template); the name column is found by its header.
+ */
 export function guessColumns(
   headers: string[],
   rows: string[][],
@@ -135,6 +151,10 @@ export function guessColumns(
       best = passing;
       phone = c;
     }
+  }
+  if (phone === null) {
+    const byTitle = headers.findIndex((h) => PHONE_HEADER.test(h));
+    if (byTitle !== -1) phone = byTitle;
   }
   const nameIdx = headers.findIndex((h, i) => i !== phone && NAME_HEADER.test(h));
   return { phone, name: nameIdx === -1 ? null : nameIdx };

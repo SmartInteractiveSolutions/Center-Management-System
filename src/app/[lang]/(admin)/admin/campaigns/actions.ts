@@ -16,7 +16,7 @@ import {
   startCampaign,
 } from "@/server/campaigns/campaigns";
 
-type MediaInput = { url: string; kind: string; mimetype: string; fileName: string } | null;
+type AttachmentInput = { url: string; kind: string; mimetype: string; fileName: string };
 
 export type CampaignDraftInput = {
   /** The branch the builder was opened for: it must still be the switcher's branch. */
@@ -24,7 +24,8 @@ export type CampaignDraftInput = {
   name: string;
   message: string;
   recipients: { mobile: string; name: string | null }[];
-  media: MediaInput;
+  /** Up to 5, in sending order. */
+  attachments: AttachmentInput[];
 };
 
 /**
@@ -45,7 +46,7 @@ export async function createCampaignAction(
       name: obj.name,
       message: obj.message,
       recipients: obj.recipients,
-      media: obj.media ?? null,
+      attachments: obj.attachments ?? [],
     });
     let startError: ErrorPayload | null = null;
     if (start === true) {
@@ -69,7 +70,7 @@ export async function sendTestMessageAction(input: {
   centerId: string;
   mobile: string;
   message: string;
-  media: MediaInput;
+  attachments: AttachmentInput[];
 }): Promise<ActionResult> {
   return runQuery(async () => {
     const { actor, scope } = await authorize("campaigns.add");
@@ -78,7 +79,7 @@ export async function sendTestMessageAction(input: {
       centerId: typeof obj.centerId === "string" ? obj.centerId : "",
       mobile: obj.mobile,
       message: obj.message,
-      media: obj.media ?? null,
+      attachments: obj.attachments ?? [],
     });
   });
 }

@@ -4,6 +4,8 @@
  * contain the token.
  */
 
+import type { CampaignPart } from "@/lib/campaigns/parts";
+
 export const HYPERSENDER_BASE = "https://app.hypersender.com/api/whatsapp/v2";
 
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -38,7 +40,8 @@ export type Hypersender = {
     kind: MediaKind,
     chatId: string,
     media: { url: string; mimetype: string; fileName: string },
-    caption: string,
+    /** Left out for an attachment sent after the first: it then goes without a caption. */
+    caption?: string,
   ): Promise<SendResult>;
   queuedResult(uuid: string): Promise<QueuedResult>;
   /** True when the instance and token work (2xx); false otherwise (401/403/404, an outage, a timeout). */
@@ -60,6 +63,13 @@ export function chatIdFor(mobile: string): string {
   if (/^01[0125]\d{8}$/.test(mobile)) return `20${mobile.slice(1)}@c.us`;
   if (/^\+[1-9]\d{6,14}$/.test(mobile) && !mobile.startsWith("+20")) return `${mobile.slice(1)}@c.us`;
   throw new Error("chatIdFor: not 01XXXXXXXXX or a +E.164 number from outside Egypt");
+}
+
+/** Sends one part of a campaign message: the text, or an attachment (with its caption, if any). */
+export function sendPart(client: Hypersender, chatId: string, part: CampaignPart): Promise<SendResult> {
+  return part.kind === "text"
+    ? client.sendText(chatId, part.text)
+    : client.sendMedia(part.kind, chatId, part.media, part.caption);
 }
 
 /** A reply's status and parsed body; `body` is undefined when it couldn't be read. */
@@ -164,13 +174,14 @@ export function createHypersender(opts: HypersenderOptions): Hypersender {
     },
 
     sendMedia(kind, chatId, media, caption) {
-      return send(`/send-${kind}`, {
+      const payload: Record<string, unknown> = {
         chatId,
         url: media.url,
         mimetype: media.mimetype,
         fileName: media.fileName,
-        caption,
-      });
+      };
+      if (caption !== undefined) payload.caption = caption;
+      return send(`/send-${kind}`, payload);
     },
 
     async queuedResult(uuid) {

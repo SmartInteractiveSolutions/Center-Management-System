@@ -4,8 +4,9 @@ import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   RECIPIENT_STATUSES,
-  activityLog,
+  campaignAttachments,
   campaignRecipients,
+  campaignSends,
   campaigns,
   centers,
   whatsappConnections,
@@ -15,6 +16,7 @@ import {
 } from "@/db/schema";
 import type { Db, Executor } from "@/db/types";
 import {
+  MAX_ATTACHMENTS,
   MEDIA_KINDS,
   cleanMimetype,
   isBlobMediaUrl,
@@ -22,6 +24,7 @@ import {
   type MediaKind,
 } from "@/lib/campaigns/media";
 import { MESSAGE_MAX, personalize } from "@/lib/campaigns/message";
+import { campaignParts } from "@/lib/campaigns/parts";
 import { parseInternational } from "@/lib/campaigns/international";
 import { MAX_RECIPIENTS, checkCampaignMobile, toCampaignMobile } from "@/lib/campaigns/recipients";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
@@ -30,7 +33,7 @@ import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
 import { centerFilter, isUuid, requireWriteCenter, type CenterScope } from "../scope";
 import { parseInput } from "../validate";
-import { chatIdFor } from "../whatsapp/hypersender";
+import { chatIdFor, sendPart } from "../whatsapp/hypersender";
 import { loadSender } from "../whatsapp/connections";
 import { kickWorker } from "./worker";
 
@@ -80,7 +83,8 @@ export type CampaignDetail = CampaignSummary & {
   /** Why it paused itself; null when it was paused by hand, or isn't paused. */
   pausedReason: CampaignPauseReason | null;
   message: string;
-  media: CampaignMedia | null;
+  /** In sending order: the first goes with the message as its caption. */
+  attachments: CampaignMedia[];
   recipients: CampaignRecipientRow[];
   /** The recipients filter in use, or null for all. */
   filter: RecipientStatus | null;
@@ -100,17 +104,17 @@ const messageField = z
   .transform((v) => v.trim())
   .refine((v) => v.length <= MESSAGE_MAX, "tooLong");
 
-const mediaField = z
-  .object({
-    url: z.unknown(),
-    kind: z.unknown(),
-    mimetype: z.unknown(),
-    fileName: z.unknown(),
-  })
-  .nullable()
-  .optional()
-  .transform((m, ctx): CampaignMedia | null => {
-    if (!m) return null;
+const attachmentItem = z
+  .object(
+    {
+      url: z.unknown(),
+      kind: z.unknown(),
+      mimetype: z.unknown(),
+      fileName: z.unknown(),
+    },
+    "mediaInvalid",
+  )
+  .transform((m, ctx): CampaignMedia => {
     const fileName = typeof m.fileName === "string" ? Array.from(m.fileName.trim()).slice(0, MAX.fileName).join("") : "";
     const mimetype = typeof m.mimetype === "string" ? cleanMimetype(m.mimetype) : "";
     const kind = m.kind;
@@ -128,8 +132,22 @@ const mediaField = z
     return { url: m.url, kind: kind as MediaKind, mimetype, fileName };
   });
 
-const createSchema = z.object({ name: nameField, message: messageField, media: mediaField });
-const testSchema = z.object({ message: messageField, media: mediaField });
+/** Up to 5 attachments, in sending order; one that isn't a valid Blob file refuses them all. */
+const attachmentsField = z.array(attachmentItem, "mediaInvalid").max(MAX_ATTACHMENTS);
+
+const createSchema = z.object({ name: nameField, message: messageField, attachments: attachmentsField });
+const testSchema = z.object({ message: messageField, attachments: attachmentsField });
+
+/** The attachments as sent (none when left out); more than 5 is refused before anything else is read. */
+function attachmentsInput(raw: unknown): unknown {
+  if (raw === undefined || raw === null) return [];
+  if (Array.isArray(raw) && raw.length > MAX_ATTACHMENTS) {
+    throw new ValidationError("invalid", {
+      attachments: { code: "tooManyAttachments", params: { max: MAX_ATTACHMENTS } },
+    });
+  }
+  return raw;
+}
 
 /**
  * The recipients again, on the server: whatever the browser sent is cleaned with the same
@@ -240,10 +258,6 @@ export async function getCampaign(
       ...summaryColumns,
       pausedReason: campaigns.pausedReason,
       message: campaigns.message,
-      mediaUrl: campaigns.mediaUrl,
-      mediaKind: campaigns.mediaKind,
-      mediaMimetype: campaigns.mediaMimetype,
-      mediaName: campaigns.mediaName,
     })
     .from(campaigns)
     .innerJoin(centers, eq(centers.id, campaigns.centerId))
@@ -277,21 +291,33 @@ export async function getCampaign(
     .limit(RECIPIENTS_PER_PAGE)
     .offset((page - 1) * RECIPIENTS_PER_PAGE);
 
-  const { mediaUrl, mediaKind, mediaMimetype, mediaName, message, ...summary } = row;
+  const attachments = await attachmentsOf(db, id);
+  const { message, ...summary } = row;
   return {
     ...summary,
     counts,
     total: total(counts),
     message,
-    media:
-      mediaUrl && mediaKind && mediaMimetype && mediaName
-        ? { url: mediaUrl, kind: mediaKind, mimetype: mediaMimetype, fileName: mediaName }
-        : null,
+    attachments,
     recipients,
     filter,
     page,
     pageCount,
   };
+}
+
+/** A campaign's attachments in sending order. */
+export async function attachmentsOf(db: Executor, campaignId: string): Promise<CampaignMedia[]> {
+  return db
+    .select({
+      url: campaignAttachments.url,
+      kind: campaignAttachments.kind,
+      mimetype: campaignAttachments.mimetype,
+      fileName: campaignAttachments.fileName,
+    })
+    .from(campaignAttachments)
+    .where(eq(campaignAttachments.campaignId, campaignId))
+    .orderBy(asc(campaignAttachments.position));
 }
 
 // --- writes --------------------------------------------------------------------------------
@@ -306,7 +332,7 @@ export async function createCampaign(
   db: Db,
   actor: Actor,
   scope: CenterScope,
-  input: { centerId?: unknown; name?: unknown; message?: unknown; recipients?: unknown; media?: unknown },
+  input: { centerId?: unknown; name?: unknown; message?: unknown; recipients?: unknown; attachments?: unknown },
 ): Promise<{ id: string }> {
   requirePermission(actor, "campaigns.add");
   const centerId = requireWriteCenter(scope);
@@ -314,7 +340,7 @@ export async function createCampaign(
   if (input.centerId !== centerId) throw new NotFoundError();
   const data = parseInput(
     createSchema,
-    { name: input.name, message: input.message, media: input.media ?? null },
+    { name: input.name, message: input.message, attachments: attachmentsInput(input.attachments) },
     { maxLengths: { name: MAX.name, message: MESSAGE_MAX } },
   );
   const recipients = cleanRecipients(input.recipients);
@@ -327,13 +353,14 @@ export async function createCampaign(
         centerId,
         name: data.name,
         message: data.message,
-        mediaUrl: data.media?.url ?? null,
-        mediaKind: data.media?.kind ?? null,
-        mediaMimetype: data.media?.mimetype ?? null,
-        mediaName: data.media?.fileName ?? null,
         createdBy: actor.userId,
       })
       .returning({ id: campaigns.id });
+    if (data.attachments.length > 0) {
+      await tx
+        .insert(campaignAttachments)
+        .values(data.attachments.map((a, position) => ({ campaignId: created.id, centerId, position, ...a })));
+    }
     for (let i = 0; i < recipients.length; i += INSERT_CHUNK) {
       await tx
         .insert(campaignRecipients)
@@ -348,7 +375,7 @@ export async function createCampaign(
       action: "campaign.create",
       entity: "campaign",
       entityId: created.id,
-      details: { name: data.name, recipients: recipients.length, media: data.media?.kind ?? null },
+      details: { name: data.name, recipients: recipients.length, attachments: data.attachments.map((a) => a.kind) },
     });
     return { id: created.id };
   });
@@ -482,37 +509,28 @@ export async function nudgeCampaign(db: Db, actor: Actor, scope: CenterScope, id
   if (row.status === "sending") kickAfterResponse(row.centerId);
 }
 
-/** The branch's test sends and queued campaign messages in the last 60 seconds. */
+/** The WhatsApp messages the branch handed over in the last 60 seconds (campaign parts and tests). */
 async function sendsInLastMinute(db: Db, centerId: string): Promise<number> {
-  const since = sql`now() - interval '60 seconds'`;
-  const [tests] = await db
+  const [row] = await db
     .select({ n: sql<number>`count(*)::int` })
-    .from(activityLog)
-    .where(
-      and(
-        eq(activityLog.centerId, centerId),
-        eq(activityLog.action, "campaign.test"),
-        gt(activityLog.createdAt, since),
-      ),
-    );
-  const [queued] = await db
-    .select({ n: sql<number>`count(*)::int` })
-    .from(campaignRecipients)
-    .where(and(eq(campaignRecipients.centerId, centerId), gt(campaignRecipients.queuedAt, since)));
-  return Number(tests?.n ?? 0) + Number(queued?.n ?? 0);
+    .from(campaignSends)
+    .where(and(eq(campaignSends.centerId, centerId), gt(campaignSends.sentAt, sql`now() - interval '60 seconds'`)));
+  return Number(row?.n ?? 0);
 }
 
 /**
  * Sends the message once to `mobile` (the campaign formats: Egyptian, or with its country code)
- * through the branch's WhatsApp, personalized with the name
- * «تجربة». A refused send reads `whatsAppSendFailed` with Hypersender's message; a branch that
- * already sent its messages-per-minute in the last minute reads `tooManyTests`. Needs add.
+ * through the branch's WhatsApp, personalized with the name «تجربة», with every attachment as a
+ * campaign would (the first with the message as its caption). Each message counts toward the
+ * branch's pace. A refused send reads `whatsAppSendFailed` with Hypersender's message (the parts
+ * after it aren't sent); when the parts don't fit in this minute's pace (an empty minute always
+ * takes one test) it reads `tooManyTests`. Needs add.
  */
 export async function sendTestMessage(
   db: Db,
   actor: Actor,
   scope: CenterScope,
-  input: { centerId: string; mobile?: unknown; message?: unknown; media?: unknown },
+  input: { centerId: string; mobile?: unknown; message?: unknown; attachments?: unknown },
   deps?: { fetch?: typeof fetch; timeoutMs?: number },
 ): Promise<void> {
   requirePermission(actor, "campaigns.add");
@@ -521,7 +539,7 @@ export async function sendTestMessage(
   if (input.centerId !== centerId) throw new NotFoundError();
   const data = parseInput(
     testSchema,
-    { message: input.message, media: input.media ?? null },
+    { message: input.message, attachments: attachmentsInput(input.attachments) },
     { maxLengths: { message: MESSAGE_MAX } },
   );
   const checked = checkCampaignMobile(input.mobile, parseInternational);
@@ -538,21 +556,23 @@ export async function sendTestMessage(
 
   const sender = await loadSender(db, centerId, deps);
   if (!sender) throw new ValidationError("whatsAppNotConnected");
-  // Test sends count toward the branch's pace: this minute's tests plus the campaign
-  // messages handed to WhatsApp in it.
-  if ((await sendsInLastMinute(db, centerId)) >= sender.perMinute) throw new ValidationError("tooManyTests");
-  const text = personalize(data.message, TEST_NAME);
+  const parts = campaignParts(personalize(data.message, TEST_NAME), data.attachments);
+  // Every message counts toward the branch's pace, campaign parts and tests alike.
+  const recent = await sendsInLastMinute(db, centerId);
+  if (recent > 0 && recent + parts.length > sender.perMinute) throw new ValidationError("tooManyTests");
   const chatId = chatIdFor(mobile);
-  const result = data.media
-    ? await sender.client.sendMedia(data.media.kind, chatId, data.media, text)
-    : await sender.client.sendText(chatId, text);
-  if (!result.ok) throw new ValidationError({ code: "whatsAppSendFailed", params: { message: result.error } });
+  for (const part of parts) {
+    const result = await sendPart(sender.client, chatId, part);
+    // A refused message was still handed over; one that never went (a retry) wasn't.
+    if (result.ok || (!result.retry && !result.auth)) await db.insert(campaignSends).values({ centerId });
+    if (!result.ok) throw new ValidationError({ code: "whatsAppSendFailed", params: { message: result.error } });
+  }
   await recordActivity(db, {
     actor,
     centerId,
     action: "campaign.test",
     entity: "campaign",
     entityId: null,
-    details: { media: data.media?.kind ?? null },
+    details: { attachments: data.attachments.map((a) => a.kind) },
   });
 }

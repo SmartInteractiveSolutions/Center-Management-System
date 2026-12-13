@@ -38,7 +38,7 @@ const input = {
   name: "عروض",
   message: "أهلاً",
   recipients: [{ mobile: "01012345678", name: null }],
-  media: null,
+  attachments: [],
 };
 
 beforeEach(() => {

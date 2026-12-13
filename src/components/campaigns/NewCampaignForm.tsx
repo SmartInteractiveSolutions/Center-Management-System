@@ -1,7 +1,7 @@
 "use client";
 
 import { upload } from "@vercel/blob/client";
-import { Loader2Icon, PaperclipIcon, XIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpIcon, DownloadIcon, Loader2Icon, PaperclipIcon, XIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useTransition, type ChangeEvent } from "react";
 import { toast } from "sonner";
@@ -22,11 +22,13 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { interpolate } from "@/i18n/interpolate";
 import type { ActionResult } from "@/lib/action-result";
 import {
+  MAX_ATTACHMENTS,
   MEDIA_FOLDER,
   MEDIA_UPLOAD_ROUTE,
   cleanMimetype,
   mediaKindFor,
   mediaProblem,
+  moveItem,
   type MediaKind,
 } from "@/lib/campaigns/media";
 import { saveBlocker, type NumbersState } from "@/lib/campaigns/builder-state";
@@ -103,7 +105,8 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
   const [intl, setIntl] = useState<{ parse: InternationalParser } | null>(null);
   const [numbers, setNumbers] = useState<NumbersState>("idle");
   const [message, setMessage] = useState("");
-  const [media, setMedia] = useState<Media | null>(null);
+  const [attachments, setAttachments] = useState<Media[]>([]);
+  const [makingTemplate, setMakingTemplate] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [blobMissing, setBlobMissing] = useState(!blobReady);
   const [testMobile, setTestMobile] = useState("");
@@ -182,7 +185,7 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
   const onAttachment = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
-    if (!file) return;
+    if (!file || attachments.length >= MAX_ATTACHMENTS) return;
     if (mediaProblem(file)) {
       toast.error(c.attachmentTooBig);
       return;
@@ -198,7 +201,8 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
         contentType: mimetype,
         onUploadProgress: ({ percentage }) => setProgress(Math.round(percentage)),
       });
-      setMedia({ url: blob.url, kind, mimetype, fileName: file.name.slice(0, 200) || blobName(file.name) });
+      const added = { url: blob.url, kind, mimetype, fileName: file.name.slice(0, 200) || blobName(file.name) };
+      setAttachments((list) => (list.length >= MAX_ATTACHMENTS ? list : [...list, added]));
     } catch {
       if (await blobIsMissing()) setBlobMissing(true);
       else toast.error(c.uploadFailed);
@@ -207,9 +211,35 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
     }
   };
 
+  /** The sample numbers file, made here in the browser (exceljs is loaded only now). */
+  const downloadTemplate = async () => {
+    setMakingTemplate(true);
+    try {
+      const { TEMPLATE_FILE_NAME, buildNumbersTemplate } = await import("@/lib/campaigns/template");
+      const bytes = await buildNumbersTemplate(c.template, {
+        rtl: locale === "ar",
+        max: formatNumber(MAX_RECIPIENTS, locale),
+      });
+      const url = URL.createObjectURL(
+        new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
+      );
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = TEMPLATE_FILE_NAME;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      toast.error(c.template.downloadFailed);
+    } finally {
+      setMakingTemplate(false);
+    }
+  };
+
   const save = (start: boolean) =>
     startSave(async () => {
-      const res = await createCampaignAction({ centerId, name, message, recipients, media }, start);
+      const res = await createCampaignAction({ centerId, name, message, recipients, attachments }, start);
       setSaveResult(res);
       if (!res.ok) {
         toast.error(formatError(t.errors, locale, res.error));
@@ -223,7 +253,7 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
 
   const sendTest = () =>
     startTest(async () => {
-      const res = await sendTestMessageAction({ centerId, mobile: testMobile, message, media });
+      const res = await sendTestMessageAction({ centerId, mobile: testMobile, message, attachments });
       setTestResult(res);
       if (res.ok) toast.success(c.testSent);
       else toast.error(formatError(t.errors, locale, res.error));
@@ -276,6 +306,17 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
           <p id={`${uid}-file-hint`} className="text-xs text-muted-foreground">
             {interpolate(c.fileHint, { max: formatNumber(MAX_RECIPIENTS, locale) })}
           </p>
+          <Button
+            type="button"
+            variant="link"
+            size="sm"
+            className="w-fit px-0"
+            disabled={makingTemplate}
+            onClick={() => void downloadTemplate()}
+          >
+            {makingTemplate ? <Loader2Icon aria-hidden className="animate-spin" /> : <DownloadIcon aria-hidden />}
+            {c.template.download}
+          </Button>
           {sheet.kind === "reading" && (
             <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
               <Loader2Icon aria-hidden className="size-4 animate-spin" />
@@ -401,12 +442,13 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
         <AttachmentField
           inputId={`${uid}-attachment`}
           blobMissing={blobMissing}
-          media={media}
+          attachments={attachments}
           progress={progress}
           onPick={onAttachment}
-          onRemove={() => setMedia(null)}
+          onMove={(i, dir) => setAttachments((list) => moveItem(list, i, dir))}
+          onRemove={(i) => setAttachments((list) => list.filter((_, j) => j !== i))}
         />
-        <FieldError result={saveResult} name="media" />
+        <FieldError result={saveResult} name="attachments" />
       </section>
 
       <section className="flex flex-col gap-3 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
@@ -509,49 +551,82 @@ export function SheetSummary({ valid, skipped }: { valid: number; skipped: Skipp
 }
 
 /**
- * The optional attachment: a file picker uploading straight to Vercel Blob, its progress,
- * then the chosen file with a remove button. Without Blob set up, only the note shows.
+ * The optional attachments (up to 5): the uploaded ones in sending order, each with move up,
+ * move down and remove; then a file picker uploading straight to Vercel Blob, with its
+ * progress, until the list is full. Without Blob set up, only the note shows.
  */
 export function AttachmentField({
   inputId,
   blobMissing,
-  media,
+  attachments,
   progress,
   onPick,
+  onMove,
   onRemove,
 }: {
   inputId: string;
   blobMissing: boolean;
-  media: Media | null;
+  attachments: Media[];
   progress: number | null;
   onPick: (e: ChangeEvent<HTMLInputElement>) => void;
-  onRemove: () => void;
+  onMove: (i: number, dir: -1 | 1) => void;
+  onRemove: (i: number) => void;
 }) {
   const { t, locale } = useI18n();
   const c = t.campaigns;
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={blobMissing || media ? undefined : inputId}>{c.attachment}</Label>
-      {blobMissing ? (
+  const max = formatNumber(MAX_ATTACHMENTS, locale);
+  const full = attachments.length >= MAX_ATTACHMENTS;
+  if (blobMissing) {
+    return (
+      <div className="flex flex-col gap-1.5">
+        <Label>{c.attachment}</Label>
         <p role="note" className="rounded-lg bg-muted p-3 text-sm text-muted-foreground">
           {c.blobMissing}
         </p>
-      ) : media ? (
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <PaperclipIcon aria-hidden className="size-4" />
-          <span>
-            {c.kinds[media.kind]}: <bdi>{media.fileName}</bdi>
-          </span>
-          <Button type="button" variant="ghost" size="sm" onClick={onRemove}>
-            <XIcon aria-hidden />
-            {c.removeAttachment}
-          </Button>
-        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor={full ? undefined : inputId}>{c.attachment}</Label>
+      {attachments.length > 0 && (
+        <ol className="flex flex-col gap-1">
+          {attachments.map((a, i) => (
+            <li key={`${i}-${a.url}`} className="flex flex-wrap items-center gap-1 text-sm">
+              <PaperclipIcon aria-hidden className="size-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">
+                {c.kinds[a.kind]}: <bdi>{a.fileName}</bdi>
+              </span>
+              <Button type="button" variant="ghost" size="icon-sm" aria-label={c.moveUp} disabled={i === 0} onClick={() => onMove(i, -1)}>
+                <ArrowUpIcon aria-hidden />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={c.moveDown}
+                disabled={i === attachments.length - 1}
+                onClick={() => onMove(i, 1)}
+              >
+                <ArrowDownIcon aria-hidden />
+              </Button>
+              <Button type="button" variant="ghost" size="sm" onClick={() => onRemove(i)}>
+                <XIcon aria-hidden />
+                {c.removeAttachment}
+              </Button>
+            </li>
+          ))}
+        </ol>
+      )}
+      {full ? (
+        <p role="note" className="text-xs text-muted-foreground">
+          {interpolate(c.attachmentsFull, { max })}
+        </p>
       ) : (
         <>
           <Input id={inputId} type="file" onChange={onPick} disabled={progress !== null} aria-describedby={`${inputId}-hint`} />
           <p id={`${inputId}-hint`} className="text-xs text-muted-foreground">
-            {c.attachmentHint}
+            {interpolate(c.attachmentsOrder, { max })} {c.attachmentHint}
           </p>
           {progress !== null && (
             <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">

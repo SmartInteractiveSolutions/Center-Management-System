@@ -151,6 +151,13 @@ describe("hypersender client", () => {
     });
   });
 
+  it("sendMedia without a caption leaves the caption out", async () => {
+    const { fn, calls } = fakeFetch(json(201, { queued: true, queued_request_uuid: "q-3" }));
+    const media = { url: "https://blob.example/f.pdf", mimetype: "application/pdf", fileName: "f.pdf" };
+    await client(fn).sendMedia("file", CHAT, media);
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({ chatId: CHAT, ...media });
+  });
+
   it("sendMedia('image') and sendMedia('file') post to send-image and send-file", async () => {
     const { fn, calls } = fakeFetch(
       json(201, { queued: true, queued_request_uuid: "a" }),

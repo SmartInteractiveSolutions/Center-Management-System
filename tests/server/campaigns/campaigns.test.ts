@@ -1,6 +1,6 @@
 import { and, eq, sql } from "drizzle-orm";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { activityLog, campaignRecipients, campaigns, whatsappConnections } from "@/db/schema";
+import { activityLog, campaignAttachments, campaignRecipients, campaignSends, campaigns, whatsappConnections } from "@/db/schema";
 import { NAME_TOKENS } from "@/lib/campaigns/message";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { PERMISSIONS, type Permission } from "@/lib/permissions";
@@ -78,6 +78,7 @@ const connect = (centerId: string) =>
 
 beforeEach(async () => {
   await fx.db.delete(campaigns);
+  await fx.db.delete(campaignSends);
   await fx.db.delete(whatsappConnections);
   await fx.db.delete(activityLog).where(eq(activityLog.entity, "campaign"));
   await connect(fx.miamiId);
@@ -92,7 +93,7 @@ const input = (over: Record<string, unknown> = {}) => ({
     { mobile: "01012345678", name: "منى" },
     { mobile: "01112345678", name: null },
   ],
-  media: null,
+  attachments: [],
   ...over,
 });
 
@@ -103,6 +104,20 @@ const make = (over: Record<string, unknown> = {}, actor = manager, scope = miami
   createCampaign(fx.db, actor, scope, { centerId: branchOf(scope), ...input(over) });
 
 const logs = () => fx.db.select().from(activityLog).where(eq(activityLog.entity, "campaign"));
+
+const attachmentsOf = (campaignId: string) =>
+  fx.db
+    .select({
+      position: campaignAttachments.position,
+      kind: campaignAttachments.kind,
+      url: campaignAttachments.url,
+      mimetype: campaignAttachments.mimetype,
+      fileName: campaignAttachments.fileName,
+      centerId: campaignAttachments.centerId,
+    })
+    .from(campaignAttachments)
+    .where(eq(campaignAttachments.campaignId, campaignId))
+    .orderBy(campaignAttachments.position);
 
 const statusOf = async (id: string) =>
   (await fx.db.select({ s: campaigns.status }).from(campaigns).where(eq(campaigns.id, id)))[0]?.s;
@@ -121,19 +136,20 @@ async function codeOf(p: Promise<unknown>): Promise<string> {
 
 describe("createCampaign", () => {
   it("saves a draft with its recipients and one activity row", async () => {
-    const { id } = await make({ media: MEDIA });
+    const { id } = await make({ attachments: [MEDIA] });
     const [row] = await fx.db.select().from(campaigns).where(eq(campaigns.id, id));
     expect(row).toMatchObject({
       centerId: fx.miamiId,
       name: "عروض الترم",
       status: "draft",
-      mediaUrl: MEDIA.url,
-      mediaKind: "image",
-      mediaMimetype: "image/png",
-      mediaName: "flyer.png",
+      // The old single-attachment columns are no longer written.
+      mediaUrl: null,
       createdBy: manager.userId,
       startedAt: null,
     });
+    expect(await attachmentsOf(id)).toEqual([
+      { position: 0, kind: "image", url: MEDIA.url, mimetype: "image/png", fileName: "flyer.png", centerId: fx.miamiId },
+    ]);
     const rs = await fx.db.select().from(campaignRecipients).where(eq(campaignRecipients.campaignId, id));
     // `position` keeps the uploaded order.
     expect(rs.sort((a, b) => a.position - b.position).map((r) => [r.position, r.mobile, r.name, r.status, r.centerId])).toEqual([
@@ -143,7 +159,7 @@ describe("createCampaign", () => {
     const log = await logs();
     expect(log).toHaveLength(1);
     expect(log[0]).toMatchObject({ action: "campaign.create", entity: "campaign", entityId: id, centerId: fx.miamiId });
-    expect(log[0].details).toEqual({ name: "عروض الترم", recipients: 2, media: "image" });
+    expect(log[0].details).toEqual({ name: "عروض الترم", recipients: 2, attachments: ["image"] });
   });
 
   it("re-checks the numbers on the server: a bad one smuggled past the browser is dropped, duplicates count once", async () => {
@@ -229,18 +245,67 @@ describe("createCampaign", () => {
       { ...MEDIA, kind: "sticker" },
       { ...MEDIA, fileName: "  " },
     ]) {
-      const err = await make({ media }).then(
+      // One bad attachment among good ones refuses them all.
+      const err = await make({ attachments: [MEDIA, media] }).then(
         () => null,
         (e: unknown) => e as ValidationError,
       );
       expect(err, JSON.stringify(media)).toBeInstanceOf(ValidationError);
-      expect(err!.fieldErrors?.media?.code).toBe("mediaInvalid");
+      expect(err!.fieldErrors?.attachments?.code).toBe("mediaInvalid");
     }
+    expect(await codeOf(make({ attachments: "nope" }))).toBe("invalid");
     // A PDF goes as a file.
     const { id } = await make({
-      media: { ...MEDIA, url: MEDIA.url.replace(".png", ".pdf"), kind: "file", mimetype: "application/pdf", fileName: "a.pdf" },
+      attachments: [{ ...MEDIA, url: MEDIA.url.replace(".png", ".pdf"), kind: "file", mimetype: "application/pdf", fileName: "a.pdf" }],
     });
-    expect((await fx.db.select().from(campaigns).where(eq(campaigns.id, id)))[0].mediaKind).toBe("file");
+    expect((await attachmentsOf(id))[0].kind).toBe("file");
+  });
+
+  it("keeps up to 5 attachments in the order given; a sixth is refused (tooManyAttachments)", async () => {
+    const five = [1, 2, 3, 4, 5].map((n) => ({ ...MEDIA, url: MEDIA.url.replace(".png", `-${n}.png`), fileName: `f${n}.png` }));
+    const { id } = await make({ attachments: five });
+    expect((await attachmentsOf(id)).map((a) => [a.position, a.fileName])).toEqual([
+      [0, "f1.png"],
+      [1, "f2.png"],
+      [2, "f3.png"],
+      [3, "f4.png"],
+      [4, "f5.png"],
+    ]);
+    const err = await make({ attachments: [...five, MEDIA] }).then(
+      () => null,
+      (e: unknown) => e as ValidationError,
+    );
+    expect(err!.fieldErrors?.attachments).toEqual({ code: "tooManyAttachments", params: { max: 5 } });
+    expect(await fx.db.select().from(campaigns)).toHaveLength(1);
+  });
+
+  it("the database keeps attachments to 5 per campaign, one per position, of a known kind; they go with the campaign", async () => {
+    const { id } = await make();
+    const add = (position: number, over: Record<string, unknown> = {}) =>
+      fx.db.insert(campaignAttachments).values({
+        campaignId: id,
+        centerId: fx.miamiId,
+        position,
+        kind: "image",
+        url: MEDIA.url,
+        mimetype: "image/png",
+        fileName: "a.png",
+        ...over,
+      });
+    await add(0);
+    await add(4);
+    await expect(add(0), "same position").rejects.toThrow();
+    await expect(add(5), "position 5").rejects.toThrow();
+    await expect(add(-1), "negative").rejects.toThrow();
+    await expect(add(1, { kind: "sticker" }), "kind").rejects.toThrow();
+    await expect(add(2, { centerId: fx.seoufId }), "another branch").rejects.toThrow();
+    await expect(
+      fx.db.update(campaignRecipients).set({ partsSent: -1 }).where(eq(campaignRecipients.campaignId, id)),
+      "parts_sent",
+    ).rejects.toThrow();
+    expect(await attachmentsOf(id)).toHaveLength(2);
+    await fx.db.delete(campaigns).where(eq(campaigns.id, id));
+    expect(await fx.db.select().from(campaignAttachments)).toHaveLength(0);
   });
 
   it("checks name and message", async () => {
@@ -309,7 +374,7 @@ describe("reading campaigns", () => {
 
   it("gets one campaign with 100 recipients a page, filterable by status; another branch's is not found", async () => {
     const many = Array.from({ length: 150 }, (_, i) => ({ mobile: `010${String(i).padStart(8, "0")}`, name: `n${i}` }));
-    const { id } = await make({ recipients: many, media: MEDIA });
+    const { id } = await make({ recipients: many, attachments: [MEDIA, { ...MEDIA, fileName: "second.png" }] });
     await fx.db
       .update(campaignRecipients)
       .set({ status: "failed", error: "not on WhatsApp" })
@@ -318,7 +383,8 @@ describe("reading campaigns", () => {
     const p1 = await getCampaign(fx.db, staffView, miami, id);
     expect(RECIPIENTS_PER_PAGE).toBe(100);
     expect(p1.recipients).toHaveLength(100);
-    expect(p1).toMatchObject({ page: 1, pageCount: 2, total: 150, filter: null, media: MEDIA });
+    expect(p1).toMatchObject({ page: 1, pageCount: 2, total: 150, filter: null });
+    expect(p1.attachments).toEqual([MEDIA, { ...MEDIA, fileName: "second.png" }]);
     expect(p1.recipients[0].mobile).toBe("01000000000");
     const p2 = await getCampaign(fx.db, staffView, miami, id, { page: 2 });
     expect(p2.recipients).toHaveLength(50);
@@ -539,7 +605,7 @@ describe("sendTestMessage", () => {
       fx.db,
       manager,
       miami,
-      { centerId: fx.miamiId, mobile: "1012345678", message: `أهلاً ${NAME_TOKENS.ar}، عندنا عرض`, media: null },
+      { centerId: fx.miamiId, mobile: "1012345678", message: `أهلاً ${NAME_TOKENS.ar}، عندنا عرض`, attachments: [] },
       { fetch: fn },
     );
     expect(calls).toHaveLength(1);
@@ -557,7 +623,7 @@ describe("sendTestMessage", () => {
       fx.db,
       manager,
       miami,
-      { centerId: fx.miamiId, mobile: "00966 50 123 4567", message: "Hi", media: null },
+      { centerId: fx.miamiId, mobile: "00966 50 123 4567", message: "Hi", attachments: [] },
       { fetch: fn },
     );
     expect(JSON.parse(String(calls[0].init.body))).toEqual({ chatId: "966501234567@c.us", text: "Hi" });
@@ -566,7 +632,7 @@ describe("sendTestMessage", () => {
   it("a foreign number without its code asks for the code; a bad one with a code is invalid there", async () => {
     const { fn, calls } = ok();
     const fieldOf = (mobile: string) =>
-      sendTestMessage(fx.db, manager, miami, { centerId: fx.miamiId, mobile, message: "Hi", media: null }, { fetch: fn }).then(
+      sendTestMessage(fx.db, manager, miami, { centerId: fx.miamiId, mobile, message: "Hi", attachments: [] }, { fetch: fn }).then(
         () => null,
         (e: unknown) => (e as ValidationError).fieldErrors,
       );
@@ -581,7 +647,7 @@ describe("sendTestMessage", () => {
       fx.db,
       manager,
       miami,
-      { centerId: fx.miamiId, mobile: "01012345678", message: "Hi {name}", media: MEDIA },
+      { centerId: fx.miamiId, mobile: "01012345678", message: "Hi {name}", attachments: [MEDIA] },
       { fetch: fn },
     );
     expect(calls[0].url).toBe(`${HYPERSENDER_BASE}/${INSTANCE}/send-image`);
@@ -594,13 +660,54 @@ describe("sendTestMessage", () => {
     });
   });
 
+  it("sends every part: the first attachment with the message as caption, then the others; each counts toward the pace", async () => {
+    const { fn, calls } = ok();
+    const PDF = { url: MEDIA.url.replace(".png", ".pdf"), kind: "file", mimetype: "application/pdf", fileName: "a.pdf" };
+    await sendTestMessage(
+      fx.db,
+      manager,
+      miami,
+      { centerId: fx.miamiId, mobile: "01012345678", message: "Hi {name}", attachments: [MEDIA, PDF] },
+      { fetch: fn },
+    );
+    expect(calls.map((c) => c.url.split("/").pop())).toEqual(["send-image", "send-file"]);
+    expect(JSON.parse(String(calls[0].init.body))).toMatchObject({ chatId: "201012345678@c.us", caption: "Hi تجربة" });
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({
+      chatId: "201012345678@c.us",
+      url: PDF.url,
+      mimetype: "application/pdf",
+      fileName: "a.pdf",
+    });
+    expect(await fx.db.select().from(campaignSends).where(eq(campaignSends.centerId, fx.miamiId))).toHaveLength(2);
+    expect(await logs()).toHaveLength(1);
+  });
+
+  it("a test whose parts don't fit in this minute's pace is tooManyTests; an empty minute always takes one", async () => {
+    await fx.db.update(whatsappConnections).set({ perMinute: 2 }).where(eq(whatsappConnections.centerId, fx.miamiId));
+    const { fn, calls } = ok();
+    const send = (n: number) =>
+      sendTestMessage(
+        fx.db,
+        manager,
+        miami,
+        { centerId: fx.miamiId, mobile: "01012345678", message: "Hi", attachments: Array.from({ length: n }, () => MEDIA) },
+        { fetch: fn },
+      );
+    await send(3); // 3 parts, more than the pace, but nothing else this minute
+    expect(calls).toHaveLength(3);
+    await fx.db.delete(campaignSends);
+    await send(1);
+    expect(await codeOf(send(2))).toBe("tooManyTests"); // 1 + 2 > 2
+    expect(calls).toHaveLength(4);
+  });
+
   it("a refused send is whatsAppSendFailed with Hypersender's message, never the token", async () => {
     const { fn } = fakeFetch(422, { message: `Number not on WhatsApp (${TOKEN})` });
     const err = await sendTestMessage(
       fx.db,
       manager,
       miami,
-      { centerId: fx.miamiId, mobile: "01012345678", message: "Hi", media: null },
+      { centerId: fx.miamiId, mobile: "01012345678", message: "Hi", attachments: [] },
       { fetch: fn },
     ).then(
       () => null,
@@ -617,26 +724,19 @@ describe("sendTestMessage", () => {
     await fx.db.update(whatsappConnections).set({ perMinute: 2 }).where(eq(whatsappConnections.centerId, fx.miamiId));
     const { fn, calls } = ok();
     const send = () =>
-      sendTestMessage(fx.db, manager, miami, { centerId: fx.miamiId, mobile: "01012345678", message: "Hi", media: null }, { fetch: fn });
+      sendTestMessage(fx.db, manager, miami, { centerId: fx.miamiId, mobile: "01012345678", message: "Hi", attachments: [] }, { fetch: fn });
     await send();
     await send();
     expect(await codeOf(send())).toBe("tooManyTests");
     expect(calls).toHaveLength(2);
 
     // Older than a minute: no longer counted.
-    await fx.db
-      .update(activityLog)
-      .set({ createdAt: sql`now() - interval '61 seconds'` })
-      .where(eq(activityLog.action, "campaign.test"));
+    await fx.db.update(campaignSends).set({ sentAt: sql`now() - interval '61 seconds'` });
     await send();
     expect(calls).toHaveLength(3);
 
     // A campaign message handed to WhatsApp this minute counts too.
-    const { id } = await make();
-    await fx.db
-      .update(campaignRecipients)
-      .set({ status: "queued", queuedAt: new Date() })
-      .where(and(eq(campaignRecipients.campaignId, id), eq(campaignRecipients.mobile, "01012345678")));
+    await fx.db.insert(campaignSends).values({ centerId: fx.miamiId, sentAt: new Date() });
     expect(await codeOf(send())).toBe("tooManyTests");
     expect(calls).toHaveLength(3);
   });
@@ -644,7 +744,7 @@ describe("sendTestMessage", () => {
   it("checks the number, the permission, the branch and the connection, and sends nothing then", async () => {
     const { fn, calls } = ok();
     const send = (actor: Actor, scope: CenterScope, over: Record<string, unknown> = {}) =>
-      sendTestMessage(fx.db, actor, scope, { centerId: fx.miamiId, mobile: "01012345678", message: "Hi", media: null, ...over }, { fetch: fn });
+      sendTestMessage(fx.db, actor, scope, { centerId: fx.miamiId, mobile: "01012345678", message: "Hi", attachments: [], ...over }, { fetch: fn });
 
     const bad = await send(manager, miami, { mobile: "0223456789" }).then(
       () => null,
@@ -654,7 +754,11 @@ describe("sendTestMessage", () => {
     await expect(send(staffEdit, miami)).rejects.toBeInstanceOf(ForbiddenError);
     await expect(send(owner, all)).rejects.toBeInstanceOf(ForbiddenError);
     await expect(send(owner, seouf)).rejects.toBeInstanceOf(NotFoundError);
-    expect(await codeOf(send(manager, miami, { media: { ...MEDIA, url: "https://x.example.com/a.png" } }))).toBe("invalid");
+    expect(await codeOf(send(manager, miami, { attachments: [{ ...MEDIA, url: "https://x.example.com/a.png" }] }))).toBe("invalid");
+    const six = Array.from({ length: 6 }, () => MEDIA);
+    expect((await send(manager, miami, { attachments: six }).then(() => null, (e: unknown) => e as ValidationError))!.fieldErrors).toEqual({
+      attachments: { code: "tooManyAttachments", params: { max: 5 } },
+    });
     await fx.db.delete(whatsappConnections);
     expect(await codeOf(send(manager, miami))).toBe("whatsAppNotConnected");
     expect(calls).toHaveLength(0);

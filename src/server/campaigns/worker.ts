@@ -1,14 +1,23 @@
 import "server-only";
 import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { db as appDb } from "@/db/client";
-import { campaignRecipients, campaigns, centers, whatsappConnections, type CampaignPauseReason } from "@/db/schema";
+import {
+  campaignAttachments,
+  campaignRecipients,
+  campaignSends,
+  campaigns,
+  centers,
+  whatsappConnections,
+  type CampaignPauseReason,
+} from "@/db/schema";
 import type { Db } from "@/db/types";
 import { personalize } from "@/lib/campaigns/message";
+import { campaignParts, type CampaignPart } from "@/lib/campaigns/parts";
 import { siteUrl } from "@/lib/site-url";
 import { isUuid } from "@/lib/uuid";
 import { logServerError } from "../log";
 import { pauseSendingCampaigns } from "./auto-pause";
-import { chatIdFor, type Hypersender } from "../whatsapp/hypersender";
+import { chatIdFor, sendPart, type Hypersender } from "../whatsapp/hypersender";
 import { loadSender } from "../whatsapp/connections";
 
 /**
@@ -17,7 +26,9 @@ import { loadSender } from "../whatsapp/connections";
  * response and, while work remains, wakes itself again through `kickWorker`.
  *
  * A number is claimed (`sending`) before its send, so it is never sent twice: a claim left
- * behind by a send that died is failed for a person to check, never resent.
+ * behind by a send that died is failed for a person to check, never resent. With attachments a
+ * number gets several messages (parts); `parts_sent` is stamped after each one WhatsApp takes,
+ * so a resumed send starts at the next part and no part goes twice.
  */
 
 /** One batch's working time, counted from the worker route's entry (`maxDuration` is 60 s). */
@@ -35,6 +46,8 @@ const INTERRUPTED_AFTER_MS = 2 * 60 * 1000;
 const NO_RESULT = "no result from WhatsApp";
 const INTERRUPTED = "sending was interrupted — check this number by hand";
 const MINUTE_MS = 60_000;
+/** The send log keeps this much; the pace only reads the last minute. */
+const SEND_LOG_KEEP_MS = 60 * 60 * 1000;
 /** Refused sends in a row (no success between) after which a campaign pauses itself. */
 export const MAX_REFUSALS_IN_A_ROW = 5;
 /** How long `kickWorker` waits for the worker route's 202. */
@@ -51,7 +64,7 @@ export type WorkerDeps = {
 };
 
 export type WorkerBatchResult = {
-  /** Messages handed to WhatsApp in this batch. */
+  /** Messages handed to WhatsApp in this batch (each attachment counts). */
   sent: number;
   /** Work remains for the branch. */
   more: boolean;
@@ -129,6 +142,9 @@ async function autoPause(db: Db, centerId: string, reason: CampaignPauseReason, 
  * resent) and a queued message with no result a day after it was queued.
  */
 async function giveUpStale(db: Db, centerId: string, at: Date): Promise<void> {
+  await db
+    .delete(campaignSends)
+    .where(and(eq(campaignSends.centerId, centerId), lt(campaignSends.sentAt, new Date(at.getTime() - SEND_LOG_KEEP_MS))));
   const ofBranch = eq(campaignRecipients.centerId, centerId);
   await db
     .update(campaignRecipients)
@@ -264,12 +280,10 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
       for (;;) {
         const t = now().getTime();
         const recent = await db
-          .select({ at: campaignRecipients.queuedAt })
-          .from(campaignRecipients)
-          .where(
-            and(eq(campaignRecipients.centerId, centerId), gt(campaignRecipients.queuedAt, new Date(t - MINUTE_MS))),
-          )
-          .orderBy(desc(campaignRecipients.queuedAt))
+          .select({ at: campaignSends.sentAt })
+          .from(campaignSends)
+          .where(and(eq(campaignSends.centerId, centerId), gt(campaignSends.sentAt, new Date(t - MINUTE_MS))))
+          .orderBy(desc(campaignSends.sentAt))
           .limit(perMinute);
         let next = t;
         if (recent[0]?.at) next = Math.max(next, recent[0].at.getTime() + intervalMs);
@@ -281,23 +295,37 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
       }
     };
 
+    /** Logs one message handed to WhatsApp (sent or refused) for the pace. */
+    const logSend = (at: Date) => db.insert(campaignSends).values({ centerId, sentAt: at });
+    const attachmentsCache = new Map<string, Parameters<typeof campaignParts>[1]>();
+    const attachmentsFor = async (campaignId: string) => {
+      let list = attachmentsCache.get(campaignId);
+      if (!list) {
+        list = await db
+          .select({
+            kind: campaignAttachments.kind,
+            url: campaignAttachments.url,
+            mimetype: campaignAttachments.mimetype,
+            fileName: campaignAttachments.fileName,
+          })
+          .from(campaignAttachments)
+          .where(eq(campaignAttachments.campaignId, campaignId))
+          .orderBy(asc(campaignAttachments.position));
+        attachmentsCache.set(campaignId, list);
+      }
+      return list;
+    };
+
     let sent = 0;
     let backoff = false;
-    /** Refused sends in a row for `refusedIn`, with no success between them. */
+    /** Refused numbers in a row for `refusedIn`, with no success between them. */
     let refusals = 0;
     let refusedIn: string | null = null;
-    while (now().getTime() <= lastCallAt) {
+    sending: while (now().getTime() <= lastCallAt) {
       if (!(await waitForSlot())) break;
 
       const [campaign] = await db
-        .select({
-          id: campaigns.id,
-          message: campaigns.message,
-          mediaUrl: campaigns.mediaUrl,
-          mediaKind: campaigns.mediaKind,
-          mediaMimetype: campaigns.mediaMimetype,
-          mediaName: campaigns.mediaName,
-        })
+        .select({ id: campaigns.id, message: campaigns.message })
         .from(campaigns)
         .where(and(eq(campaigns.centerId, centerId), eq(campaigns.status, "sending"), recipientIn("'pending'")))
         .orderBy(asc(campaigns.startedAt), asc(campaigns.createdAt), asc(campaigns.id))
@@ -323,60 +351,88 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
             sql`EXISTS (SELECT 1 FROM ${campaigns} WHERE ${campaigns.id} = ${campaign.id} AND ${campaigns.status} = 'sending')`,
           ),
         )
-        .returning({ id: campaignRecipients.id, mobile: campaignRecipients.mobile, name: campaignRecipients.name });
+        .returning({
+          id: campaignRecipients.id,
+          mobile: campaignRecipients.mobile,
+          name: campaignRecipients.name,
+          partsSent: campaignRecipients.partsSent,
+        });
       if (!recipient) break;
       const claimed = and(eq(campaignRecipients.id, recipient.id), eq(campaignRecipients.status, "sending"));
+      /** Not sent (or not all of it): back in line, keeping the parts already sent. */
+      const release = () => db.update(campaignRecipients).set({ status: "pending", queuedAt: null }).where(claimed);
 
       // A throw here leaves the claim: it is failed as interrupted later, never resent.
-      const text = personalize(campaign.message, recipient.name);
+      const parts: CampaignPart[] = campaignParts(
+        personalize(campaign.message, recipient.name),
+        await attachmentsFor(campaign.id),
+      );
       const chatId = chatIdFor(recipient.mobile);
-      const result =
-        campaign.mediaUrl && campaign.mediaKind && campaign.mediaMimetype && campaign.mediaName
-          ? await client.sendMedia(
-              campaign.mediaKind,
-              chatId,
-              { url: campaign.mediaUrl, mimetype: campaign.mediaMimetype, fileName: campaign.mediaName },
-              text,
-            )
-          : await client.sendText(chatId, text);
 
-      if (result.ok) {
-        sent++;
-        refusals = 0;
+      for (let k = recipient.partsSent; k < parts.length; k++) {
+        // Each part takes its own slot of the pace; one that doesn't fit in this batch waits
+        // for the next one (the number goes back in line and resumes at this part).
+        if (k > recipient.partsSent && (now().getTime() > lastCallAt || !(await waitForSlot()))) {
+          await release();
+          break sending;
+        }
+        const callAt = now();
+        const result = await sendPart(client, chatId, parts[k]);
+
+        if (result.ok) {
+          sent++;
+          refusals = 0;
+          await logSend(callAt);
+          const last = k + 1 === parts.length;
+          const [still] = await db
+            .update(campaignRecipients)
+            .set(
+              last
+                ? {
+                    status: "queued",
+                    partsSent: k + 1,
+                    queuedUuid: result.queuedUuid,
+                    queuedAt: now(),
+                    attempts: sql`${campaignRecipients.attempts} + 1`,
+                  }
+                : { partsSent: k + 1, queuedUuid: result.queuedUuid, queuedAt: now() },
+            )
+            .where(claimed)
+            .returning({ id: campaignRecipients.id });
+          // The claim was taken away mid-send (failed as interrupted): no further part goes.
+          if (!still) break;
+          continue;
+        }
+        if (result.auth || result.retry) {
+          await release();
+          if (result.auth) {
+            await autoPause(db, centerId, "whatsappAuth");
+            return { ...paused, sent };
+          }
+          backoff = true; // rate-limited or down: the next batch waits longer
+          break sending;
+        }
+        // Refused: it was handed over, so it counts toward the pace; the rest of this number's
+        // parts aren't sent.
+        await logSend(callAt);
         await db
           .update(campaignRecipients)
           .set({
-            status: "queued",
-            queuedUuid: result.queuedUuid,
-            queuedAt: now(),
+            status: "failed",
+            error: parts.length > 1 ? `${result.error} — stopped after ${k} of ${parts.length} messages` : result.error,
             attempts: sql`${campaignRecipients.attempts} + 1`,
           })
           .where(claimed);
-        continue;
-      }
-      if (result.auth || result.retry) {
-        // Not sent: back in line.
-        await db.update(campaignRecipients).set({ status: "pending", queuedAt: null }).where(claimed);
-        if (result.auth) {
-          await autoPause(db, centerId, "whatsappAuth");
-          return { ...paused, sent };
+        refusals = refusedIn === campaign.id ? refusals + 1 : 1;
+        refusedIn = campaign.id;
+        if (refusals >= MAX_REFUSALS_IN_A_ROW) {
+          // Something is wrong with this list or this message: a person should look first. The
+          // refused numbers stay failed; the branch's other campaigns carry on.
+          await autoPause(db, centerId, "repeatedRefusals", campaign.id);
+          refusals = 0;
+          refusedIn = null;
         }
-        backoff = true; // rate-limited or down: the next batch waits longer
         break;
-      }
-      // Refused (its claim time stays: it counts toward the pace).
-      await db
-        .update(campaignRecipients)
-        .set({ status: "failed", error: result.error, attempts: sql`${campaignRecipients.attempts} + 1` })
-        .where(claimed);
-      refusals = refusedIn === campaign.id ? refusals + 1 : 1;
-      refusedIn = campaign.id;
-      if (refusals >= MAX_REFUSALS_IN_A_ROW) {
-        // Something is wrong with this list or this message: a person should look first. The
-        // refused numbers stay failed; the branch's other campaigns carry on.
-        await autoPause(db, centerId, "repeatedRefusals", campaign.id);
-        refusals = 0;
-        refusedIn = null;
       }
     }
 
