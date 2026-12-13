@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, Menu, ipcMain, screen, session, shell } = require("electron");
+const { app, BrowserWindow, Menu, ipcMain, net, screen, session, shell } = require("electron");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
@@ -8,11 +8,17 @@ const configStore = require("./lib/config");
 const { isAllowedUrl, isExternalAllowed } = require("./lib/origin");
 const { validatePrintOptions } = require("./lib/print-options");
 const { checkAddress } = require("./lib/check-address");
+const { parseAddress } = require("./lib/address");
 const { isPermissionAllowed } = require("./lib/permissions");
 
 const APP_TITLE = "سنتر صقر";
 const START_PATH = "/ar/admin";
 const ADDRESS_ERROR = "العنوان ده مش بيرد. اتأكد منه وجرّب تاني.";
+const INSECURE_ERROR = "العنوان لازم يبدأ بـ https.";
+const PRINTER_ERROR = "الطابعة دي مش موجودة.";
+const PRINT_GAP_MS = 3000;
+const CRASH_WINDOW_MS = 60000;
+const CRASH_LIMIT = 3;
 const ICON = path.join(__dirname, "assets", "icon.ico");
 const OFFLINE_PAGE = path.join(__dirname, "pages", "offline.html");
 const SETTINGS_PAGE = path.join(__dirname, "pages", "settings.html");
@@ -26,6 +32,13 @@ let mainWindow = null;
 let settingsWindow = null;
 /** The last page of the site the main window showed or tried to show; the offline page returns here. */
 let lastUrl = null;
+/** Set after an address change: clear the back/forward history once the new site has loaded. */
+let clearHistoryOnLoad = false;
+/** When the main window's renderer crashed recently, for the backoff. */
+let crashTimes = [];
+let crashTimer = null;
+let printing = false;
+let lastPrintEnd = 0;
 
 function startUrl() {
   return config.url + START_PATH;
@@ -50,12 +63,12 @@ function openExternal(url) {
 
 // ---------- Window size and position ----------
 
+/** The saved window must overlap its display and keep its title bar below the top of the work area. */
 function isOnSomeDisplay(bounds) {
-  return screen.getAllDisplays().some(({ workArea: a }) => {
-    const w = Math.min(a.x + a.width, bounds.x + bounds.width) - Math.max(a.x, bounds.x);
-    const h = Math.min(a.y + a.height, bounds.y + bounds.height) - Math.max(a.y, bounds.y);
-    return w >= 100 && h >= 100;
-  });
+  const { workArea: a } = screen.getDisplayMatching(bounds);
+  const w = Math.min(a.x + a.width, bounds.x + bounds.width) - Math.max(a.x, bounds.x);
+  const h = Math.min(a.y + a.height, bounds.y + bounds.height) - Math.max(a.y, bounds.y);
+  return w >= 100 && h >= 100 && bounds.y >= a.y;
 }
 
 function saveWindowState() {
@@ -72,13 +85,19 @@ function saveWindowState() {
 
 // ---------- Main window ----------
 
+function mainAlive() {
+  return !!mainWindow && !mainWindow.isDestroyed();
+}
+
 function showOffline(failedUrl) {
+  if (!mainAlive()) return;
   if (failedUrl && isAllowedUrl(failedUrl, config.url)) lastUrl = failedUrl;
   const target = lastUrl && isAllowedUrl(lastUrl, config.url) ? lastUrl : startUrl();
   mainWindow.loadFile(OFFLINE_PAGE, { query: { target } }).catch(() => {});
 }
 
 function loadSite(url) {
+  if (!mainAlive()) return;
   lastUrl = url;
   mainWindow.loadURL(url).catch(() => {
     // did-fail-load shows the offline page.
@@ -148,8 +167,24 @@ function createMainWindow() {
     if (validatedUrl && validatedUrl.startsWith("file:")) return;
     showOffline(validatedUrl);
   });
+  contents.on("did-finish-load", () => {
+    if (clearHistoryOnLoad && isAllowedUrl(contents.getURL(), config.url)) {
+      clearHistoryOnLoad = false;
+      contents.navigationHistory.clear();
+    }
+  });
   contents.on("render-process-gone", (_e, details) => {
-    if (details.reason !== "clean-exit") loadSite(lastUrl || startUrl());
+    if (details.reason === "clean-exit" || !mainAlive()) return;
+    const now = Date.now();
+    crashTimes = crashTimes.filter((t) => now - t < CRASH_WINDOW_MS).concat(now);
+    clearTimeout(crashTimer);
+    if (crashTimes.length >= CRASH_LIMIT) {
+      // Crashing again and again: stop reloading and let the offline page retry slowly.
+      showOffline(lastUrl);
+      return;
+    }
+    // Back off 1 s, then 2 s, before reloading.
+    crashTimer = setTimeout(() => loadSite(lastUrl || startUrl()), 1000 * 2 ** (crashTimes.length - 1));
   });
 
   mainWindow.on("close", saveWindowState);
@@ -245,13 +280,26 @@ function registerIpc() {
     const checked = validatePrintOptions(options);
     if (!checked.ok) return { ok: false, error: checked.error };
 
+    // One print at a time, and at least 3 s after the last one finished.
+    if (printing || Date.now() - lastPrintEnd < PRINT_GAP_MS) return { ok: false, error: "busy" };
+
     const silent = checked.value.silent && !!config.printer;
     const printOptions = { silent, copies: checked.value.copies, printBackground: true };
     if (silent) printOptions.deviceName = config.printer;
+    printing = true;
     return new Promise((resolve) => {
-      event.sender.print(printOptions, (success, failureReason) => {
-        resolve(success ? { ok: true } : { ok: false, error: failureReason || "print failed" });
-      });
+      const done = (result) => {
+        printing = false;
+        lastPrintEnd = Date.now();
+        resolve(result);
+      };
+      try {
+        event.sender.print(printOptions, (success, failureReason) => {
+          done(success ? { ok: true } : { ok: false, error: failureReason || "print failed" });
+        });
+      } catch {
+        done({ ok: false, error: "print failed" });
+      }
     });
   });
 
@@ -269,44 +317,63 @@ function registerIpc() {
   ipcMain.handle("settings:save", async (event, input) => {
     if (!isFromSettings(event)) return { ok: false, error: "forbidden" };
     if (!input || typeof input !== "object") return { ok: false, error: ADDRESS_ERROR };
+    const address = parseAddress(input.url);
+    if (!address.ok) return { ok: false, error: address.reason === "insecure" ? INSECURE_ERROR : ADDRESS_ERROR };
     const printer = input.printer;
     if (printer !== null && (typeof printer !== "string" || printer.length > 512)) {
-      return { ok: false, error: "الطابعة دي مش موجودة." };
+      return { ok: false, error: PRINTER_ERROR };
     }
     if (printer && printer !== config.printer) {
       const printers = await listPrinters();
-      if (!printers.some((p) => p.name === printer)) return { ok: false, error: "الطابعة دي مش موجودة." };
+      if (!printers.some((p) => p.name === printer)) return { ok: false, error: PRINTER_ERROR };
     }
 
-    const result = await checkAddress(input.url);
-    if (!result.ok) return { ok: false, error: ADDRESS_ERROR };
+    // A printer-only change keeps the address, so there is nothing to check.
+    const changed = address.url !== config.url;
+    if (changed) {
+      const result = await checkAddress(address.url, { fetchImpl: (url, init) => net.fetch(url, init) });
+      if (!result.ok) {
+        return { ok: false, error: result.reason === "insecure" ? INSECURE_ERROR : ADDRESS_ERROR };
+      }
+    }
 
-    const changed = result.url !== config.url;
     config = configStore.saveConfig(configPath, {
-      url: result.url,
-      recentUrls: configStore.withRecent(config.recentUrls, result.url),
+      url: address.url,
+      recentUrls: configStore.withRecent(config.recentUrls, address.url),
       printer: printer || null,
     });
-    if (changed && mainWindow && !mainWindow.isDestroyed()) loadSite(startUrl());
+    if (changed && mainAlive()) {
+      clearHistoryOnLoad = true;
+      crashTimes = [];
+      loadSite(startUrl());
+    }
     return { ok: true, url: config.url };
   });
 }
 
 // ---------- App-wide rules ----------
 
+function isSettingsContents(contents) {
+  return !!settingsWindow && !settingsWindow.isDestroyed() && settingsWindow.webContents === contents;
+}
+
 function hardenWebContents(contents) {
   contents.on("will-attach-webview", (event) => event.preventDefault());
   contents.on("will-navigate", (event, url) => {
+    // The settings page never navigates anywhere.
+    if (isSettingsContents(contents)) return event.preventDefault();
     if (isAllowedUrl(url, config.url)) return;
     event.preventDefault();
     openExternal(url);
   });
-  contents.on("will-redirect", (event, url) => {
-    if (isAllowedUrl(url, config.url)) return;
+  contents.on("will-redirect", (event) => {
+    if (isSettingsContents(contents)) return event.preventDefault();
+    if (!event.isMainFrame || isAllowedUrl(event.url, config.url)) return;
     event.preventDefault();
-    openExternal(url);
+    openExternal(event.url);
   });
   contents.setWindowOpenHandler(({ url }) => {
+    if (isSettingsContents(contents)) return { action: "deny" };
     if (isAllowedUrl(url, config.url)) openChildWindow(url);
     else openExternal(url);
     return { action: "deny" };
@@ -337,7 +404,15 @@ function restrictPermissions() {
 
 // ---------- Start ----------
 
-if (!app.requestSingleInstanceLock()) {
+const DEBUG_SWITCHES = ["remote-debugging-port", "inspect", "inspect-brk"];
+const debugRequested =
+  DEBUG_SWITCHES.some((name) => app.commandLine.hasSwitch(name)) ||
+  process.argv.some((arg) => /^--(remote-debugging-port|inspect|inspect-brk)(=|$)/i.test(arg));
+
+if (app.isPackaged && debugRequested) {
+  // A packaged build never runs with a debugger attached.
+  app.exit(1);
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => {

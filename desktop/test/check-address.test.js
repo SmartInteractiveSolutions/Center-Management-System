@@ -66,7 +66,36 @@ test("a bad URL is refused without any request", async () => {
   for (const bad of ["", "javascript:alert(1)", "file:///C:/x", "http://", "ftp://example.com", 42]) {
     const fetchImpl = fakeFetch(200);
     const result = await checkAddress(bad, { fetchImpl });
-    assert.deepEqual(result, { ok: false, reason: "invalid-url" }, `input=${String(bad)}`);
+    assert.deepEqual(result, { ok: false, reason: "invalid" }, `input=${String(bad)}`);
     assert.equal(fetchImpl.calls.length, 0);
   }
+});
+
+test("plain http to a public host is refused as insecure without any request", async () => {
+  for (const bad of ["http://example.com", "http://localhost.evil.com", "http://10.example.com"]) {
+    const fetchImpl = fakeFetch(200);
+    const result = await checkAddress(bad, { fetchImpl });
+    assert.deepEqual(result, { ok: false, reason: "insecure" }, `input=${bad}`);
+    assert.equal(fetchImpl.calls.length, 0);
+  }
+});
+
+test("no cookies are sent and the response body is cancelled", async () => {
+  let cancelled = false;
+  let init;
+  const fetchImpl = async (_url, i) => {
+    init = i;
+    return {
+      status: 200,
+      body: {
+        cancel: async () => {
+          cancelled = true;
+        },
+      },
+    };
+  };
+  const result = await checkAddress("https://example.com", { fetchImpl });
+  assert.equal(result.ok, true);
+  assert.equal(init.credentials, "omit");
+  assert.equal(cancelled, true);
 });

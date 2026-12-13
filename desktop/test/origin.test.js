@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const { isAllowedUrl, isExternalAllowed } = require("../lib/origin");
-const { normalizeAddress } = require("../lib/address");
+const { normalizeAddress, parseAddress } = require("../lib/address");
 
 const SITE = "https://saqr-educational-center.vercel.app";
 
@@ -51,4 +51,27 @@ test("addresses normalize to an http(s) origin", () => {
   assert.equal(normalizeAddress("https://user:pass@example.com"), null);
   assert.equal(normalizeAddress(""), null);
   assert.equal(normalizeAddress(null), null);
+});
+
+test("look-alike local names are not treated as local", () => {
+  // Without a scheme they get https://, never http://.
+  assert.equal(normalizeAddress("localhost.evil.com"), "https://localhost.evil.com");
+  assert.equal(normalizeAddress("10.example.com"), "https://10.example.com");
+  assert.equal(normalizeAddress("127.0.0.1.evil.com"), "https://127.0.0.1.evil.com");
+  // With http:// they are refused as insecure.
+  assert.deepEqual(parseAddress("http://localhost.evil.com"), { ok: false, reason: "insecure" });
+  assert.deepEqual(parseAddress("http://10.example.com"), { ok: false, reason: "insecure" });
+});
+
+test("http is allowed only for loopback and private addresses", () => {
+  assert.deepEqual(parseAddress("http://example.com"), { ok: false, reason: "insecure" });
+  assert.deepEqual(parseAddress("http://172.32.0.1"), { ok: false, reason: "insecure" });
+  assert.deepEqual(parseAddress("http://8.8.8.8"), { ok: false, reason: "insecure" });
+  assert.deepEqual(parseAddress("http://192.168.1.5:3000"), { ok: true, url: "http://192.168.1.5:3000" });
+  assert.deepEqual(parseAddress("localhost:3000"), { ok: true, url: "http://localhost:3000" });
+  assert.deepEqual(parseAddress("http://127.0.0.1:3000/x"), { ok: true, url: "http://127.0.0.1:3000" });
+  assert.deepEqual(parseAddress("http://10.0.0.7"), { ok: true, url: "http://10.0.0.7" });
+  assert.deepEqual(parseAddress("http://172.16.4.2:8080"), { ok: true, url: "http://172.16.4.2:8080" });
+  assert.deepEqual(parseAddress("http://[::1]:3000"), { ok: true, url: "http://[::1]:3000" });
+  assert.deepEqual(parseAddress("https://example.com"), { ok: true, url: "https://example.com" });
 });

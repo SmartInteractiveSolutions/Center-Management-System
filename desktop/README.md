@@ -33,7 +33,8 @@ Press **Ctrl+Shift+S** in the app to open the settings window:
 - **Address**: the platform's address. It defaults to `https://saqr-educational-center.vercel.app`;
   recent addresses are listed underneath. Before saving, the app checks that `<address>/ar/login`
   answers 200 within 5 seconds. If not, it shows «العنوان ده مش بيرد. اتأكد منه وجرّب تاني.» and keeps
-  the old address.
+  the old address. Addresses must use https://, except local and private-network ones such as
+  `http://localhost:3000` or `http://192.168.1.5:3000`. Changing only the printer skips the check.
 - **Printer**: the printer for direct (silent) printing, chosen from the installed printers.
 
 Settings live in `%APPDATA%\سنتر صقر\config.json` (`{ url, recentUrls, printer }`); the window size
