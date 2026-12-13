@@ -71,13 +71,6 @@
       "when": 1796998496321,
       "tag": "0009_social_links",
       "breakpoints": true
-    },
-    {
-      "idx": 10,
-      "version": "7",
-      "when": 1797180560435,
-      "tag": "0010_campaigns",
-      "breakpoints": true
     }
   ]
 }
