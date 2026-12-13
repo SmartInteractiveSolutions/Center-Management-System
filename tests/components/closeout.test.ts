@@ -11,6 +11,7 @@ describe("close-out", () => {
     const built = (area: string) => ACCESS_TABLE.find((r) => r.area === area)?.built;
     expect(built("students")).toBe(true);
     expect(built("parents")).toBe(true);
+    expect(built("campaigns")).toBe(true);
     expect(
       ACCESS_TABLE.filter((r) => !r.built).map((r) => r.area).sort(),
     ).toEqual(["activityLog", "attendance", "attendanceReports", "exams", "financialReports", "payments"]);

@@ -156,6 +156,9 @@ describe.skipIf(!BASE)(
           "admin/branches",
           "admin/settings",
           "admin/new-term",
+          "admin/campaigns",
+          "admin/campaigns/new",
+          "admin/campaigns/some-id",
           "admin/account/password",
         ];
         for (const area of signedOutPaths) {
