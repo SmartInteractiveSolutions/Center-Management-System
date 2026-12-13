@@ -86,6 +86,8 @@
       "menu": "Account menu: {name}",
       "changePassword": "Change password",
       "website": "Center website",
+      "desktopApp": "Download the desktop app",
+      "desktopAppNote": "For Windows",
       "signOut": "Sign out",
       "signOutFailed": "Couldn't sign you out. Try again."
     },

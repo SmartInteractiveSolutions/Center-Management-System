@@ -86,6 +86,8 @@
       "menu": "قائمة الحساب: {name}",
       "changePassword": "غيّر كلمة المرور",
       "website": "موقع السنتر",
+      "desktopApp": "نزّل تطبيق الكمبيوتر",
+      "desktopAppNote": "للويندوز",
       "signOut": "اخرج من الحساب",
       "signOutFailed": "معرفناش نخرّجك من الحساب، جرّب تاني."
     },

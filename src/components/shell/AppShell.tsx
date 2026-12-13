@@ -3,6 +3,7 @@ import { db } from "@/db/client";
 import type { Locale } from "@/i18n/config";
 import { getDictionary, type Dictionary } from "@/i18n/get-dictionary";
 import { localName } from "@/i18n/local-name";
+import { parseDesktopAppUrl } from "@/lib/desktop-app";
 import { can } from "@/lib/permissions";
 import { isAllCentersRole } from "@/lib/roles";
 import type { Actor } from "@/server/actor";
@@ -29,6 +30,9 @@ export async function AppShell({ actor, locale, children }: AppShellProps) {
   const dict = await getDictionary(locale);
   const branch = await loadBranchArea(actor, dict, locale);
   const groups = visibleNav(actor);
+  // Read at request time: the shell renders after requireArea() read the session cookie.
+  // Only the checked URL and its version reach the client.
+  const desktopApp = parseDesktopAppUrl(process.env.DESKTOP_APP_URL);
 
   const searchEntries: SearchEntry[] = groups.flatMap((g) =>
     g.items.map((i) => ({
@@ -68,6 +72,7 @@ export async function AppShell({ actor, locale, children }: AppShellProps) {
         <TopBar
           name={actor.name}
           login={actor.email ?? actor.username}
+          desktopApp={desktopApp}
           searchEntries={searchEntries}
           soonLabel={dict.nav.soon}
           canSearchStudents={can(actor, "students.view")}

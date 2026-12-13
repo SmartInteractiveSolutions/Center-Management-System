@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, ExternalLink, KeyRound, LogOut, UserRound } from "lucide-react";
+import { ChevronDown, Download, ExternalLink, KeyRound, LogOut, UserRound } from "lucide-react";
 import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
 import { useTransition } from "react";
@@ -17,15 +17,19 @@ import {
 import { dirOf, localizePath } from "@/i18n/config";
 import { useI18n } from "@/i18n/I18nProvider";
 import { interpolate } from "@/i18n/interpolate";
+import type { DesktopApp } from "@/lib/desktop-app";
+import { useInDesktopApp } from "./useInDesktopApp";
 
 interface UserMenuProps {
   name: string;
   /** What the user signs in with: their email, or their username when they have none. */
   login: string;
+  /** The Windows installer, read and checked on the server; null leaves the download out. */
+  desktopApp: DesktopApp | null;
 }
 
-/** Avatar button with the account actions: change password and sign out. */
-export function UserMenu({ name, login }: UserMenuProps) {
+/** Avatar button with the account actions: change password, the website, the desktop app and sign out. */
+export function UserMenu({ name, login, desktopApp }: UserMenuProps) {
   const { locale, t } = useI18n();
   const [pending, startTransition] = useTransition();
   const initial = Array.from(name.trim())[0];
@@ -83,6 +87,7 @@ export function UserMenu({ name, login }: UserMenuProps) {
             {t.account.website}
           </a>
         </DropdownMenuItem>
+        {desktopApp && <DesktopAppItem app={desktopApp} />}
         <DropdownMenuSeparator />
         <DropdownMenuItem variant="destructive" disabled={pending} onSelect={signOut}>
           <LogOut aria-hidden className="rtl:rotate-180" />
@@ -90,5 +95,35 @@ export function UserMenu({ name, login }: UserMenuProps) {
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/**
+ * The installer download, left out inside the desktop app itself. It mounts only when the
+ * menu opens (the menu's content is not in the server HTML), so it never hydrates: its
+ * first render already reads `window.saqrDesktop`, and the item never flashes in then out.
+ */
+function DesktopAppItem({ app }: { app: DesktopApp }) {
+  const { t } = useI18n();
+  const inApp = useInDesktopApp();
+  if (inApp) return null;
+  return (
+    <DropdownMenuItem asChild>
+      <a href={app.url} download>
+        <Download aria-hidden />
+        <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5">
+          {t.account.desktopApp}
+          <span className="ms-auto text-xs text-muted-foreground">
+            {t.account.desktopAppNote}
+            {app.version && (
+              <>
+                {" "}
+                <bdi dir="ltr">{app.version}</bdi>
+              </>
+            )}
+          </span>
+        </span>
+      </a>
+    </DropdownMenuItem>
   );
 }
