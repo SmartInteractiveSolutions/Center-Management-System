@@ -1,6 +1,14 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { activityLog, campaignRecipients, campaigns, whatsappConnections, type CampaignStatus, type RecipientStatus } from "@/db/schema";
+import {
+  activityLog,
+  campaignRecipients,
+  campaigns,
+  centers,
+  whatsappConnections,
+  type CampaignStatus,
+  type RecipientStatus,
+} from "@/db/schema";
 import { sealSecret } from "@/server/crypto/secret-box";
 import {
   createHypersender,
@@ -40,7 +48,8 @@ beforeEach(async () => {
   await fx.db.delete(activityLog).where(eq(activityLog.entity, "campaign"));
   await connect(fx.miamiId);
   await connect(fx.seoufId);
-  await fx.db.update(whatsappConnections).set({ leaseUntil: null, perMinute: 100 });
+  await fx.db.update(whatsappConnections).set({ leaseUntil: null, perMinute: 100, tokenCipher: sealSecret(TOKEN) });
+  await fx.db.update(centers).set({ deletedAt: null, purgeAfter: null });
 });
 
 /** A fake clock: `sleep` moves time on at once, then runs the test's hook. */
@@ -632,7 +641,8 @@ describe("runWorkerBatch: lost or refused connection", () => {
     const r = realSender([json(401, { message: `Unauthenticated ${TOKEN}` })]);
     expect(await run(c, r.sender)).toEqual({ sent: 0, more: false, leased: true, backoff: false, onlyQueued: false });
     expect(r.urls).toHaveLength(1);
-    for (const id of [a, b]) expect((await campaignRow(id)).status).toBe("paused");
+    for (const id of [a, b]) expect(await campaignRow(id)).toMatchObject({ status: "paused", pausedReason: "whatsappAuth" });
+    expect((await campaignRow(other)).pausedReason).toBeNull();
     for (const x of await recipientsOf(a)) expect(x).toMatchObject({ status: "pending", error: null, queuedAt: null });
     expect((await campaignRow(other)).status).toBe("sending");
     const logs = await autoPauseLogs();
@@ -663,11 +673,11 @@ describe("runWorkerBatch: lost or refused connection", () => {
     const id = await makeCampaign({ recipients: [{ mobile: mobile(1) }] });
     const c = clock();
     expect(await run(c, null)).toEqual({ sent: 0, more: false, leased: false, backoff: false, onlyQueued: false });
-    expect((await campaignRow(id)).status).toBe("paused");
+    expect(await campaignRow(id)).toMatchObject({ status: "paused", pausedReason: "notConnected" });
     expect((await recipient(id, mobile(1))).status).toBe("pending");
     const logs = await autoPauseLogs();
     expect(logs).toHaveLength(1);
-    expect(logs[0]).toMatchObject({ entityId: id, details: { reason: "whatsappNotConnected" } });
+    expect(logs[0]).toMatchObject({ entityId: id, details: { reason: "notConnected" } });
   });
 
   it("without a sender, still gives up a day-old queued number and an interrupted send", async () => {
@@ -696,6 +706,139 @@ describe("runWorkerBatch: lost or refused connection", () => {
       leased: false,
     });
     expect((await campaignRow(id)).status).toBe("paused");
+  });
+});
+
+describe("runWorkerBatch: a token that can't be opened", () => {
+  it("is logged without any secret and treated as refused: the branch's sending campaigns pause as whatsappAuth", async () => {
+    const id = await makeCampaign({ recipients: [{ mobile: mobile(1) }, { mobile: mobile(2) }] });
+    const sealed = sealSecret(TOKEN);
+    // A sealed value whose body was changed: it fails authentication when opened.
+    const broken = `${sealed.slice(0, -2)}${sealed.endsWith("AA") ? "BB" : "AA"}`;
+    await fx.db.update(whatsappConnections).set({ tokenCipher: broken }).where(eq(whatsappConnections.centerId, fx.miamiId));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const c = clock();
+      expect(await runWorkerBatch(fx.db, fx.miamiId, { now: c.now, sleep: c.sleep })).toMatchObject({ sent: 0, more: false });
+      expect(await campaignRow(id)).toMatchObject({ status: "paused", pausedReason: "whatsappAuth" });
+      for (const r of await recipientsOf(id)) expect(r).toMatchObject({ status: "pending", attempts: 0, error: null });
+      expect((await autoPauseLogs()).map((l) => l.details)).toEqual([{ reason: "whatsappAuth" }]);
+      expect(errors).toHaveBeenCalled();
+      const logged = errors.mock.calls.map((x) => x.map(String).join(" ")).join("\n");
+      expect(logged).not.toContain(TOKEN);
+      expect(logged).not.toContain(broken);
+      expect(logged).not.toContain(broken.split(".")[3]);
+      expect(await leaseOf(fx.miamiId)).toBeNull();
+    } finally {
+      errors.mockRestore();
+    }
+  });
+});
+
+describe("runWorkerBatch: repeated refusals", () => {
+  const refused = (n: number): SendResult[] =>
+    Array.from({ length: n }, () => ({ ok: false, retry: false, error: "Not on WhatsApp." }));
+
+  it("5 refusals in a row pause the campaign as repeatedRefusals; those numbers stay failed, the rest wait", async () => {
+    const id = await makeCampaign({ recipients: Array.from({ length: 7 }, (_, i) => ({ mobile: mobile(i + 1) })) });
+    const other = await makeCampaign({ startedAt: new Date(T0), recipients: [{ mobile: mobile(21) }] });
+    const c = clock();
+    const f = fakeSender(c, { replies: refused(5) });
+    expect(await run(c, f.sender)).toMatchObject({ sent: 1, leased: true });
+    expect(await campaignRow(id)).toMatchObject({ status: "paused", pausedReason: "repeatedRefusals" });
+    expect((await recipientsOf(id)).map((r) => r.status)).toEqual([
+      "failed",
+      "failed",
+      "failed",
+      "failed",
+      "failed",
+      "pending",
+      "pending",
+    ]);
+    for (const r of (await recipientsOf(id)).slice(0, 5)) expect(r.error).toBe("Not on WhatsApp.");
+    // Only that campaign: the branch's other sending campaign carries on.
+    expect((await campaignRow(other)).status).toBe("sending");
+    expect((await recipient(other, mobile(21))).status).toBe("queued");
+    const logs = await autoPauseLogs();
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({ entityId: id, userId: null, details: { reason: "repeatedRefusals" } });
+  });
+
+  it("a success in between starts the count again", async () => {
+    const id = await makeCampaign({ recipients: Array.from({ length: 9 }, (_, i) => ({ mobile: mobile(i + 1) })) });
+    const c = clock();
+    const f = fakeSender(c, { replies: [...refused(4), { ok: true, queuedUuid: "q-ok" }, ...refused(4)] });
+    expect(await run(c, f.sender)).toMatchObject({ sent: 1 });
+    expect(f.calls).toHaveLength(9);
+    expect(await campaignRow(id)).toMatchObject({ status: "sending", pausedReason: null });
+    expect(await autoPauseLogs()).toHaveLength(0);
+  });
+
+  it("a retry (429) between refusals neither counts nor resets: the batch just ends", async () => {
+    const id = await makeCampaign({ recipients: Array.from({ length: 6 }, (_, i) => ({ mobile: mobile(i + 1) })) });
+    const c = clock();
+    const f = fakeSender(c, { replies: [...refused(4), { ok: false, retry: true, error: "HTTP 429" }] });
+    expect(await run(c, f.sender)).toMatchObject({ backoff: true });
+    expect((await campaignRow(id)).status).toBe("sending");
+  });
+});
+
+describe("a deleted branch", () => {
+  const softDelete = (centerId: string) =>
+    fx.db
+      .update(centers)
+      .set({ deletedAt: new Date(), purgeAfter: new Date(Date.now() + 7 * 24 * HOUR) })
+      .where(eq(centers.id, centerId));
+
+  it("runWorkerBatch does nothing for it: no lease, no sends, no lookups", async () => {
+    const id = await makeCampaign({
+      recipients: [{ mobile: mobile(1) }, { mobile: mobile(2), queuedUuid: "q-1", ...queuedAgo(60_000) }],
+    });
+    await softDelete(fx.miamiId);
+    const c = clock();
+    const f = fakeSender(c, { defaultResult: { state: "sent" } });
+    expect(await run(c, f.sender)).toEqual({ sent: 0, more: false, leased: false, backoff: false, onlyQueued: false });
+    expect(f.calls).toHaveLength(0);
+    expect(f.lookups).toHaveLength(0);
+    expect(await leaseOf(fx.miamiId)).toBeNull();
+    expect((await recipient(id, mobile(1))).status).toBe("pending");
+    expect((await recipient(id, mobile(2))).status).toBe("queued");
+  });
+
+  it("kickWorker wakes nothing for it, with or without a branch id, and doesn't pause it as not connected", async () => {
+    await makeCampaign({ recipients: [{ mobile: mobile(1) }] });
+    const seouf = await makeCampaign({ centerId: fx.seoufId, recipients: [{ mobile: mobile(2) }] });
+    await fx.db.delete(whatsappConnections).where(eq(whatsappConnections.centerId, fx.seoufId));
+    await softDelete(fx.miamiId);
+    await softDelete(fx.seoufId);
+    vi.stubEnv("CRON_SECRET", SECRET);
+    vi.stubEnv("SITE_URL", "https://saqr.example");
+    const calls: string[] = [];
+    const fakeFetch = (async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return json(202, {});
+    }) as typeof fetch;
+    try {
+      await kickWorker(undefined, {}, { db: fx.db, fetch: fakeFetch });
+      await kickWorker(fx.miamiId, {}, { db: fx.db, fetch: fakeFetch });
+      await kickWorker(fx.seoufId, {}, { db: fx.db, fetch: fakeFetch });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(calls).toHaveLength(0);
+    expect(await campaignRow(seouf)).toMatchObject({ status: "sending", pausedReason: null });
+    expect(await autoPauseLogs()).toHaveLength(0);
+  });
+});
+
+describe("the pace query's index", () => {
+  it("campaign_recipients has an index on (center_id, queued_at)", async () => {
+    const res = await fx.db.execute(
+      sql`select indexdef from pg_indexes where tablename = 'campaign_recipients' and indexname = 'campaign_recipients_center_queued_idx'`,
+    );
+    const rows = (res as unknown as { rows: { indexdef: string }[] }).rows;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].indexdef).toContain("(center_id, queued_at)");
   });
 });
 
@@ -775,7 +918,7 @@ describe("kickWorker", () => {
     expect(calls).toHaveLength(0);
     expect((await campaignRow(id)).status).toBe("paused");
     expect(await recipient(id, mobile(2))).toMatchObject({ status: "failed", error: NO_RESULT });
-    expect((await autoPauseLogs()).map((l) => l.details)).toEqual([{ reason: "whatsappNotConnected" }]);
+    expect((await autoPauseLogs()).map((l) => l.details)).toEqual([{ reason: "notConnected" }]);
   });
 
   it("never throws: a failed request or an answer other than 202 is logged without the secret", async () => {

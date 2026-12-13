@@ -2,6 +2,8 @@ import { eq, isNull, or } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   activityLog,
+  campaignRecipients,
+  campaigns,
   centers,
   codePrefixes,
   enrollments,
@@ -133,6 +135,50 @@ describe("deleteBranch", () => {
     await expect(deleteBranch(fx.db, owner, fx.miamiId, { confirmName: "ميامي" })).rejects.toMatchObject({
       payload: { code: "notFound" },
     });
+  });
+});
+
+describe("deleteBranch and campaigns", () => {
+  async function campaign(centerId: string, status: "draft" | "sending" | "paused" | "done", mobile: string) {
+    const [c] = await fx.db
+      .insert(campaigns)
+      .values({ centerId, name: `C-${status}`, message: "أهلاً", status })
+      .returning({ id: campaigns.id });
+    await fx.db.insert(campaignRecipients).values({ campaignId: c.id, centerId, mobile, position: 0 });
+    return c.id;
+  }
+  const row = async (id: string) => (await fx.db.select().from(campaigns).where(eq(campaigns.id, id)))[0];
+  const autoPauses = () => fx.db.select().from(activityLog).where(eq(activityLog.action, "campaign.autoPause"));
+
+  it("pauses the branch's sending campaigns as branchDeleted, one row each; restoring leaves them paused", async () => {
+    const a = await campaign(fx.miamiId, "sending", "01012345678");
+    const b = await campaign(fx.miamiId, "sending", "01112345678");
+    const draft = await campaign(fx.miamiId, "draft", "01212345678");
+    const paused = await campaign(fx.miamiId, "paused", "01512345678");
+    const other = await campaign(fx.seoufId, "sending", "01012345679");
+
+    await deleteBranch(fx.db, owner, fx.miamiId, { confirmName: "ميامي" });
+
+    for (const id of [a, b]) expect(await row(id)).toMatchObject({ status: "paused", pausedReason: "branchDeleted" });
+    expect(await row(draft)).toMatchObject({ status: "draft", pausedReason: null });
+    expect(await row(paused)).toMatchObject({ status: "paused", pausedReason: null });
+    expect(await row(other)).toMatchObject({ status: "sending", pausedReason: null });
+    const logs = await autoPauses();
+    expect(logs.map((l) => l.entityId).sort()).toEqual([a, b].sort());
+    for (const l of logs) {
+      expect(l).toMatchObject({ entity: "campaign", centerId: fx.miamiId, userId: owner.userId, details: { reason: "branchDeleted" } });
+    }
+
+    await restoreBranch(fx.db, owner, fx.miamiId);
+    for (const id of [a, b]) expect(await row(id)).toMatchObject({ status: "paused", pausedReason: "branchDeleted" });
+    expect(await autoPauses()).toHaveLength(2);
+  });
+
+  it("a refused deletion pauses nothing", async () => {
+    const a = await campaign(fx.miamiId, "sending", "01012345678");
+    await expect(deleteBranch(fx.db, owner, fx.miamiId, { confirmName: "x" })).rejects.toBeInstanceOf(ValidationError);
+    expect((await row(a)).status).toBe("sending");
+    expect(await autoPauses()).toHaveLength(0);
   });
 });
 

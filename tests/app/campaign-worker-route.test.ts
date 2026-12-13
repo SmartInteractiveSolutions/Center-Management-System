@@ -147,8 +147,29 @@ describe("POST /api/campaigns/worker", () => {
     expect(h.kickWorker).toHaveBeenCalledWith(CENTER, {});
   });
 
-  it("skips a backoff pause that wouldn't fit: the next nudge or the cron picks it up", async () => {
-    expect(await round(undefined, batch({ more: true, backoff: true }), 20_000)).toBeNull();
+  it("shortens a pause that wouldn't fit, so the wake-up still goes out by 43 s", async () => {
+    // 30 s backoff after a 20 s batch: shortened to 23 s.
+    expect(await round(undefined, batch({ more: true, backoff: true }), 20_000)).toBe(43_000);
+    expect(h.kickWorker).toHaveBeenLastCalledWith(CENTER, {});
+    // The 4 s pause after a 40 s batch: 3 s.
+    h.afters.length = 0;
+    expect(await round(undefined, batch({ more: true }), 40_000)).toBe(43_000);
+    // Only results to wait for, after a 35 s batch: 8 s, and the round still counts.
+    h.afters.length = 0;
+    expect(await round(undefined, batch({ more: true, onlyQueued: true }), 35_000)).toBe(43_000);
+    expect(h.kickWorker).toHaveBeenLastCalledWith(CENTER, { queuedRounds: 1 });
+    // A failing round after 39 s: 4 s instead of 5.
+    h.afters.length = 0;
+    expect(await round(undefined, new Error("boom"), 39_000)).toBe(43_000);
+    expect(h.kickWorker).toHaveBeenLastCalledWith(CENTER, { failures: 1 });
+  });
+
+  it("never pauses less than 2 s: exactly 2 s still goes out, less is skipped for the nudge or the cron", async () => {
+    expect(await round(undefined, batch({ more: true, backoff: true }), 41_000)).toBe(43_000);
+    h.afters.length = 0;
+    expect(await round(undefined, batch({ more: true, backoff: true }), 41_001)).toBeNull();
+    h.afters.length = 0;
+    expect(await round(undefined, batch({ more: true }), 42_000)).toBeNull();
   });
 
   it("with only results to wait for, wakes itself every 30 s, at most 20 rounds", async () => {

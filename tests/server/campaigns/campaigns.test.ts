@@ -96,8 +96,11 @@ const input = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+/** The branch the builder was opened for: the scope's one branch. */
+const branchOf = (scope: CenterScope) => (scope.kind === "one" ? scope.centerId : undefined);
+
 const make = (over: Record<string, unknown> = {}, actor = manager, scope = miami) =>
-  createCampaign(fx.db, actor, scope, input(over));
+  createCampaign(fx.db, actor, scope, { centerId: branchOf(scope), ...input(over) });
 
 const logs = () => fx.db.select().from(activityLog).where(eq(activityLog.entity, "campaign"));
 
@@ -220,6 +223,16 @@ describe("createCampaign", () => {
     expect(await fx.db.select().from(campaigns)).toHaveLength(0);
   });
 
+  it("is not found when the builder's branch isn't the switcher's branch now; nothing is saved", async () => {
+    await connect(fx.seoufId);
+    await expect(make({ centerId: fx.seoufId })).rejects.toBeInstanceOf(NotFoundError);
+    await expect(make({ centerId: undefined })).rejects.toBeInstanceOf(NotFoundError);
+    await expect(make({ centerId: "nope" })).rejects.toBeInstanceOf(NotFoundError);
+    await expect(make({ centerId: fx.miamiId }, owner, seouf)).rejects.toBeInstanceOf(NotFoundError);
+    expect(await fx.db.select().from(campaigns)).toHaveLength(0);
+    expect(await logs()).toHaveLength(0);
+  });
+
   it("needs campaigns.add and one branch", async () => {
     await expect(make({}, staffView)).rejects.toBeInstanceOf(ForbiddenError);
     await expect(make({}, staffEdit)).rejects.toBeInstanceOf(ForbiddenError);
@@ -313,6 +326,29 @@ describe("the campaign's states", () => {
       "campaign.resume",
       "campaign.start",
     ]);
+  });
+
+  it("an automatic pause's reason is read back, and resuming or pausing by hand clears it", async () => {
+    const { id } = await make();
+    const reasonOf = async () => (await getCampaign(fx.db, manager, miami, id)).pausedReason;
+    expect(await reasonOf()).toBeNull();
+    await fx.db.update(campaigns).set({ status: "paused", pausedReason: "whatsappAuth" }).where(eq(campaigns.id, id));
+    expect(await reasonOf()).toBe("whatsappAuth");
+    await startCampaign(fx.db, manager, miami, id);
+    expect(await reasonOf()).toBeNull();
+
+    // A reason left on a sending campaign (it can't be, but the pause must not keep it).
+    await fx.db.update(campaigns).set({ pausedReason: "repeatedRefusals" }).where(eq(campaigns.id, id));
+    await pauseCampaign(fx.db, manager, miami, id);
+    expect(await statusOf(id)).toBe("paused");
+    expect(await reasonOf()).toBeNull();
+  });
+
+  it("the database refuses an unknown pause reason", async () => {
+    const { id } = await make();
+    await expect(
+      fx.db.update(campaigns).set({ pausedReason: "tired" as "whatsappAuth" }).where(eq(campaigns.id, id)),
+    ).rejects.toThrow();
   });
 
   it("start from sending, done or cancelled is campaignState", async () => {

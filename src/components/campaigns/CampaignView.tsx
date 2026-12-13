@@ -12,7 +12,7 @@ import {
 } from "@/app/[lang]/(admin)/admin/campaigns/actions";
 import { ConfirmDialog } from "@/components/forms/ConfirmDialog";
 import { Button } from "@/components/ui/button";
-import type { CampaignStatus, RecipientStatus } from "@/db/schema/campaigns";
+import type { CampaignPauseReason, CampaignStatus, RecipientStatus } from "@/db/schema/campaigns";
 import { localizePath } from "@/i18n/config";
 import { formatDate, formatNumber } from "@/i18n/format";
 import { formatError } from "@/i18n/format-error";
@@ -39,6 +39,8 @@ export type CampaignViewData = {
   createdAt: Date;
   startedAt: Date | null;
   finishedAt: Date | null;
+  /** Why it paused itself; null for a pause by hand. */
+  pausedReason: CampaignPauseReason | null;
 };
 
 export type CampaignRights = { add: boolean; edit: boolean; delete: boolean };
@@ -55,9 +57,9 @@ export function campaignActions(status: CampaignStatus, rights: CampaignRights) 
 }
 
 /**
- * One campaign: its state, counts, a progress bar, the message and attachment, and the
- * buttons its state and the viewer's rights allow. While it is sending, the page refreshes
- * every 10 seconds and nudges the worker.
+ * One campaign: its state (and, when it paused itself, why), counts, a progress bar, the
+ * message and attachment, and the buttons its state and the viewer's rights allow. While it is
+ * sending, the page refreshes every 10 seconds and nudges the worker.
  */
 export function CampaignView({ campaign, rights }: { campaign: CampaignViewData; rights: CampaignRights }) {
   const { t, locale } = useI18n();
@@ -104,6 +106,11 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
       </div>
 
       <section className="flex flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+        {status === "paused" && campaign.pausedReason && (
+          <p role="status" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm font-medium text-destructive">
+            {c.pauseReasons[campaign.pausedReason]}
+          </p>
+        )}
         <p className="font-medium">
           {interpolate(c.progress, {
             sent: formatNumber(campaign.counts.sent, locale),

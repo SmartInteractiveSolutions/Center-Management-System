@@ -5,6 +5,7 @@ import type { ActionResult } from "@/lib/action-result";
 import { AppError, type ErrorPayload } from "@/lib/errors";
 import { canAny } from "@/lib/permissions";
 import { authorize, parseId, runAction, runQuery } from "@/server/guard";
+import { logServerError } from "@/server/log";
 import {
   cancelCampaign,
   createCampaign,
@@ -18,6 +19,8 @@ import {
 type MediaInput = { url: string; kind: string; mimetype: string; fileName: string } | null;
 
 export type CampaignDraftInput = {
+  /** The branch the builder was opened for: it must still be the switcher's branch. */
+  centerId: string;
   name: string;
   message: string;
   recipients: { mobile: string; name: string | null }[];
@@ -26,8 +29,9 @@ export type CampaignDraftInput = {
 
 /**
  * Saves the campaign as a draft; with `start`, starts it straight away (two steps, two log
- * rows). The draft is saved even when starting fails: `startError` says why, so the browser
- * opens the draft rather than offering to save it twice.
+ * rows). The draft is saved even when starting fails, whatever the failure: `startError` says
+ * why (`unknown` for an unexpected one, which is logged), so the browser opens the draft rather
+ * than offering to save it twice.
  */
 export async function createCampaignAction(
   input: CampaignDraftInput,
@@ -37,6 +41,7 @@ export async function createCampaignAction(
     const { actor, scope } = await authorize("campaigns.add");
     const obj = (typeof input === "object" && input !== null ? input : {}) as Partial<CampaignDraftInput>;
     const created = await createCampaign(db, actor, scope, {
+      centerId: obj.centerId,
       name: obj.name,
       message: obj.message,
       recipients: obj.recipients,
@@ -47,8 +52,12 @@ export async function createCampaignAction(
       try {
         await startCampaign(db, actor, scope, created.id);
       } catch (err) {
-        if (!(err instanceof AppError)) throw err;
-        startError = err.payload;
+        if (err instanceof AppError) {
+          startError = err.payload;
+        } else {
+          logServerError("campaign start", err);
+          startError = { code: "unknown" };
+        }
       }
     }
     return { id: created.id, startError };

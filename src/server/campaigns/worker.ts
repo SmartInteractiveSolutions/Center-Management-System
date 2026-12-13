@@ -1,13 +1,13 @@
 import "server-only";
 import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { db as appDb } from "@/db/client";
-import { campaignRecipients, campaigns, whatsappConnections } from "@/db/schema";
+import { campaignRecipients, campaigns, centers, whatsappConnections, type CampaignPauseReason } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { personalize } from "@/lib/campaigns/message";
 import { siteUrl } from "@/lib/site-url";
 import { isUuid } from "@/lib/uuid";
-import { recordActivity } from "../activity";
 import { logServerError } from "../log";
+import { pauseSendingCampaigns } from "./auto-pause";
 import { chatIdFor, type Hypersender } from "../whatsapp/hypersender";
 import { loadSender } from "../whatsapp/connections";
 
@@ -35,6 +35,8 @@ const INTERRUPTED_AFTER_MS = 2 * 60 * 1000;
 const NO_RESULT = "no result from WhatsApp";
 const INTERRUPTED = "sending was interrupted — check this number by hand";
 const MINUTE_MS = 60_000;
+/** Refused sends in a row (no success between) after which a campaign pauses itself. */
+export const MAX_REFUSALS_IN_A_ROW = 5;
 /** How long `kickWorker` waits for the worker route's 202. */
 export const KICK_WAIT_MS = 3_000;
 
@@ -64,8 +66,6 @@ export type WorkerBatchResult = {
 /** The round counters a re-kick carries (consecutive failing rounds; only-queued rounds). */
 export type KickRound = { failures?: number; queuedRounds?: number };
 
-type AutoPauseReason = "whatsappAuth" | "whatsappNotConnected";
-
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 const recipientIn = (statuses: string) =>
@@ -82,12 +82,27 @@ const hasWorkSql = sql`(
 
 const hasConnectionSql = sql`EXISTS (SELECT 1 FROM ${whatsappConnections} WHERE ${whatsappConnections.centerId} = ${campaigns.centerId})`;
 
-/** The branches with work (or just `centerId`), and whether each has a WhatsApp connection. */
+/** The campaign's branch is not deleted (a deleted branch's campaigns are left alone). */
+const branchLiveSql = sql`EXISTS (SELECT 1 FROM ${centers} WHERE ${centers.id} = ${campaigns.centerId} AND ${centers.deletedAt} IS NULL)`;
+
+/**
+ * The branches with work (or just `centerId`), and whether each has a WhatsApp connection.
+ * Deleted branches never count.
+ */
 async function branchesWithWork(db: Db, centerId?: string): Promise<{ centerId: string; connected: boolean }[]> {
   return db
     .selectDistinct({ centerId: campaigns.centerId, connected: sql<boolean>`${hasConnectionSql}` })
     .from(campaigns)
-    .where(and(centerId ? eq(campaigns.centerId, centerId) : undefined, hasWorkSql));
+    .where(and(centerId ? eq(campaigns.centerId, centerId) : undefined, branchLiveSql, hasWorkSql));
+}
+
+/** Whether the branch exists and is not deleted. */
+async function isLiveBranch(db: Db, centerId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: centers.id })
+    .from(centers)
+    .where(and(eq(centers.id, centerId), isNull(centers.deletedAt)));
+  return !!row;
 }
 
 /** Whether a sending campaign of the branch still has numbers waiting to be sent. */
@@ -101,27 +116,12 @@ async function hasPending(db: Db, centerId: string): Promise<boolean> {
 }
 
 /**
- * Pauses the branch's sending campaigns because its WhatsApp is gone or refuses the token.
- * Their numbers stay as they are (pending or queued); one activity row per campaign.
+ * Pauses the branch's sending campaigns (or just `campaignId`) with the reason: WhatsApp is
+ * gone, refuses the token, or refused too many numbers in a row. Their numbers stay as they
+ * are (pending or queued); one activity row per campaign.
  */
-async function autoPause(db: Db, centerId: string, reason: AutoPauseReason): Promise<void> {
-  await db.transaction(async (tx) => {
-    const paused = await tx
-      .update(campaigns)
-      .set({ status: "paused" })
-      .where(and(eq(campaigns.centerId, centerId), eq(campaigns.status, "sending")))
-      .returning({ id: campaigns.id });
-    for (const c of paused) {
-      await recordActivity(tx, {
-        actor: null,
-        centerId,
-        action: "campaign.autoPause",
-        entity: "campaign",
-        entityId: c.id,
-        details: { reason },
-      });
-    }
-  });
+async function autoPause(db: Db, centerId: string, reason: CampaignPauseReason, campaignId?: string): Promise<void> {
+  await db.transaction((tx) => pauseSendingCampaigns(tx, centerId, reason, { campaignId }));
 }
 
 /**
@@ -174,7 +174,7 @@ async function finishDone(db: Db, centerId: string, at: Date): Promise<void> {
 
 /** A branch with no WhatsApp connection: its sending campaigns pause; stale numbers are given up. */
 async function settleWithoutSender(db: Db, centerId: string, at: Date): Promise<void> {
-  await autoPause(db, centerId, "whatsappNotConnected");
+  await autoPause(db, centerId, "notConnected");
   await giveUpStale(db, centerId, at);
 }
 
@@ -183,8 +183,9 @@ async function settleWithoutSender(db: Db, centerId: string, at: Date): Promise<
  * is on it: nothing is done); looks up queued results; gives up stale numbers; then claims and
  * sends from the oldest sending campaign, in upload order, until the budget is spent. The
  * campaign must still be sending at each claim. A 429, an outage or a timeout returns the
- * number to pending and ends the batch with `backoff`; a 401/403 or a lost connection pauses
- * the branch's sending campaigns.
+ * number to pending and ends the batch with `backoff`; a 401/403, a token that can't be opened
+ * or a lost connection pauses the branch's sending campaigns; 5 refused numbers in a row pause
+ * that campaign. A deleted branch is left alone.
  */
 export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps = {}): Promise<WorkerBatchResult> {
   const now = deps.now ?? (() => new Date());
@@ -192,6 +193,7 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
   const budgetMs = deps.budgetMs ?? BATCH_BUDGET_MS;
   const idle = { sent: 0, more: false, leased: false, backoff: false, onlyQueued: false };
   if (!isUuid(centerId)) return idle;
+  if (!(await isLiveBranch(db, centerId))) return idle;
 
   const sender =
     deps.sender !== undefined ? deps.sender : await loadSender(db, centerId, { timeoutMs: CALL_TIMEOUT_MS });
@@ -281,6 +283,9 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
 
     let sent = 0;
     let backoff = false;
+    /** Refused sends in a row for `refusedIn`, with no success between them. */
+    let refusals = 0;
+    let refusedIn: string | null = null;
     while (now().getTime() <= lastCallAt) {
       if (!(await waitForSlot())) break;
 
@@ -337,6 +342,7 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
 
       if (result.ok) {
         sent++;
+        refusals = 0;
         await db
           .update(campaignRecipients)
           .set({
@@ -363,6 +369,15 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
         .update(campaignRecipients)
         .set({ status: "failed", error: result.error, attempts: sql`${campaignRecipients.attempts} + 1` })
         .where(claimed);
+      refusals = refusedIn === campaign.id ? refusals + 1 : 1;
+      refusedIn = campaign.id;
+      if (refusals >= MAX_REFUSALS_IN_A_ROW) {
+        // Something is wrong with this list or this message: a person should look first. The
+        // refused numbers stay failed; the branch's other campaigns carry on.
+        await autoPause(db, centerId, "repeatedRefusals", campaign.id);
+        refusals = 0;
+        refusedIn = null;
+      }
     }
 
     // 3. Finished campaigns, and what is left.

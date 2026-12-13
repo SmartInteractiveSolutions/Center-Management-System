@@ -7,6 +7,7 @@ import { toWesternDigits } from "@/lib/digits";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { canManageBranches } from "@/lib/roles";
 import { recordActivity } from "../activity";
+import { logServerError } from "../log";
 import type { Actor } from "../actor";
 import { openSecret, sealSecret } from "../crypto/secret-box";
 import { isUuid, type CenterScope } from "../scope";
@@ -184,9 +185,25 @@ export async function testWhatsAppConnection(
   return sender.client.checkConnection();
 }
 
+/** What every call answers when the stored token can't be opened: WhatsApp refusing it. */
+const UNREADABLE_TOKEN = "the saved WhatsApp token can't be read; save it again";
+
+/**
+ * A client for a token that can't be opened (the sealing key changed, or the stored value is
+ * damaged): it never calls WhatsApp and answers every call as a refused token (401), so the
+ * worker pauses with `whatsappAuth` and the owner saves the token again.
+ */
+const unreadableTokenClient: Hypersender = {
+  sendText: async () => ({ ok: false, retry: false, auth: true, error: UNREADABLE_TOKEN }),
+  sendMedia: async () => ({ ok: false, retry: false, auth: true, error: UNREADABLE_TOKEN }),
+  queuedResult: async () => ({ state: "auth" }),
+  checkConnection: async () => false,
+};
+
 /**
  * The branch's Hypersender client and pace, for the campaign worker (server-internal: no
- * actor). Null when the branch has no connection.
+ * actor). Null when the branch has no connection. A token that can't be opened is logged
+ * (never the sealed value or the error's text) and reads as a refused token.
  */
 export async function loadSender(
   db: Db,
@@ -203,11 +220,13 @@ export async function loadSender(
     .from(whatsappConnections)
     .where(eq(whatsappConnections.centerId, centerId));
   if (!row) return null;
-  const client = createHypersender({
-    instanceId: row.instanceId,
-    token: openSecret(row.tokenCipher),
-    fetch: deps?.fetch,
-    timeoutMs: deps?.timeoutMs,
-  });
+  let token: string;
+  try {
+    token = openSecret(row.tokenCipher);
+  } catch {
+    logServerError("whatsapp connection", new Error(`the token of branch ${centerId} can't be opened`));
+    return { client: unreadableTokenClient, perMinute: row.perMinute };
+  }
+  const client = createHypersender({ instanceId: row.instanceId, token, fetch: deps?.fetch, timeoutMs: deps?.timeoutMs });
   return { client, perMinute: row.perMinute };
 }

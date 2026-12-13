@@ -30,6 +30,7 @@ const base: CampaignViewData = {
   createdAt: new Date("2026-12-13T10:00:00Z"),
   startedAt: null,
   finishedAt: null,
+  pausedReason: null,
 };
 const ALL = { add: true, edit: true, delete: true };
 
@@ -81,6 +82,23 @@ describe("campaign view", () => {
     for (const s of Object.values(c.recipientStatus)) expect(html).toContain(s);
     expect(html).toContain(c.autoRefresh);
     expect(render({ status: "paused" })).not.toContain(c.autoRefresh);
+  });
+
+  it("says why a campaign paused itself, in both languages; nothing for a pause by hand", () => {
+    const reasons = ["whatsappAuth", "notConnected", "branchDeleted", "repeatedRefusals"] as const;
+    expect(Object.keys(c.pauseReasons).sort()).toEqual([...reasons].sort());
+    expect(Object.keys(en.client.campaigns.pauseReasons).sort()).toEqual([...reasons].sort());
+    for (const reason of reasons) {
+      expect(render({ status: "paused", pausedReason: reason })).toContain(c.pauseReasons[reason]);
+      expect(render({ status: "paused", pausedReason: reason }, ALL, "en")).toContain(
+        en.client.campaigns.pauseReasons[reason],
+      );
+    }
+    expect(c.pauseReasons.whatsappAuth).toBe("واتساب رفض التوكن — خلّي المالك يراجع الاتصال في صفحة الفروع.");
+    const manual = render({ status: "paused", pausedReason: null });
+    for (const text of Object.values(c.pauseReasons)) expect(manual).not.toContain(text);
+    // Only while paused: a reason left on a cancelled campaign isn't shown.
+    expect(render({ status: "cancelled", pausedReason: "branchDeleted" })).not.toContain(c.pauseReasons.branchDeleted);
   });
 
   it("shows a picture attachment and a link to it", () => {

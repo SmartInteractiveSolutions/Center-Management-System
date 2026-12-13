@@ -15,8 +15,9 @@ import { logServerError } from "@/server/log";
  * - only results to wait for → after 30 s, at most 20 rounds in a row;
  * - the batch threw → after 5 s, at most 3 failing rounds in a row.
  * Everything, the pause and the wake-up included, ends within 46 s of the request (the batch
- * within 38 s); a pause that doesn't fit is skipped, and the page's nudge or the daily cron
- * picks the branch up again.
+ * within 38 s): a pause that doesn't fit is shortened to what is left, down to 2 s. Only when
+ * not even 2 s fit is the wake-up skipped, and the page's nudge or the daily cron picks the
+ * branch up again.
  */
 
 export const maxDuration = 60;
@@ -26,6 +27,8 @@ const NEXT_BATCH_PAUSE_MS = 4_000;
 const BACKOFF_PAUSE_MS = 30_000;
 const QUEUED_PAUSE_MS = 30_000;
 const FAILURE_PAUSE_MS = 5_000;
+/** The shortest pause before a wake-up. */
+const MIN_PAUSE_MS = 2_000;
 const MAX_QUEUED_ROUNDS = 20;
 const MAX_FAILING_ROUNDS = 3;
 
@@ -60,8 +63,10 @@ async function runRound(centerId: string, startedAt: number, round: Required<Kic
     }
     next = { pause: FAILURE_PAUSE_MS, round: { failures } };
   }
-  if (!next || elapsed() + next.pause + KICK_WAIT_MS > ROUND_LIMIT_MS) return;
-  await new Promise((resolve) => setTimeout(resolve, next.pause));
+  if (!next) return;
+  const pause = Math.min(next.pause, ROUND_LIMIT_MS - KICK_WAIT_MS - elapsed());
+  if (pause < MIN_PAUSE_MS) return;
+  await new Promise((resolve) => setTimeout(resolve, pause));
   await kickWorker(centerId, next.round);
 }
 

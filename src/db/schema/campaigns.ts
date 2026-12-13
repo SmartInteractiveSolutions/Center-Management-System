@@ -20,6 +20,12 @@ import { centers } from "./centers";
 export const CAMPAIGN_STATUSES = ["draft", "sending", "paused", "done", "cancelled"] as const;
 export const CAMPAIGN_MEDIA_KINDS = ["image", "video", "file"] as const;
 /**
+ * Why a campaign paused itself: WhatsApp refused the token (or it can't be opened), the branch
+ * has no connection, the branch was deleted, or WhatsApp refused 5 numbers in a row. Null for a
+ * pause by hand, and cleared when the campaign resumes.
+ */
+export const CAMPAIGN_PAUSE_REASONS = ["whatsappAuth", "notConnected", "branchDeleted", "repeatedRefusals"] as const;
+/**
  * A number's way through a campaign: `pending` → `sending` (claimed by the worker for one
  * send) → `queued` (handed to WhatsApp) → `sent` | `failed`; `skipped` when cancelled first.
  */
@@ -27,6 +33,7 @@ export const RECIPIENT_STATUSES = ["pending", "sending", "queued", "sent", "fail
 
 export type CampaignStatus = (typeof CAMPAIGN_STATUSES)[number];
 export type CampaignMediaKind = (typeof CAMPAIGN_MEDIA_KINDS)[number];
+export type CampaignPauseReason = (typeof CAMPAIGN_PAUSE_REASONS)[number];
 export type RecipientStatus = (typeof RECIPIENT_STATUSES)[number];
 
 /**
@@ -64,6 +71,7 @@ export const campaigns = pgTable(
     mediaMimetype: text("media_mimetype"),
     mediaName: text("media_name"),
     status: text("status").$type<CampaignStatus>().notNull().default("draft"),
+    pausedReason: text("paused_reason").$type<CampaignPauseReason>(),
     createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     startedAt: timestamp("started_at", { withTimezone: true }),
@@ -85,6 +93,10 @@ export const campaigns = pgTable(
     check(
       "campaigns_status_check",
       sql`${t.status} IN ('draft', 'sending', 'paused', 'done', 'cancelled')`,
+    ),
+    check(
+      "campaigns_paused_reason_check",
+      sql`${t.pausedReason} IS NULL OR ${t.pausedReason} IN ('whatsappAuth', 'notConnected', 'branchDeleted', 'repeatedRefusals')`,
     ),
     index("campaigns_center_created_idx").on(t.centerId, t.createdAt),
     index("campaigns_status_idx").on(t.status),
@@ -129,5 +141,7 @@ export const campaignRecipients = pgTable(
     check("campaign_recipients_attempts_check", sql`${t.attempts} >= 0`),
     index("campaign_recipients_campaign_status_position_idx").on(t.campaignId, t.status, t.position),
     index("campaign_recipients_center_idx").on(t.centerId),
+    // The worker's pace: the branch's hand-offs in the last minute, newest first.
+    index("campaign_recipients_center_queued_idx").on(t.centerId, t.queuedAt),
   ],
 );

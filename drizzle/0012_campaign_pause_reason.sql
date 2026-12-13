@@ -1,0 +1,3 @@
+ALTER TABLE "campaigns" ADD COLUMN "paused_reason" text;--> statement-breakpoint
+CREATE INDEX "campaign_recipients_center_queued_idx" ON "campaign_recipients" USING btree ("center_id","queued_at");--> statement-breakpoint
+ALTER TABLE "campaigns" ADD CONSTRAINT "campaigns_paused_reason_check" CHECK ("campaigns"."paused_reason" IS NULL OR "campaigns"."paused_reason" IN ('whatsappAuth', 'notConnected', 'branchDeleted', 'repeatedRefusals'));

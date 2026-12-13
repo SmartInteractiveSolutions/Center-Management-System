@@ -306,4 +306,31 @@ describe("whatsapp connections", () => {
     // Testing writes nothing to the log.
     expect((await logs()).map((r) => r.action)).toEqual(["whatsapp_connection.create"]);
   });
+
+  it("a stored token that can't be opened calls nothing and answers as a refused token, logged without secrets", async () => {
+    await saveWhatsAppConnection(fx.db, owner, miami, { centerId: fx.miamiId, instanceId: INSTANCE, token: TOKEN, perMinute: 12 });
+    const sealed = (await stored(fx.miamiId)).tokenCipher;
+    const broken = `${sealed.slice(0, -2)}${sealed.endsWith("AA") ? "BB" : "AA"}`;
+    await fx.db.update(whatsappConnections).set({ tokenCipher: broken }).where(eq(whatsappConnections.centerId, fx.miamiId));
+    const calls: string[] = [];
+    const fake = (async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const sender = await loadSender(fx.db, fx.miamiId, { fetch: fake });
+      expect(sender?.perMinute).toBe(12);
+      expect(await sender!.client.sendText("201012345678@c.us", "hi")).toMatchObject({ ok: false, retry: false, auth: true });
+      expect(await sender!.client.queuedResult("q-1")).toEqual({ state: "auth" });
+      expect(await testWhatsAppConnection(fx.db, owner, miami, fx.miamiId, { fetch: fake })).toBe(false);
+      expect(calls).toHaveLength(0);
+      const logged = errors.mock.calls.map((x) => x.map(String).join(" ")).join("\n");
+      expect(logged).toContain("can't be opened");
+      expect(logged).not.toContain(TOKEN);
+      expect(logged).not.toContain(broken);
+    } finally {
+      errors.mockRestore();
+    }
+  });
 });

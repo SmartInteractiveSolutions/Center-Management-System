@@ -7,6 +7,7 @@ import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { canManageBranches } from "@/lib/roles";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
+import { pauseSendingCampaigns } from "../campaigns/auto-pause";
 import { isUuid } from "../scope";
 import { parseInput } from "../validate";
 import { BRANCH_TABLES, branchCounts } from "./registry";
@@ -21,7 +22,10 @@ function assertCanManage(actor: Actor): void {
   if (!canManageBranches(actor)) throw new ForbiddenError();
 }
 
-/** Hides a branch at once: its users are banned and signed out; the data waits out the undo window. */
+/**
+ * Hides a branch at once: its users are banned and signed out, its sending campaigns pause;
+ * the data waits out the undo window.
+ */
 export async function deleteBranch(db: Db, actor: Actor, id: string, input: unknown): Promise<void> {
   assertCanManage(actor);
   if (!isUuid(id)) throw new NotFoundError();
@@ -53,6 +57,8 @@ export async function deleteBranch(db: Db, actor: Actor, id: string, input: unkn
     await tx.delete(session).where(
       sql`${session.userId} IN (SELECT ${user.id} FROM ${user} WHERE ${user.centerId} = ${id})`,
     );
+    // Its campaigns stop sending; a restore leaves them paused, for a person to resume.
+    await pauseSendingCampaigns(tx, id, "branchDeleted", { actor });
     await recordActivity(tx, {
       actor,
       centerId: id,

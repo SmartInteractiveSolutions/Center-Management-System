@@ -9,6 +9,7 @@ import {
   campaigns,
   centers,
   whatsappConnections,
+  type CampaignPauseReason,
   type CampaignStatus,
   type RecipientStatus,
 } from "@/db/schema";
@@ -75,6 +76,8 @@ export type CampaignRecipientRow = {
 };
 
 export type CampaignDetail = CampaignSummary & {
+  /** Why it paused itself; null when it was paused by hand, or isn't paused. */
+  pausedReason: CampaignPauseReason | null;
   message: string;
   media: CampaignMedia | null;
   recipients: CampaignRecipientRow[];
@@ -233,6 +236,7 @@ export async function getCampaign(
   const [row] = await db
     .select({
       ...summaryColumns,
+      pausedReason: campaigns.pausedReason,
       message: campaigns.message,
       mediaUrl: campaigns.mediaUrl,
       mediaKind: campaigns.mediaKind,
@@ -291,7 +295,8 @@ export async function getCampaign(
 // --- writes --------------------------------------------------------------------------------
 
 /**
- * A new draft campaign in the chosen branch. The branch must have WhatsApp connected; the
+ * A new draft campaign in the chosen branch: `centerId` is the branch the builder was opened
+ * for, and must still be the switcher's branch. The branch must have WhatsApp connected; the
  * recipients are checked again here (1 to 5,000 after cleaning); an attachment must be a
  * file in the public Blob store.
  */
@@ -299,10 +304,12 @@ export async function createCampaign(
   db: Db,
   actor: Actor,
   scope: CenterScope,
-  input: { name?: unknown; message?: unknown; recipients?: unknown; media?: unknown },
+  input: { centerId?: unknown; name?: unknown; message?: unknown; recipients?: unknown; media?: unknown },
 ): Promise<{ id: string }> {
   requirePermission(actor, "campaigns.add");
   const centerId = requireWriteCenter(scope);
+  // The builder was opened for one branch; if the switcher moved since, it isn't this one.
+  if (input.centerId !== centerId) throw new NotFoundError();
   const data = parseInput(
     createSchema,
     { name: input.name, message: input.message, media: input.media ?? null },
@@ -368,7 +375,8 @@ function kickAfterResponse(centerId: string): void {
 
 /**
  * Starts a draft (needs add) or resumes a paused campaign (needs edit): it becomes `sending`,
- * `started_at` is set the first time, and the worker is woken after the response.
+ * `started_at` is set the first time, any pause reason is cleared, and the worker is woken
+ * after the response. Resuming while the cause is still there pauses it again, with the reason.
  */
 export async function startCampaign(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<void> {
   if (!can(actor, "campaigns.add") && !can(actor, "campaigns.edit")) throw new ForbiddenError();
@@ -380,7 +388,7 @@ export async function startCampaign(db: Db, actor: Actor, scope: CenterScope, id
     if (!(await branchHasWhatsApp(tx, row.centerId))) throw new ValidationError("whatsAppNotConnected");
     await tx
       .update(campaigns)
-      .set({ status: "sending", startedAt: sql`coalesce(${campaigns.startedAt}, now())` })
+      .set({ status: "sending", pausedReason: null, startedAt: sql`coalesce(${campaigns.startedAt}, now())` })
       .where(eq(campaigns.id, row.id));
     await recordActivity(tx, {
       actor,
@@ -401,7 +409,7 @@ export async function pauseCampaign(db: Db, actor: Actor, scope: CenterScope, id
   await db.transaction(async (tx) => {
     const row = await lockCampaign(tx, scope, id);
     if (row.status !== "sending") throw stateError();
-    await tx.update(campaigns).set({ status: "paused" }).where(eq(campaigns.id, row.id));
+    await tx.update(campaigns).set({ status: "paused", pausedReason: null }).where(eq(campaigns.id, row.id));
     await recordActivity(tx, {
       actor,
       centerId: row.centerId,

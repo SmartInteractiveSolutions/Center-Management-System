@@ -165,7 +165,7 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
 
   const save = (start: boolean) =>
     startSave(async () => {
-      const res = await createCampaignAction({ name, message, recipients, media }, start);
+      const res = await createCampaignAction({ centerId, name, message, recipients, media }, start);
       setSaveResult(res);
       if (!res.ok) {
         toast.error(formatError(t.errors, locale, res.error));
