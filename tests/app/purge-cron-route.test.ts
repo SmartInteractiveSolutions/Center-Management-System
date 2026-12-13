@@ -5,6 +5,7 @@ const h = vi.hoisted(() => ({
   purgeDeletedBranches: vi.fn(),
   purgeTermCleanups: vi.fn(),
   logServerError: vi.fn(),
+  kickWorker: vi.fn(),
 }));
 
 vi.mock("@/db/client", () => ({ db: {} }));
@@ -14,6 +15,7 @@ vi.mock("@/server/branches/deletion", async (importOriginal) => ({
   purgeDeletedBranches: h.purgeDeletedBranches,
 }));
 vi.mock("@/server/students/term-cleanup", () => ({ purgeTermCleanups: h.purgeTermCleanups }));
+vi.mock("@/server/campaigns/worker", () => ({ kickWorker: h.kickWorker }));
 
 import { GET } from "@/app/api/cron/purge-branches/route";
 
@@ -26,6 +28,7 @@ beforeEach(() => {
   vi.stubEnv("CRON_SECRET", SECRET);
   h.purgeDeletedBranches.mockResolvedValue({ purged: [{ id: "b1", name: "x" }] });
   h.purgeTermCleanups.mockResolvedValue({ purged: 2, failed: 0 });
+  h.kickWorker.mockResolvedValue(undefined);
 });
 
 describe("GET /api/cron/purge-branches", () => {
@@ -64,5 +67,29 @@ describe("GET /api/cron/purge-branches", () => {
     expect((await call("Bearer wrong")).status).toBe(404);
     expect(h.purgeDeletedBranches).not.toHaveBeenCalled();
     expect(h.purgeTermCleanups).not.toHaveBeenCalled();
+    expect(h.kickWorker).not.toHaveBeenCalled();
+  });
+
+  it("wakes the campaign worker for every branch after the purges", async () => {
+    const order: string[] = [];
+    h.purgeTermCleanups.mockImplementation(async () => {
+      order.push("purge");
+      return { purged: 0, failed: 0 };
+    });
+    h.kickWorker.mockImplementation(async () => {
+      order.push("kick");
+    });
+    expect((await call()).status).toBe(200);
+    expect(h.kickWorker).toHaveBeenCalledTimes(1);
+    expect(h.kickWorker).toHaveBeenCalledWith();
+    expect(order).toEqual(["purge", "kick"]);
+  });
+
+  it("a failing worker wake-up is logged and never fails the job", async () => {
+    h.kickWorker.mockRejectedValue(new Error("boom"));
+    const res = await call();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ purged: 1, termCleanups: 2, termCleanupsFailed: 0 });
+    expect(h.logServerError).toHaveBeenCalledTimes(1);
   });
 });

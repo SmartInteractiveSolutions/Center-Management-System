@@ -56,6 +56,22 @@ describe("hypersender client", () => {
     expect(await client(fn).sendText(CHAT, "x")).toEqual({ ok: false, retry: false, error: message });
   });
 
+  it("a 401 or 403 on a send is not a retry and is marked auth; other 4xx carry no auth mark", async () => {
+    const { fn } = fakeFetch(
+      json(401, { message: "Unauthenticated." }),
+      json(403, { message: "Forbidden." }),
+      json(404, { message: "Not found." }),
+    );
+    const c = client(fn);
+    expect(await c.sendText(CHAT, "x")).toEqual({ ok: false, retry: false, auth: true, error: "Unauthenticated." });
+    expect(await c.sendMedia("image", CHAT, { url: "https://b/i.png", mimetype: "image/png", fileName: "i.png" }, "")).toEqual(
+      { ok: false, retry: false, auth: true, error: "Forbidden." },
+    );
+    const notFound = await c.sendText(CHAT, "x");
+    expect(notFound).toEqual({ ok: false, retry: false, error: "Not found." });
+    expect("auth" in notFound).toBe(false);
+  });
+
   it("keeps error text to 200 characters and never echoes the token", async () => {
     const { fn } = fakeFetch(json(400, { message: `bad token ${TOKEN} ${"x".repeat(300)}` }));
     const res = await client(fn).sendText(CHAT, "x");
@@ -178,6 +194,20 @@ describe("hypersender client", () => {
     if (failed.state === "failed") expect(failed.error).toBe("y".repeat(200));
     expect(await c.queuedResult("q")).toEqual({ state: "retry" });
     expect(await c.queuedResult("q")).toEqual({ state: "retry" });
+  });
+
+  it("queuedResult: a 401 / 403 lookup is auth, a 404 is a retry (not found yet), another 4xx fails", async () => {
+    const { fn } = fakeFetch(
+      json(401, { message: "Unauthenticated." }),
+      json(403, {}),
+      json(404, { message: "Not found." }),
+      json(400, { message: "Bad uuid." }),
+    );
+    const c = client(fn);
+    expect(await c.queuedResult("q")).toEqual({ state: "auth" });
+    expect(await c.queuedResult("q")).toEqual({ state: "auth" });
+    expect(await c.queuedResult("q")).toEqual({ state: "retry" });
+    expect(await c.queuedResult("q")).toEqual({ state: "failed", error: "Bad uuid." });
   });
 
   it("checkConnection GETs contacts/get-all?per_page=1: true on 2xx, false on 401 / 403 / 404 or a network error", async () => {

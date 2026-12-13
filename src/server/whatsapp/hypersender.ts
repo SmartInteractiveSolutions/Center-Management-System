@@ -9,13 +9,26 @@ export const HYPERSENDER_BASE = "https://app.hypersender.com/api/whatsapp/v2";
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_ERROR = 200;
 
-export type SendResult = { ok: true; queuedUuid: string } | { ok: false; retry: boolean; error: string };
+/**
+ * A send's outcome. `auth: true` marks a 401/403: the instance or its token no longer works,
+ * so the worker pauses the branch's campaigns instead of failing the recipient.
+ */
+export type SendResult =
+  | { ok: true; queuedUuid: string }
+  | { ok: false; retry: boolean; error: string; auth?: true };
 
+/**
+ * A queued request's outcome. `retry` covers a lookup that failed (429, 5xx, a network error,
+ * or a 404: the request isn't found yet); `auth` a 401/403 on the lookup.
+ */
 export type QueuedResult =
   | { state: "processing" }
   | { state: "sent" }
   | { state: "failed"; error: string }
-  | { state: "retry" };
+  | { state: "retry" }
+  | { state: "auth" };
+
+const isAuthStatus = (status: number) => status === 401 || status === 403;
 
 export type MediaKind = "image" | "video" | "file";
 
@@ -136,6 +149,7 @@ export function createHypersender(opts: HypersenderOptions): Hypersender {
       // Accepted but with no id to follow: never resend (it may have gone out), so it fails.
       return { ok: false, retry: false, error: "no queued request id in the reply" };
     }
+    if (isAuthStatus(status)) return { ok: false, retry: false, auth: true, error: messageOf(body, `HTTP ${status}`) };
     const retry = status === 429 || status >= 500;
     return { ok: false, retry, error: messageOf(body, `HTTP ${status}`) };
   }
@@ -163,7 +177,8 @@ export function createHypersender(opts: HypersenderOptions): Hypersender {
         return { state: "retry" };
       }
       const { status, body } = reply;
-      if (status === 429 || status >= 500) return { state: "retry" };
+      if (isAuthStatus(status)) return { state: "auth" };
+      if (status === 404 || status === 429 || status >= 500) return { state: "retry" };
       if (status < 200 || status >= 300) return { state: "failed", error: messageOf(body, `HTTP ${status}`) };
       const record = isRecord(body) && isRecord(body.data) && !("response_status" in body) ? body.data : body;
       const raw = isRecord(record) ? record.response_status : undefined;

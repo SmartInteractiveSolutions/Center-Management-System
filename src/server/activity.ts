@@ -75,6 +75,7 @@ export type ActivityAction =
   | "campaign.start"
   | "campaign.resume"
   | "campaign.pause"
+  | "campaign.autoPause"
   | "campaign.cancel"
   | "campaign.delete"
   | "campaign.test";
