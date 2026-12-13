@@ -67,7 +67,7 @@ export async function AppShell({ actor, locale, children }: AppShellProps) {
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar
           name={actor.name}
-          username={actor.username}
+          login={actor.email ?? actor.username}
           searchEntries={searchEntries}
           soonLabel={dict.nav.soon}
           canSearchStudents={can(actor, "students.view")}

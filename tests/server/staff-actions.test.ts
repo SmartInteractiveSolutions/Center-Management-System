@@ -124,7 +124,7 @@ describe("staff actions with a real Better Auth user id", () => {
       null,
       form({
         name: "New Staff",
-        username: "new.staff",
+        email: "New.Staff@Saqr.com",
         password: "password-1",
         role: "staff",
         permissionSetId: miamiSet,
@@ -134,6 +134,28 @@ describe("staff actions with a real Better Auth user id", () => {
     if (!r.ok) return;
     const [row] = await h.fx.db.select().from(user).where(eq(user.id, r.data.id));
     expect(row.permissionSetId).toBe(miamiSet);
+    expect(row.email).toBe("new.staff@saqr.com");
+    expect(row.username).toBe("new.staff");
     expect(JSON.stringify(r)).not.toContain("password-1");
+  });
+
+  it("createAccountAction maps a duplicate email (another case) to the email field", async () => {
+    h.scope = "miami";
+    const r = await createAccountAction(
+      null,
+      form({ name: "Dup", email: "NEW.STAFF@saqr.com", password: "password-1", role: "staff", permissionSetId: miamiSet }),
+    );
+    expect(r).toMatchObject({ ok: false, fieldErrors: { email: { code: "emailTaken" } } });
+  });
+
+  it("updateAccountAction saves a new email", async () => {
+    const r = await updateAccountAction(
+      target.userId,
+      null,
+      form({ name: "Renamed", role: "staff", email: "Target@Saqr.com" }),
+    );
+    expect(r.ok).toBe(true);
+    const [row] = await h.fx.db.select().from(user).where(eq(user.id, target.userId));
+    expect(row.email).toBe("target@saqr.com");
   });
 });

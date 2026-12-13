@@ -1,4 +1,4 @@
-import { and, asc, eq, ilike, inArray, isNull, or, type SQL } from "drizzle-orm";
+import { and, asc, eq, ilike, inArray, isNull, like, ne, notIlike, or, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { centers, permissionSets, user } from "@/db/schema";
 import type { Db } from "@/db/types";
@@ -11,11 +11,12 @@ import {
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { normalizeEgyptianMobile } from "@/lib/phone";
 import { PERMISSIONS, requirePermission, staffGrants, type Permission } from "@/lib/permissions";
-import { ROLES, isReservedAccountUsername, isValidUsername, normalizeUsername, type Role } from "@/lib/roles";
+import { ROLES, isReservedAccountUsername, isValidUsername, type Role } from "@/lib/roles";
+import { usernameBaseFromEmail, usernameCandidate } from "@/lib/staff-username";
 import { recordActivity } from "./activity";
 import type { Actor } from "./actor";
 import type { Auth } from "./auth-config";
-import { createAuthUser } from "./auth-users";
+import { SYNTHETIC_EMAIL_DOMAIN, createAuthUser, isSyntheticEmail, loginEmail } from "./auth-users";
 import { translateDbError } from "./db-errors";
 import { lockGivableSet } from "./permission-sets";
 import { centerFilter, requireWriteCenter, type CenterScope } from "./scope";
@@ -27,12 +28,17 @@ type ListedRole = (typeof LISTED_ROLES)[number];
 
 export const DEACTIVATED_REASON = "deactivated";
 const NAME_MAX = 80;
-const MAX_LENGTHS = { name: NAME_MAX } as const;
+/** The longest valid email address (the login form accepts the same). */
+export const EMAIL_MAX = 254;
+const MAX_LENGTHS = { name: NAME_MAX, email: EMAIL_MAX } as const;
 
 export type AccountRow = {
   id: string;
   name: string;
+  /** The login name; hidden for accounts made with an email, shown when `email` is null. */
   username: string;
+  /** The email the account signs in with; null for a username-made account (synthetic address). */
+  email: string | null;
   role: Role;
   centerId: string | null;
   centerName: string | null;
@@ -74,10 +80,27 @@ const phone = z
     return normalized;
   });
 
-const usernameField = z
-  .string("usernameFormat")
-  .transform(normalizeUsername)
-  .refine(isValidUsername, "usernameFormat");
+/**
+ * A login email: trimmed, lowercased, at most 254 characters, a valid address (Better
+ * Auth's own check) and never the synthetic domain (refused at sign-in). With
+ * `allowEmpty`, "" passes through for the caller to judge.
+ */
+function emailField(allowEmpty: boolean) {
+  return z
+    .string("required")
+    .trim()
+    .toLowerCase()
+    .max(EMAIL_MAX, "tooLong")
+    .superRefine((value, ctx) => {
+      if (value === "") {
+        if (!allowEmpty) ctx.addIssue({ code: "custom", message: "required" });
+        return;
+      }
+      if (!z.email().safeParse(value).success || isSyntheticEmail(value)) {
+        ctx.addIssue({ code: "custom", message: "emailFormat" });
+      }
+    });
+}
 
 const password = z
   .string("passwordLength")
@@ -88,7 +111,7 @@ const roleField = z.enum(LISTED_ROLES, "invalid");
 
 const createSchema = z.object({
   name,
-  username: usernameField,
+  email: emailField(false),
   password,
   role: roleField,
   phone,
@@ -100,6 +123,8 @@ const updateSchema = z.object({
   name,
   phone: phone.optional(),
   role: roleField.optional(),
+  // Absent: unchanged. "": unchanged for a username-made account, refused otherwise.
+  email: emailField(true).optional(),
 });
 
 const resetSchema = z.object({ password });
@@ -126,6 +151,7 @@ type UserRow = {
   id: string;
   name: string;
   username: string;
+  email: string;
   role: string;
   centerId: string | null;
   centerName: string | null;
@@ -143,6 +169,7 @@ const ROW_COLUMNS = {
   id: user.id,
   name: user.name,
   username: user.username,
+  email: user.email,
   role: user.role,
   centerId: user.centerId,
   centerName: centers.name,
@@ -183,6 +210,7 @@ function toRow(actor: Actor, row: UserRow, target: AccountTarget): AccountRow {
     id: row.id,
     name: row.name,
     username: row.username,
+    email: loginEmail(row.email),
     role: target.role,
     centerId: row.centerId,
     centerName: row.centerName,
@@ -220,7 +248,14 @@ export async function listAccounts(
   const q = f.q?.trim();
   if (q) {
     const pattern = `%${escapeLike(q)}%`;
-    conditions.push(or(ilike(user.name, pattern), ilike(user.username, pattern)) as SQL);
+    // The email only when it is a real one: every username-made account shares the synthetic domain.
+    conditions.push(
+      or(
+        ilike(user.name, pattern),
+        ilike(user.username, pattern),
+        and(ilike(user.email, pattern), notIlike(user.email, `%@${SYNTHETIC_EMAIL_DOMAIN}`)),
+      ) as SQL,
+    );
   }
   const rows = await selectRows(db)
     .where(and(...conditions))
@@ -287,9 +322,69 @@ export async function ownerExists(db: Db): Promise<boolean> {
 
 const CREATE_ERRORS = {
   user_single_owner: { code: "ownerExists", field: "role" },
-  user_username_unique: { code: "usernameTaken", field: "username" },
-  user_email_unique: { code: "usernameTaken", field: "username" },
 } as const;
+
+const EMAIL_ERRORS = {
+  user_email_unique: { code: "emailTaken", field: "email" },
+} as const;
+
+const emailTaken = () => new ValidationError("emailTaken", { email: { code: "emailTaken" } });
+
+/** Whether another account (not `exceptId`) holds this normalized email. */
+async function emailInUse(db: Db, email: string, exceptId?: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: user.id })
+    .from(user)
+    .where(exceptId ? and(eq(user.email, email), ne(user.id, exceptId)) : eq(user.email, email))
+    .limit(1);
+  return !!row;
+}
+
+async function usernameInUse(db: Db, username: string): Promise<boolean> {
+  const [row] = await db.select({ id: user.id }).from(user).where(eq(user.username, username)).limit(1);
+  return !!row;
+}
+
+/** How many inserts a race may cost before giving up; each lost race moves to the next name. */
+const USERNAME_TRIES = 5;
+/** Candidates looked at (taken ones are skipped without an insert). */
+const USERNAME_CANDIDATES = 1000;
+
+/**
+ * Creates the login with the email and a hidden username made from it (`esraa`, then
+ * `esraa2`, ...; see `usernameBaseFromEmail`). The names already taken are read once; an
+ * insert that still fails because the email or the username was taken meanwhile gives
+ * `emailTaken` or moves on to the next name, so two desks at once never collide.
+ */
+async function createWithGeneratedUsername(
+  db: Db,
+  auth: Auth,
+  input: Omit<Parameters<typeof createAuthUser>[1], "username" | "email"> & { email: string },
+): Promise<{ id: string; username: string }> {
+  const base = usernameBaseFromEmail(input.email);
+  // Every candidate up to the 3-digit suffixes starts with the base's first 26 characters.
+  const prefix = escapeLike(base.slice(0, 26));
+  const taken = new Set(
+    (await db.select({ username: user.username }).from(user).where(like(user.username, `${prefix}%`))).map(
+      (r) => r.username,
+    ),
+  );
+  let tries = 0;
+  for (let n = 1; n <= USERNAME_CANDIDATES && tries < USERNAME_TRIES; n++) {
+    const username = usernameCandidate(base, n);
+    if (taken.has(username) || !isValidUsername(username) || isReservedAccountUsername(username)) continue;
+    tries++;
+    try {
+      const { id } = await createAuthUser(auth, { ...input, username });
+      return { id, username };
+    } catch (err) {
+      if (await emailInUse(db, input.email)) throw emailTaken();
+      if (!(await usernameInUse(db, username))) translateDbError(err, CREATE_ERRORS);
+      taken.add(username);
+    }
+  }
+  throw new Error("createAccount: no free username for this email");
+}
 
 export async function createAccount(
   db: Db,
@@ -322,30 +417,16 @@ export async function createAccount(
     await db.transaction((tx) => lockGivableSet(tx, actor, setCenterId, setId));
   }
 
-  if (isReservedAccountUsername(data.username)) {
-    throw new ValidationError("usernameReserved", { username: { code: "usernameReserved" } });
-  }
+  if (await emailInUse(db, data.email)) throw emailTaken();
 
-  const [taken] = await db
-    .select({ id: user.id })
-    .from(user)
-    .where(eq(user.username, data.username))
-    .limit(1);
-  if (taken) throw new ValidationError("usernameTaken", { username: { code: "usernameTaken" } });
-
-  let id: string;
-  try {
-    ({ id } = await createAuthUser(auth, {
-      username: data.username,
-      password: data.password,
-      name: data.name,
-      role: data.role,
-      centerId,
-      phone: data.phone ?? undefined,
-    }));
-  } catch (err) {
-    translateDbError(err, CREATE_ERRORS);
-  }
+  const { id, username } = await createWithGeneratedUsername(db, auth, {
+    email: data.email,
+    password: data.password,
+    name: data.name,
+    role: data.role,
+    centerId,
+    phone: data.phone ?? undefined,
+  });
 
   try {
     await db.transaction(async (tx) => {
@@ -361,7 +442,12 @@ export async function createAccount(
         action: "account.create",
         entity: "account",
         entityId: id,
-        details: { role: data.role, username: data.username, ...(setName !== null ? { set: setName } : {}) },
+        details: {
+          role: data.role,
+          email: data.email,
+          username,
+          ...(setName !== null ? { set: setName } : {}),
+        },
       });
     });
   } catch (err) {
@@ -392,26 +478,49 @@ export async function updateAccount(
     newRole = data.role;
   }
 
-  await db.transaction(async (tx) => {
-    await tx
-      .update(user)
-      .set({
-        name: data.name,
-        ...(data.phone !== undefined ? { phone: data.phone } : {}),
-        ...(newRole ? { role: newRole } : {}),
-        // A manager never holds a set (DB CHECK); manager -> staff starts with none (R11).
-        ...(newRole === "manager" ? { permissionSetId: null } : {}),
-      })
-      .where(eq(user.id, target.id));
-    await recordActivity(tx, {
-      actor,
-      centerId: target.centerId,
-      action: "account.update",
-      entity: "account",
-      entityId: target.id,
-      details: { username: loaded.row.username, ...(newRole ? { role: newRole } : {}) },
+  // The sign-in email: a username-made account (synthetic address) may get one, or stay as
+  // it is when left empty; a real one can be changed but not emptied.
+  let newEmail: string | null = null;
+  if (data.email !== undefined) {
+    const stored = loaded.row.email;
+    if (data.email === "") {
+      if (!isSyntheticEmail(stored)) throw new ValidationError("invalid", { email: { code: "required" } });
+    } else if (data.email !== stored) {
+      if (await emailInUse(db, data.email, target.id)) throw emailTaken();
+      newEmail = data.email;
+    }
+  }
+
+  try {
+    await db.transaction(async (tx) => {
+      await tx
+        .update(user)
+        .set({
+          name: data.name,
+          ...(data.phone !== undefined ? { phone: data.phone } : {}),
+          ...(newRole ? { role: newRole } : {}),
+          // A manager never holds a set (DB CHECK); manager -> staff starts with none (R11).
+          ...(newRole === "manager" ? { permissionSetId: null } : {}),
+          ...(newEmail !== null ? { email: newEmail } : {}),
+        })
+        .where(eq(user.id, target.id));
+      await recordActivity(tx, {
+        actor,
+        centerId: target.centerId,
+        action: "account.update",
+        entity: "account",
+        entityId: target.id,
+        details: {
+          username: loaded.row.username,
+          ...(newRole ? { role: newRole } : {}),
+          ...(newEmail !== null ? { email: newEmail } : {}),
+        },
+      });
     });
-  });
+  } catch (err) {
+    // Taken by another account between the check and the write.
+    translateDbError(err, EMAIL_ERRORS);
+  }
 }
 
 /**

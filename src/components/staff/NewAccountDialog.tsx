@@ -94,7 +94,7 @@ function NewAccountFields({ roles, sets, onDone }: { roles: Role[]; sets: Assign
   // Controlled, so a failed save keeps what was typed (the password is the exception).
   const [values, setValues] = useState({
     name: "",
-    username: "",
+    email: "",
     phone: "",
     role: roles[0] ?? "",
     permissionSetId: "",
@@ -120,21 +120,23 @@ function NewAccountFields({ roles, sets, onDone }: { roles: Role[]; sets: Assign
             />
           )}
         </FormField>
-        <FormField id={`${uid}-username`} name="username" label={s.username} hint={s.usernameHint} result={state}>
+        <FormField id={`${uid}-email`} name="email" label={s.email} hint={s.emailHint} result={state}>
           {(aria) => (
             <Input
-              id={`${uid}-username`}
-              name="username"
+              id={`${uid}-email`}
+              name="email"
+              type="email"
               required
               dir="ltr"
               className="text-start"
-              maxLength={30}
+              maxLength={254}
+              placeholder={s.emailPlaceholder}
               autoCapitalize="none"
               autoCorrect="off"
               spellCheck={false}
               autoComplete="off"
-              value={values.username}
-              onChange={(e) => set("username")(e.target.value)}
+              value={values.email}
+              onChange={(e) => set("email")(e.target.value)}
               {...aria}
             />
           )}

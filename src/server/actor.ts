@@ -10,6 +10,7 @@ import {
 } from "@/lib/permissions";
 import { DEFAULT_LOCALE, isLocale, type Locale } from "@/i18n/config";
 import { ROLES, isAllCentersRole, type Role } from "@/lib/roles";
+import { loginEmail } from "./auth-users";
 
 /**
  * The signed-in user as the server sees them for authorization.
@@ -21,6 +22,8 @@ export interface Actor extends PermissionHolder {
   userId: string;
   name: string;
   username: string;
+  /** The email they sign in with; null when they have only a username (synthetic address). */
+  email: string | null;
   /** Null only for the all-centers roles (developer, owner). */
   centerId: string | null;
   /** Saved interface language; a bad stored value reads as the default. */
@@ -52,6 +55,7 @@ export async function loadActor(db: Db, userId: string): Promise<Actor | null> {
       id: user.id,
       name: user.name,
       username: user.username,
+      email: user.email,
       role: user.role,
       banned: user.banned,
       banExpires: user.banExpires,
@@ -96,6 +100,7 @@ export async function loadActor(db: Db, userId: string): Promise<Actor | null> {
     userId: row.id,
     name: row.name,
     username: row.username,
+    email: loginEmail(row.email),
     role,
     centerId: row.centerId,
     locale: isLocale(row.locale) ? row.locale : DEFAULT_LOCALE,

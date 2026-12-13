@@ -4,7 +4,7 @@ import { Suspense } from "react";
 import { AdminNotFound } from "@/components/AdminNotFound";
 import { selectClass } from "@/components/forms/FormField";
 import { NewAccountDialog } from "@/components/staff/NewAccountDialog";
-import { Badge } from "@/components/ui/badge";
+import { StaffList } from "@/components/staff/StaffList";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -12,7 +12,6 @@ import { db } from "@/db/client";
 import { DEFAULT_LOCALE, isLocale, localizePath } from "@/i18n/config";
 import { currentLocale } from "@/i18n/current-locale";
 import { getDictionary } from "@/i18n/get-dictionary";
-import { localName } from "@/i18n/local-name";
 import { creatableRoles } from "@/lib/accounts";
 import { guardPage } from "@/server/guard";
 import { listAccounts, ownerExists, type AccountFilter } from "@/server/accounts";
@@ -121,55 +120,7 @@ async function Staff({ searchParams }: Pick<PageProps<"/[lang]/admin/staff">, "s
       {accounts.length === 0 ? (
         <p className="text-sm text-muted-foreground">{filtered ? s.emptyFiltered : s.empty}</p>
       ) : (
-        <ul aria-label={s.listLabel} className="grid gap-3 md:grid-cols-2">
-          {accounts.map((a) => {
-            const body = (
-              <>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <h2 className="me-auto text-lg font-bold">
-                    <bdi>{a.name}</bdi>
-                  </h2>
-                  <Badge variant={a.active ? "default" : "secondary"}>{a.active ? s.active : s.inactive}</Badge>
-                </div>
-                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
-                  <dt className="text-muted-foreground">{s.username}</dt>
-                  <dd dir="ltr" className="text-start">
-                    {a.username}
-                  </dd>
-                  <dt className="text-muted-foreground">{s.role}</dt>
-                  <dd>{roles[a.role]}</dd>
-                  <dt className="text-muted-foreground">{s.branch}</dt>
-                  <dd>
-                    {a.centerName ? (
-                      <bdi>{localName({ name: a.centerName, nameEn: a.centerNameEn }, locale)}</bdi>
-                    ) : (
-                      s.allBranches
-                    )}
-                  </dd>
-                  {a.role === "staff" && (
-                    <>
-                      <dt className="text-muted-foreground">{s.set}</dt>
-                      <dd className={a.permissionSet ? undefined : "text-muted-foreground"}>
-                        {a.permissionSet ? <bdi>{localName(a.permissionSet, locale)}</bdi> : s.noSet}
-                      </dd>
-                    </>
-                  )}
-                </dl>
-              </>
-            );
-            return (
-              <li key={a.id} className="rounded-xl bg-card ring-1 ring-foreground/10 transition-colors focus-within:ring-ring/60 hover:bg-muted/40">
-                {a.manageable ? (
-                  <Link href={localizePath(locale, `/admin/staff/${a.id}`)} className="flex flex-col gap-3 rounded-xl p-4 outline-none">
-                    {body}
-                  </Link>
-                ) : (
-                  <div className="flex flex-col gap-3 p-4">{body}</div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+        <StaffList accounts={accounts} locale={locale} s={s} roles={roles} />
       )}
     </section>
   );

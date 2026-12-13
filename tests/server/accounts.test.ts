@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { activityLog, permissionSets, session, user } from "@/db/schema";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
+import { isReservedAccountUsername, isValidUsername } from "@/lib/roles";
 import type { Actor } from "@/server/actor";
 import { loadActor } from "@/server/actor";
 import {
@@ -13,6 +14,8 @@ import {
   setAccountPermissionSet,
   updateAccount,
 } from "@/server/accounts";
+import { createAuthUser } from "@/server/auth-users";
+import { attemptSignIn } from "@/server/sign-in";
 import { createFixture, makeActor, makePermissionSet, type Fixture } from "../helpers/fixtures";
 import { testScope } from "../helpers/scope";
 
@@ -119,7 +122,7 @@ describe("owner creation", () => {
     const all = await testScope(fx, "all");
     const { id } = await createAccount(fx.db, fx.auth, fx.developer, all, {
       name: "The Owner",
-      username: "the.owner",
+      email: "the.owner@saqr.com",
       password: "password-1",
       role: "owner",
     });
@@ -131,7 +134,7 @@ describe("owner creation", () => {
       await codeOf(
         createAccount(fx.db, fx.auth, fx.developer, all, {
           name: "Second",
-          username: "second.owner",
+          email: "second.owner@saqr.com",
           password: "password-1",
           role: "owner",
         }),
@@ -145,7 +148,7 @@ describe("owner creation", () => {
       await codeOf(
         createAccount(fx.db, fx.auth, owner, all, {
           name: "x",
-          username: "owner.two",
+          email: "owner.two@saqr.com",
           password: "password-1",
           role: "owner",
         }),
@@ -237,14 +240,14 @@ describe("privilege escalation", () => {
       await setCodeOf(
         createAccount(fx.db, fx.auth, staffManager, miami, {
           name: "n",
-          username: "esc.one",
+          email: "esc.one@saqr.com",
           password: "password-1",
           role: "staff",
           permissionSetId: paymentsSet,
         }),
       ),
     ).toBe("cannotGrant");
-    const [none] = await fx.db.select().from(user).where(eq(user.username, "esc.one"));
+    const [none] = await fx.db.select().from(user).where(eq(user.email, "esc.one@saqr.com"));
     expect(none).toBeUndefined();
   });
 
@@ -252,7 +255,7 @@ describe("privilege escalation", () => {
     const miami = await testScope(fx, fx.miamiId);
     const { id } = await createAccount(fx.db, fx.auth, staffManager, miami, {
       name: "n",
-      username: "esc.two",
+      email: "esc.two@saqr.com",
       password: "password-1",
       role: "staff",
       permissionSetId: attendanceSet,
@@ -269,14 +272,14 @@ describe("privilege escalation", () => {
       await setCodeOf(
         createAccount(fx.db, fx.auth, miamiManager, miami, {
           name: "n",
-          username: "esc.seouf",
+          email: "esc.seouf@saqr.com",
           password: "password-1",
           role: "staff",
           permissionSetId: seoufSet,
         }),
       ),
     ).toBe("notInBranch:notInBranch");
-    const [none] = await fx.db.select().from(user).where(eq(user.username, "esc.seouf"));
+    const [none] = await fx.db.select().from(user).where(eq(user.email, "esc.seouf@saqr.com"));
     expect(none).toBeUndefined();
   });
 
@@ -286,7 +289,7 @@ describe("privilege escalation", () => {
       await codeOf(
         createAccount(fx.db, fx.auth, staffManager, miami, {
           name: "n",
-          username: "esc.mgr",
+          email: "esc.mgr@saqr.com",
           password: "password-1",
           role: "manager",
         }),
@@ -370,7 +373,7 @@ describe("validation", () => {
         await setCodeOf(
           createAccount(fx.db, fx.auth, miamiManager, miami, {
             name: "n",
-            username: "val.one",
+            email: "val.one@saqr.com",
             password: "password-1",
             role: "staff",
             permissionSetId,
@@ -378,7 +381,7 @@ describe("validation", () => {
         ),
       ).toBe("required:required");
     }
-    const [none] = await fx.db.select().from(user).where(eq(user.username, "val.one"));
+    const [none] = await fx.db.select().from(user).where(eq(user.email, "val.one@saqr.com"));
     expect(none).toBeUndefined();
   });
 
@@ -388,7 +391,7 @@ describe("validation", () => {
       await codeOf(
         createAccount(fx.db, fx.auth, owner, miami, {
           name: "n",
-          username: "val.two",
+          email: "val.two@saqr.com",
           password: "password-1",
           role: "manager",
           permissionSetId: attendanceSet,
@@ -397,26 +400,49 @@ describe("validation", () => {
     ).toBe("permissionsStaffOnly");
   });
 
-  it("password length and username format", async () => {
+  it("password length and email format", async () => {
     const miami = await testScope(fx, fx.miamiId);
     await expect(
       createAccount(fx.db, fx.auth, miamiManager, miami, {
         name: "n",
-        username: "val.three",
+        email: "val.three@saqr.com",
         password: "short",
         role: "staff",
         permissionSetId: attendanceSet,
       }),
     ).rejects.toMatchObject({ fieldErrors: { password: { code: "passwordLength" } } });
+    for (const email of ["no spaces!@saqr.com", "esraa", "esraa@", "@saqr.com", "a@b@saqr.com", "staff.x@users.saqr.local"]) {
+      await expect(
+        createAccount(fx.db, fx.auth, miamiManager, miami, {
+          name: "n",
+          email,
+          password: "password-1",
+          role: "staff",
+          permissionSetId: attendanceSet,
+        }),
+        email,
+      ).rejects.toMatchObject({ fieldErrors: { email: { code: "emailFormat" } } });
+    }
+    for (const email of [undefined, "", "   "]) {
+      await expect(
+        createAccount(fx.db, fx.auth, miamiManager, miami, {
+          name: "n",
+          email,
+          password: "password-1",
+          role: "staff",
+          permissionSetId: attendanceSet,
+        }),
+      ).rejects.toMatchObject({ fieldErrors: { email: { code: "required" } } });
+    }
     await expect(
       createAccount(fx.db, fx.auth, miamiManager, miami, {
         name: "n",
-        username: "no spaces!",
+        email: `${"x".repeat(64)}@${"d".repeat(190)}.com`,
         password: "password-1",
         role: "staff",
         permissionSetId: attendanceSet,
       }),
-    ).rejects.toMatchObject({ fieldErrors: { username: { code: "usernameFormat" } } });
+    ).rejects.toMatchObject({ fieldErrors: { email: { code: "tooLong", params: { max: 254 } } } });
   });
 
   it("creating in all scope asks for a branch", async () => {
@@ -425,55 +451,56 @@ describe("validation", () => {
       await codeOf(
         createAccount(fx.db, fx.auth, owner, all, {
           name: "n",
-          username: "val.four",
+          email: "val.four@saqr.com",
           password: "password-1",
           role: "staff",
-        permissionSetId: attendanceSet,
+          permissionSetId: attendanceSet,
         }),
       ),
     ).toBe("chooseBranch");
   });
 
-  it("normalizes the username and rejects a case-variant duplicate", async () => {
+  it("normalizes the email and refuses a case-variant duplicate on the email field", async () => {
     const miami = await testScope(fx, fx.miamiId);
     const { id } = await createAccount(fx.db, fx.auth, miamiManager, miami, {
       name: "New",
-      username: " New.User ",
+      email: "  New.User@Saqr.COM ",
       password: "password-1",
       role: "staff",
-        permissionSetId: attendanceSet,
+      permissionSetId: attendanceSet,
       phone: "٠١٠١٢٣٤٥٦٧٨",
     });
     const [row] = await fx.db.select().from(user).where(eq(user.id, id));
+    expect(row.email).toBe("new.user@saqr.com");
     expect(row.username).toBe("new.user");
     expect(row.phone).toBe("01012345678");
-    expect(
-      await codeOf(
-        createAccount(fx.db, fx.auth, miamiManager, miami, {
-          name: "Again",
-          username: "NEW.user",
-          password: "password-1",
-          role: "staff",
+    const before = (await fx.db.select().from(user)).length;
+    await expect(
+      createAccount(fx.db, fx.auth, miamiManager, miami, {
+        name: "Again",
+        email: "NEW.user@saqr.com",
+        password: "password-1",
+        role: "staff",
         permissionSetId: attendanceSet,
-        }),
-      ),
-    ).toBe("usernameTaken");
+      }),
+    ).rejects.toMatchObject({ payload: { code: "emailTaken" }, fieldErrors: { email: { code: "emailTaken" } } });
+    expect((await fx.db.select().from(user)).length).toBe(before);
   });
 
-  it("createAccount refuses a staff username shaped like a student or parent login with usernameReserved", async () => {
+  it("an email whose local part looks like a student or parent login gets a non-reserved username", async () => {
     const miami = await testScope(fx, fx.miamiId);
-    for (const username of ["m000123", "m01012345678_2"]) {
-      expect(
-        await codeOf(
-          createAccount(fx.db, fx.auth, miamiManager, miami, {
-            name: "Sneaky",
-            username,
-            password: "password-1",
-            role: "staff",
-            permissionSetId: attendanceSet,
-          }),
-        ),
-      ).toBe("usernameReserved");
+    for (const email of ["m000123@saqr.com", "m01012345678_2@saqr.com"]) {
+      const { id } = await createAccount(fx.db, fx.auth, miamiManager, miami, {
+        name: "Look-alike",
+        email,
+        password: "password-1",
+        role: "staff",
+        permissionSetId: attendanceSet,
+      });
+      const row = await userRow(id);
+      expect(row.email).toBe(email);
+      expect(isReservedAccountUsername(row.username), row.username).toBe(false);
+      expect(isValidUsername(row.username), row.username).toBe(true);
     }
   });
 
@@ -482,9 +509,15 @@ describe("validation", () => {
     expect(rows.length).toBeGreaterThan(0);
     expect(JSON.stringify(rows)).not.toContain("password-1");
     expect(rows[0].details).toHaveProperty("role");
+    expect(rows[0].details).toHaveProperty("email");
     expect(rows[0].details).toHaveProperty("username");
     const staffRow = rows.find((r) => (r.details as { username?: string }).username === "esc.two")!;
-    expect(staffRow.details).toEqual({ role: "staff", username: "esc.two", set: "attendance" });
+    expect(staffRow.details).toEqual({
+      role: "staff",
+      email: "esc.two@saqr.com",
+      username: "esc.two",
+      set: "attendance",
+    });
     const ownerRow = rows.find((r) => (r.details as { role?: string }).role === "owner")!;
     expect(ownerRow.details).not.toHaveProperty("set");
   });
@@ -495,7 +528,7 @@ describe("password reset", () => {
     const miami = await testScope(fx, fx.miamiId);
     const { id } = await createAccount(fx.db, fx.auth, miamiManager, miami, {
       name: "Reset Me",
-      username: "reset.me",
+      email: "reset.me@saqr.com",
       password: "old-password-1",
       role: "staff",
       permissionSetId: attendanceSet,
@@ -599,7 +632,7 @@ describe("updates and permission sets", () => {
     const miami = await testScope(fx, fx.miamiId);
     const { id } = await createAccount(fx.db, fx.auth, owner, miami, {
       name: "Promote",
-      username: "promote.me",
+      email: "promote.me@saqr.com",
       password: "password-1",
       role: "staff",
       permissionSetId: attendanceSet,
@@ -701,5 +734,220 @@ describe("updates and permission sets", () => {
       spy.mockRestore();
     }
     expect((await userRow(colleague.userId)).permissionSetId).toBe(raceSet);
+  });
+});
+
+describe("email accounts", () => {
+  const create = async (email: string, actor = miamiManager) =>
+    createAccount(fx.db, fx.auth, actor, await testScope(fx, fx.miamiId), {
+      name: `Name ${email}`,
+      email,
+      password: "password-1",
+      role: "staff",
+      permissionSetId: attendanceSet,
+    });
+
+  it("creates the account with the email and a hidden username from its local part", async () => {
+    const { id } = await create("Esraa@Saqr.com");
+    const row = await userRow(id);
+    expect(row.email).toBe("esraa@saqr.com");
+    expect(row.username).toBe("esraa");
+    const miami = await testScope(fx, fx.miamiId);
+    const a = await getAccount(fx.db, miamiManager, miami, id);
+    expect(a.email).toBe("esraa@saqr.com");
+  });
+
+  it("the same local part on another domain gets the next free username", async () => {
+    const second = await userRow((await create("esraa@other.com")).id);
+    const third = await userRow((await create("ESRAA@third.com")).id);
+    expect(second.username).toBe("esraa2");
+    expect(third.username).toBe("esraa3");
+  });
+
+  it("skips a username taken by an existing (username-made) account", async () => {
+    await makeActor(fx, { role: "staff", center: "miami", username: "hoda" });
+    const row = await userRow((await create("hoda@saqr.com")).id);
+    expect(row.username).toBe("hoda2");
+    expect(row.email).toBe("hoda@saqr.com");
+  });
+
+  it("moves on when the username is taken between the check and the insert", async () => {
+    const real = fx.auth.api.createUser;
+    const spy = vi.spyOn(fx.auth.api, "createUser").mockImplementationOnce((async (
+      args: Parameters<typeof real>[0],
+    ) => {
+      // Another desk takes "race.user" just before this insert.
+      await createAuthUser(fx.auth, {
+        username: "race.user",
+        password: "password-1",
+        name: "Other desk",
+        role: "staff",
+        centerId: fx.miamiId,
+      });
+      return real(args);
+    }) as typeof real);
+    try {
+      const row = await userRow((await create("race.user@saqr.com")).id);
+      expect(row.username).toBe("race.user2");
+      expect(row.email).toBe("race.user@saqr.com");
+      // The lost insert, the other desk's own insert inside it, then the retry.
+      expect(spy).toHaveBeenCalledTimes(3);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("an email taken between the check and the insert is emailTaken on the email field", async () => {
+    const real = fx.auth.api.createUser;
+    const spy = vi.spyOn(fx.auth.api, "createUser").mockImplementationOnce((async (
+      args: Parameters<typeof real>[0],
+    ) => {
+      await createAuthUser(fx.auth, {
+        username: "other.desk",
+        email: "late@saqr.com",
+        password: "password-1",
+        name: "Other desk",
+        role: "staff",
+        centerId: fx.miamiId,
+      });
+      return real(args);
+    }) as typeof real);
+    try {
+      await expect(create("Late@saqr.com")).rejects.toMatchObject({
+        fieldErrors: { email: { code: "emailTaken" } },
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("signs in with the email in any case, and still with the hidden username", async () => {
+    const { id } = await create("sign.in@saqr.com");
+    for (const identifier of ["sign.in@saqr.com", " SIGN.IN@Saqr.Com "]) {
+      const outcome = await attemptSignIn(fx.db, fx.auth, {
+        identifier,
+        password: "password-1",
+        ip: "203.0.113.7",
+        headers: new Headers(),
+      });
+      expect(outcome).toMatchObject({ ok: true, userId: id });
+    }
+    const wrong = await attemptSignIn(fx.db, fx.auth, {
+      identifier: "sign.in@saqr.com",
+      password: "wrong-password",
+      ip: "203.0.113.8",
+      headers: new Headers(),
+    });
+    expect(wrong).toMatchObject({ ok: false, failure: "invalid" });
+  });
+
+  it("the list shows the email, or none for a username-made account; search matches the email", async () => {
+    const miami = await testScope(fx, fx.miamiId);
+    const { id } = await create("list.me@desk.saqr.com");
+    const rows = await listAccounts(fx.db, miamiManager, miami, {});
+    expect(rows.find((r) => r.id === id)).toMatchObject({ email: "list.me@desk.saqr.com" });
+    // Username-made accounts hold a synthetic address, which is never shown.
+    expect(rows.find((r) => r.id === miamiStaff.userId)).toMatchObject({ email: null, username: "staff.miami" });
+
+    expect((await listAccounts(fx.db, miamiManager, miami, { q: "DESK.SAQR" })).map((r) => r.id)).toEqual([id]);
+    expect((await listAccounts(fx.db, miamiManager, miami, { q: "list.me@" })).map((r) => r.id)).toEqual([id]);
+    // The synthetic domain matches nothing.
+    expect(await listAccounts(fx.db, miamiManager, miami, { q: "users.saqr.local" })).toEqual([]);
+  });
+
+  it("the actor carries the real email, or null for a synthetic one", async () => {
+    const { id } = await create("me@saqr.com");
+    expect((await loadActor(fx.db, id))!.email).toBe("me@saqr.com");
+    expect((await loadActor(fx.db, miamiStaff.userId))!.email).toBeNull();
+  });
+});
+
+describe("editing the email", () => {
+  const miami = () => testScope(fx, fx.miamiId);
+  const create = async (email: string) =>
+    createAccount(fx.db, fx.auth, miamiManager, await miami(), {
+      name: "Edit",
+      email,
+      password: "password-1",
+      role: "staff",
+      permissionSetId: attendanceSet,
+    });
+
+  it("changes the email (trimmed, lowercased), logs it, and the new one signs in", async () => {
+    const { id } = await create("old.mail@saqr.com");
+    await updateAccount(fx.db, miamiManager, await miami(), id, { name: "Edit", email: " New.Mail@Saqr.com " });
+    expect((await userRow(id)).email).toBe("new.mail@saqr.com");
+    expect((await userRow(id)).username).toBe("old.mail");
+    const logs = await fx.db.select().from(activityLog).where(eq(activityLog.action, "account.update"));
+    expect(logs.find((l) => l.entityId === id)!.details).toEqual({ username: "old.mail", email: "new.mail@saqr.com" });
+    const outcome = await attemptSignIn(fx.db, fx.auth, {
+      identifier: "new.mail@saqr.com",
+      password: "password-1",
+      ip: "203.0.113.9",
+      headers: new Headers(),
+    });
+    expect(outcome).toMatchObject({ ok: true, userId: id });
+  });
+
+  it("refuses another account's email in any case on the email field", async () => {
+    await create("taken.mail@saqr.com");
+    const { id } = await create("mine.mail@saqr.com");
+    await expect(
+      updateAccount(fx.db, miamiManager, await miami(), id, { name: "Edit", email: "TAKEN.mail@saqr.com" }),
+    ).rejects.toMatchObject({ fieldErrors: { email: { code: "emailTaken" } } });
+    expect((await userRow(id)).email).toBe("mine.mail@saqr.com");
+    // Its own email, unchanged, is fine.
+    await updateAccount(fx.db, miamiManager, await miami(), id, { name: "Edit", email: "Mine.Mail@saqr.com" });
+  });
+
+  it("validates like creation; an empty email can't replace a real one", async () => {
+    const { id } = await create("valid.mail@saqr.com");
+    for (const [email, code] of [
+      ["not-an-email", "emailFormat"],
+      ["x@users.saqr.local", "emailFormat"],
+      ["", "required"],
+      ["  ", "required"],
+    ] as const) {
+      await expect(
+        updateAccount(fx.db, miamiManager, await miami(), id, { name: "Edit", email }),
+        email,
+      ).rejects.toMatchObject({ fieldErrors: { email: { code } } });
+    }
+    expect((await userRow(id)).email).toBe("valid.mail@saqr.com");
+  });
+
+  it("a username-made account gets a real email; left empty, it keeps signing in by username", async () => {
+    const legacy = await makeActor(fx, { role: "staff", center: "miami", username: "legacy.desk" });
+    const synthetic = (await userRow(legacy.userId)).email;
+    await updateAccount(fx.db, miamiManager, await miami(), legacy.userId, { name: "Legacy", email: "" });
+    expect((await userRow(legacy.userId)).email).toBe(synthetic);
+
+    await updateAccount(fx.db, miamiManager, await miami(), legacy.userId, { name: "Legacy", email: "legacy@saqr.com" });
+    expect((await userRow(legacy.userId)).email).toBe("legacy@saqr.com");
+    for (const identifier of ["legacy@saqr.com", "legacy.desk"]) {
+      const outcome = await attemptSignIn(fx.db, fx.auth, {
+        identifier,
+        password: "secret123",
+        ip: "203.0.113.10",
+        headers: new Headers(),
+      });
+      expect(outcome, identifier).toMatchObject({ ok: true, userId: legacy.userId });
+    }
+  });
+
+  it("the same protections: no edit of a manager by staff, nobody edits the developer", async () => {
+    const m = await miami();
+    await expect(
+      updateAccount(fx.db, staffManager, m, miamiManager.userId, { name: "x", email: "grab@saqr.com" }),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    const all = await testScope(fx, "all");
+    await expect(
+      updateAccount(fx.db, owner, all, fx.developer.userId, { name: "x", email: "grab@saqr.com" }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    await expect(
+      updateAccount(fx.db, fx.developer, all, fx.developer.userId, { name: "x", email: "grab@saqr.com" }),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    const [dev] = await fx.db.select().from(user).where(eq(user.id, fx.developer.userId));
+    expect(dev.email).toBe("dev@example.test");
   });
 });

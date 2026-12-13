@@ -21,7 +21,8 @@ export function FormField({
   id: string;
   name: string;
   label: ReactNode;
-  hint?: string;
+  /** Text, or nodes when it holds user data in `<bdi>` (see `fill`). */
+  hint?: ReactNode;
   result: ActionResult<unknown> | null;
   children: (aria: Pick<ComponentProps<"input">, "aria-invalid" | "aria-describedby">) => ReactNode;
 }) {

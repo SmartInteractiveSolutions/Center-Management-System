@@ -20,11 +20,12 @@ import { interpolate } from "@/i18n/interpolate";
 
 interface UserMenuProps {
   name: string;
-  username: string;
+  /** What the user signs in with: their email, or their username when they have none. */
+  login: string;
 }
 
 /** Avatar button with the account actions: change password and sign out. */
-export function UserMenu({ name, username }: UserMenuProps) {
+export function UserMenu({ name, login }: UserMenuProps) {
   const { locale, t } = useI18n();
   const [pending, startTransition] = useTransition();
   const initial = Array.from(name.trim())[0];
@@ -65,9 +66,9 @@ export function UserMenu({ name, username }: UserMenuProps) {
         <DropdownMenuLabel className="flex flex-col gap-0.5 px-2 py-1.5">
           <span className="truncate text-sm font-bold text-foreground">{name}</span>
           {/* self-start: sits at the menu's inline-start even though the text is LTR. */}
-          <span dir="ltr" className="max-w-full self-start truncate text-xs text-muted-foreground">
-            {username}
-          </span>
+          <bdi dir="ltr" className="max-w-full self-start truncate text-xs text-muted-foreground">
+            {login}
+          </bdi>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild>

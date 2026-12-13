@@ -22,7 +22,8 @@ export type LoginMethod = "email" | "username";
 
 /**
  * Which Better Auth sign-in the (already normalized) login identifier goes to: an
- * identifier with `@` is an email (the developer's), anything else a username.
+ * identifier with `@` is an email (the developer's, or a staff account made with one),
+ * anything else a username.
  * Usernames can never contain `@` (see isValidUsername), so the two never overlap.
  */
 export function loginMethodFor(identifier: string): LoginMethod {
