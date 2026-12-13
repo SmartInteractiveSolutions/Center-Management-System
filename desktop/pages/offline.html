@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src http: https:"
+    />
+    <title>سنتر صقر</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="offline.css" />
+  </head>
+  <body>
+    <main class="offline">
+      <img src="emblem.png" alt="" width="160" />
+      <h1>مفيش إنترنت — هنحاول تاني تلقائي</h1>
+      <p class="muted">أول ما النت يرجع، الصفحة هتفتح لوحدها.</p>
+      <button id="retry" class="primary" type="button">جرّب دلوقتي</button>
+      <p id="status" class="muted" aria-live="polite"></p>
+    </main>
+    <script src="offline.js"></script>
+  </body>
+</html>

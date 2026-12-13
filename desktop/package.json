@@ -1,0 +1,53 @@
+{
+  "name": "saqr-center-desktop",
+  "productName": "سنتر صقر",
+  "version": "1.0.0",
+  "description": "Saqr Center desktop app: opens the Saqr platform in its own window.",
+  "private": true,
+  "main": "main.js",
+  "author": "Saqr Educational Center",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test",
+    "icon": "electron scripts/make-icon.js",
+    "dist": "electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.saqr.center",
+    "productName": "سنتر صقر",
+    "executableName": "SaqrCenter",
+    "artifactName": "SaqrCenter-Setup-${version}.${ext}",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "settings-preload.js",
+      "lib/**/*",
+      "pages/**/*",
+      "assets/icon.ico",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "سنتر صقر",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "uninstallDisplayName": "سنتر صقر"
+    }
+  }
+}
