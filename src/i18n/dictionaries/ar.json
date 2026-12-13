@@ -510,7 +510,6 @@
       "name": "الاسم",
       "username": "اسم المستخدم",
       "email": "البريد الإلكتروني",
-      "emailPlaceholder": "esraa@saqr.com",
       "emailHint": "هيدخل بيه على المنصة.",
       "emailUnsetHint": "لسه بيدخل باسم المستخدم {username}. اكتب بريد عشان يدخل بيه.",
       "noEmail": "من غير بريد",

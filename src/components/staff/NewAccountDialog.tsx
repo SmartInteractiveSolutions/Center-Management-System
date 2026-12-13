@@ -160,7 +160,6 @@ function NewAccountFields({
               dir="ltr"
               className="text-start"
               maxLength={254}
-              placeholder={s.emailPlaceholder}
               autoCapitalize="none"
               autoCorrect="off"
               spellCheck={false}

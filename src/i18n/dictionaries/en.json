@@ -510,7 +510,6 @@
       "name": "Name",
       "username": "Username",
       "email": "Email",
-      "emailPlaceholder": "esraa@saqr.com",
       "emailHint": "They sign in to the platform with it.",
       "emailUnsetHint": "Still signs in with the username {username}. Add an email to sign in with it instead.",
       "noEmail": "no email yet",
