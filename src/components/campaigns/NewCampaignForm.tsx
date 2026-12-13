@@ -1,0 +1,474 @@
+"use client";
+
+import { upload } from "@vercel/blob/client";
+import { Loader2Icon, PaperclipIcon, XIcon } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useId, useMemo, useRef, useState, useTransition, type ChangeEvent } from "react";
+import { toast } from "sonner";
+import {
+  createCampaignAction,
+  sendTestMessageAction,
+} from "@/app/[lang]/(admin)/admin/campaigns/actions";
+import { FieldError, fieldErrorId } from "@/components/forms/FieldError";
+import { hasFieldError, selectClass } from "@/components/forms/FormField";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { localizePath } from "@/i18n/config";
+import { formatNumber } from "@/i18n/format";
+import { formatError } from "@/i18n/format-error";
+import { useI18n } from "@/i18n/I18nProvider";
+import { interpolate } from "@/i18n/interpolate";
+import type { ActionResult } from "@/lib/action-result";
+import {
+  MEDIA_FOLDER,
+  MEDIA_UPLOAD_ROUTE,
+  cleanMimetype,
+  mediaKindFor,
+  mediaProblem,
+  type MediaKind,
+} from "@/lib/campaigns/media";
+import { MESSAGE_MAX, NAME_TOKENS, personalize } from "@/lib/campaigns/message";
+import { readSheet, SheetError } from "@/lib/campaigns/read-sheet";
+import {
+  MAX_RECIPIENTS,
+  buildRecipients,
+  guessColumns,
+  type SheetTable,
+  type SkippedRow,
+} from "@/lib/campaigns/recipients";
+
+type Media = { url: string; kind: MediaKind; mimetype: string; fileName: string };
+
+type SheetState =
+  | { kind: "idle" }
+  | { kind: "reading" }
+  | { kind: "error"; code: "unsupported" | "empty" | "tooBig" | "failed" }
+  | { kind: "ready"; table: SheetTable };
+
+/** Rows of the removed list shown in the page; the rest are counted. */
+const SKIPPED_SHOWN = 200;
+
+/** A file name that is safe as a Blob path: no folders, no odd characters, not too long. */
+function blobName(name: string): string {
+  const dot = name.lastIndexOf(".");
+  const ext = dot > 0 ? name.slice(dot + 1).replace(/[^a-z0-9]/gi, "").slice(0, 10).toLowerCase() : "";
+  const base = (dot > 0 ? name.slice(0, dot) : name).replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
+  return `${base || "file"}${ext ? `.${ext}` : ""}`;
+}
+
+/**
+ * Asks the upload route whether Vercel Blob is set up: it answers 503 without the token
+ * (an empty request is refused before any token is made).
+ */
+async function blobIsMissing(): Promise<boolean> {
+  try {
+    const res = await fetch(MEDIA_UPLOAD_ROUTE, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    return res.status === 503;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The campaign builder, all on one page: name → numbers file (read here in the browser) →
+ * columns → what was kept and removed → message with a name placeholder and a live preview →
+ * optional attachment (straight to Vercel Blob) → a test send → save as a draft or save and start.
+ */
+export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blobReady: boolean }) {
+  const { t, locale } = useI18n();
+  const c = t.campaigns;
+  const uid = useId();
+  const router = useRouter();
+  const messageRef = useRef<HTMLTextAreaElement>(null);
+
+  const [name, setName] = useState("");
+  const [sheet, setSheet] = useState<SheetState>({ kind: "idle" });
+  const [cols, setCols] = useState<{ phone: number | null; name: number | null }>({ phone: null, name: null });
+  const [message, setMessage] = useState("");
+  const [media, setMedia] = useState<Media | null>(null);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [blobMissing, setBlobMissing] = useState(!blobReady);
+  const [testMobile, setTestMobile] = useState("");
+  const [saveResult, setSaveResult] = useState<ActionResult<unknown> | null>(null);
+  const [testResult, setTestResult] = useState<ActionResult<unknown> | null>(null);
+  const [saving, startSave] = useTransition();
+  const [testing, startTest] = useTransition();
+
+  const built = useMemo(() => {
+    if (sheet.kind !== "ready" || cols.phone === null) return null;
+    return buildRecipients(sheet.table, { phone: cols.phone, name: cols.name });
+  }, [sheet, cols]);
+  const recipients = built?.recipients ?? [];
+  const uploading = progress !== null;
+
+  const onFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSheet({ kind: "reading" });
+    try {
+      const table = await readSheet({ name: file.name, bytes: await file.arrayBuffer() });
+      setCols(guessColumns(table.headers, table.rows));
+      setSheet({ kind: "ready", table });
+    } catch (err) {
+      setSheet({ kind: "error", code: err instanceof SheetError ? err.code : "failed" });
+    }
+  };
+
+  const insertName = () => {
+    const token = NAME_TOKENS[locale];
+    const el = messageRef.current;
+    const from = el?.selectionStart ?? message.length;
+    const to = el?.selectionEnd ?? message.length;
+    const next = `${message.slice(0, from)}${token}${message.slice(to)}`.slice(0, MESSAGE_MAX);
+    setMessage(next);
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.focus();
+      const caret = Math.min(from + token.length, next.length);
+      el.setSelectionRange(caret, caret);
+    });
+  };
+
+  const onAttachment = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (mediaProblem(file)) {
+      toast.error(c.attachmentTooBig);
+      return;
+    }
+    const mimetype = cleanMimetype(file.type);
+    const kind = mediaKindFor(mimetype);
+    setProgress(0);
+    try {
+      const blob = await upload(`${MEDIA_FOLDER}${blobName(file.name)}`, file, {
+        access: "public",
+        handleUploadUrl: MEDIA_UPLOAD_ROUTE,
+        clientPayload: JSON.stringify({ kind }),
+        contentType: mimetype,
+        onUploadProgress: ({ percentage }) => setProgress(Math.round(percentage)),
+      });
+      setMedia({ url: blob.url, kind, mimetype, fileName: file.name.slice(0, 200) || blobName(file.name) });
+    } catch {
+      if (await blobIsMissing()) setBlobMissing(true);
+      else toast.error(c.uploadFailed);
+    } finally {
+      setProgress(null);
+    }
+  };
+
+  const save = (start: boolean) =>
+    startSave(async () => {
+      const res = await createCampaignAction({ name, message, recipients, media }, start);
+      setSaveResult(res);
+      if (!res.ok) {
+        toast.error(formatError(t.errors, locale, res.error));
+        return;
+      }
+      const { id, startError } = res.data;
+      if (startError) toast.error(interpolate(c.savedNotStarted, { reason: formatError(t.errors, locale, startError) }));
+      else toast.success(start ? c.started : c.savedDraft);
+      router.push(localizePath(locale, `/admin/campaigns/${id}`));
+    });
+
+  const sendTest = () =>
+    startTest(async () => {
+      const res = await sendTestMessageAction({ centerId, mobile: testMobile, message, media });
+      setTestResult(res);
+      if (res.ok) toast.success(c.testSent);
+      else toast.error(formatError(t.errors, locale, res.error));
+    });
+
+  const headerLabel = (h: string, i: number) => h.trim() || interpolate(c.column, { n: formatNumber(i + 1, locale) });
+  const describe = (result: ActionResult<unknown> | null, field: string, hint?: string) =>
+    [hasFieldError(result, field) ? fieldErrorId(field) : null, hint ?? null].filter(Boolean).join(" ") || undefined;
+  const canSave = recipients.length > 0 && message.trim().length > 0 && name.trim().length > 0 && !uploading;
+
+  return (
+    <div className="flex flex-col gap-6">
+      <section className="flex flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={`${uid}-name`}>{c.name}</Label>
+          <Input
+            id={`${uid}-name`}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            maxLength={120}
+            required
+            autoComplete="off"
+            aria-invalid={hasFieldError(saveResult, "name") || undefined}
+            aria-describedby={describe(saveResult, "name", `${uid}-name-hint`)}
+          />
+          <p id={`${uid}-name-hint`} className="text-xs text-muted-foreground">
+            {c.nameHint}
+          </p>
+          <FieldError result={saveResult} name="name" />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={`${uid}-file`}>{c.file}</Label>
+          <Input
+            id={`${uid}-file`}
+            type="file"
+            accept=".csv,.xlsx"
+            onChange={onFile}
+            aria-describedby={`${uid}-file-hint`}
+          />
+          <p id={`${uid}-file-hint`} className="text-xs text-muted-foreground">
+            {interpolate(c.fileHint, { max: formatNumber(MAX_RECIPIENTS, locale) })}
+          </p>
+          {sheet.kind === "reading" && (
+            <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+              <Loader2Icon aria-hidden className="size-4 animate-spin" />
+              {c.reading}
+            </p>
+          )}
+          {sheet.kind === "error" && (
+            <p role="alert" className="text-sm text-destructive">
+              {interpolate(c.sheetErrors[sheet.code], { max: formatNumber(MAX_RECIPIENTS, locale) })}
+            </p>
+          )}
+        </div>
+
+        {sheet.kind === "ready" && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={`${uid}-phone-col`}>{c.phoneColumn}</Label>
+              <select
+                id={`${uid}-phone-col`}
+                className={selectClass}
+                value={cols.phone ?? ""}
+                onChange={(e) => setCols((x) => ({ ...x, phone: e.target.value === "" ? null : Number(e.target.value) }))}
+              >
+                <option value="">{c.chooseColumn}</option>
+                {sheet.table.headers.map((h, i) => (
+                  <option key={i} value={i}>
+                    {headerLabel(h, i)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={`${uid}-name-col`}>{c.nameColumn}</Label>
+              <select
+                id={`${uid}-name-col`}
+                className={selectClass}
+                value={cols.name ?? ""}
+                onChange={(e) => setCols((x) => ({ ...x, name: e.target.value === "" ? null : Number(e.target.value) }))}
+              >
+                <option value="">{c.noNameColumn}</option>
+                {sheet.table.headers.map((h, i) => (
+                  <option key={i} value={i}>
+                    {headerLabel(h, i)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
+
+        {built && <SheetSummary valid={built.recipients.length} skipped={built.skipped} />}
+      </section>
+
+      <section className="flex flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+        <div className="flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <Label htmlFor={`${uid}-message`}>{c.message}</Label>
+            <Button type="button" variant="outline" size="sm" onClick={insertName}>
+              {c.insertName}
+            </Button>
+          </div>
+          <Textarea
+            id={`${uid}-message`}
+            ref={messageRef}
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            maxLength={MESSAGE_MAX}
+            rows={6}
+            required
+            aria-invalid={hasFieldError(saveResult, "message") || undefined}
+            aria-describedby={describe(saveResult, "message", `${uid}-message-hint`)}
+          />
+          <p id={`${uid}-message-hint`} className="text-xs text-muted-foreground">
+            {interpolate(c.messageHint, { max: formatNumber(MESSAGE_MAX, locale), token: NAME_TOKENS[locale] })}
+          </p>
+          <FieldError result={saveResult} name="message" />
+        </div>
+        <div className="flex flex-col gap-1.5 rounded-lg bg-muted/50 p-3">
+          <p className="text-xs font-medium text-muted-foreground">{c.preview}</p>
+          {message.trim() ? (
+            <bdi className="block whitespace-pre-wrap break-words text-sm">
+              {personalize(message, recipients[0]?.name ?? null)}
+            </bdi>
+          ) : (
+            <p className="text-sm text-muted-foreground">{c.previewEmpty}</p>
+          )}
+        </div>
+
+        <AttachmentField
+          inputId={`${uid}-attachment`}
+          blobMissing={blobMissing}
+          media={media}
+          progress={progress}
+          onPick={onAttachment}
+          onRemove={() => setMedia(null)}
+        />
+        <FieldError result={saveResult} name="media" />
+      </section>
+
+      <section className="flex flex-col gap-3 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+        <h2 className="font-bold">{c.testTitle}</h2>
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="flex min-w-48 flex-1 flex-col gap-1.5">
+            <Label htmlFor={`${uid}-test`}>{c.testMobile}</Label>
+            <Input
+              id={`${uid}-test`}
+              type="tel"
+              inputMode="tel"
+              dir="ltr"
+              className="text-start"
+              value={testMobile}
+              onChange={(e) => setTestMobile(e.target.value)}
+              maxLength={20}
+              autoComplete="off"
+              aria-invalid={hasFieldError(testResult, "mobile") || undefined}
+              aria-describedby={describe(testResult, "mobile", `${uid}-test-hint`)}
+            />
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={testing || uploading || !message.trim() || !testMobile.trim()}
+            onClick={sendTest}
+          >
+            {testing && <Loader2Icon aria-hidden className="animate-spin" />}
+            {c.testSend}
+          </Button>
+        </div>
+        <p id={`${uid}-test-hint`} className="text-xs text-muted-foreground">
+          {c.testHint}
+        </p>
+        <FieldError result={testResult} name="mobile" />
+      </section>
+
+      <div className="flex flex-col gap-2">
+        {!built?.recipients.length && <p className="text-sm text-muted-foreground">{c.needRecipients}</p>}
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" disabled={!canSave || saving} onClick={() => save(true)}>
+            {saving && <Loader2Icon aria-hidden className="animate-spin" />}
+            {c.saveAndStart}
+          </Button>
+          <Button type="button" variant="outline" disabled={!canSave || saving} onClick={() => save(false)}>
+            {c.saveDraft}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** «٨٥٠ رقم صالح، ١٢ اتشالوا», with the removed rows (row, value, reason) behind a toggle. */
+export function SheetSummary({ valid, skipped }: { valid: number; skipped: SkippedRow[] }) {
+  const { t, locale } = useI18n();
+  const c = t.campaigns;
+  return (
+    <div className="flex flex-col gap-2" role="status">
+      <p className="font-medium">
+        {interpolate(c.summary, { valid: formatNumber(valid, locale), skipped: formatNumber(skipped.length, locale) })}
+      </p>
+      {skipped.length > 0 && (
+        <details className="rounded-lg bg-muted/50 p-3 text-sm">
+          <summary className="cursor-pointer">{c.showSkipped}</summary>
+          <table className="mt-2 w-full text-start">
+            <thead>
+              <tr className="text-xs text-muted-foreground">
+                <th className="pe-3 text-start font-medium">{c.skippedRow}</th>
+                <th className="pe-3 text-start font-medium">{c.skippedValue}</th>
+                <th className="text-start font-medium">{c.skippedReason}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {skipped.slice(0, SKIPPED_SHOWN).map((s) => (
+                <tr key={s.row}>
+                  <td className="pe-3 tabular-nums">{formatNumber(s.row, locale)}</td>
+                  <td className="pe-3">
+                    <bdi>{s.value}</bdi>
+                  </td>
+                  <td>{c.reasons[s.reason]}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {skipped.length > SKIPPED_SHOWN && (
+            <p className="mt-2 text-muted-foreground">
+              {interpolate(c.skippedMore, { count: formatNumber(skipped.length - SKIPPED_SHOWN, locale) })}
+            </p>
+          )}
+        </details>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The optional attachment: a file picker uploading straight to Vercel Blob, its progress,
+ * then the chosen file with a remove button. Without Blob set up, only the note shows.
+ */
+export function AttachmentField({
+  inputId,
+  blobMissing,
+  media,
+  progress,
+  onPick,
+  onRemove,
+}: {
+  inputId: string;
+  blobMissing: boolean;
+  media: Media | null;
+  progress: number | null;
+  onPick: (e: ChangeEvent<HTMLInputElement>) => void;
+  onRemove: () => void;
+}) {
+  const { t, locale } = useI18n();
+  const c = t.campaigns;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor={blobMissing || media ? undefined : inputId}>{c.attachment}</Label>
+      {blobMissing ? (
+        <p role="note" className="rounded-lg bg-muted p-3 text-sm text-muted-foreground">
+          {c.blobMissing}
+        </p>
+      ) : media ? (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <PaperclipIcon aria-hidden className="size-4" />
+          <span>
+            {c.kinds[media.kind]}: <bdi>{media.fileName}</bdi>
+          </span>
+          <Button type="button" variant="ghost" size="sm" onClick={onRemove}>
+            <XIcon aria-hidden />
+            {c.removeAttachment}
+          </Button>
+        </div>
+      ) : (
+        <>
+          <Input id={inputId} type="file" onChange={onPick} disabled={progress !== null} aria-describedby={`${inputId}-hint`} />
+          <p id={`${inputId}-hint`} className="text-xs text-muted-foreground">
+            {c.attachmentHint}
+          </p>
+          {progress !== null && (
+            <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2Icon aria-hidden className="size-4 animate-spin" />
+              {interpolate(c.uploading, { percent: formatNumber(progress, locale) })}
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

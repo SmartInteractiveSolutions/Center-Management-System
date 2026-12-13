@@ -13,7 +13,7 @@ describe("close-out", () => {
     expect(built("parents")).toBe(true);
     expect(
       ACCESS_TABLE.filter((r) => !r.built).map((r) => r.area).sort(),
-    ).toEqual(["activityLog", "attendance", "attendanceReports", "campaigns", "exams", "financialReports", "payments"]);
+    ).toEqual(["activityLog", "attendance", "attendanceReports", "exams", "financialReports", "payments"]);
 
     for (const item of NAV_GROUPS.flatMap((g) => g.items)) {
       const page = join(ADMIN_DIR, ...item.href.replace(/^\/admin\/?/, "").split("/").filter(Boolean), "page.tsx");

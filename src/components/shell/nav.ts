@@ -21,6 +21,7 @@ export type NavKey =
   | "groups"
   | "rooms"
   | "exams"
+  | "campaigns"
   | "payments"
   | "reports"
   | "branches"
@@ -30,7 +31,7 @@ export type NavKey =
   | "settings"
   | "activityLog";
 
-export type NavGroupKey = "main" | "daily" | "people" | "academic" | "finance" | "admin";
+export type NavGroupKey = "main" | "daily" | "people" | "academic" | "communication" | "finance" | "admin";
 
 export interface NavItem {
   key: NavKey;
@@ -93,6 +94,12 @@ export const NAV_GROUPS: readonly NavGroup[] = [
       { key: "groups", href: "/admin/groups", icon: "UsersRound", anyOf: ["groups.view"], built: true },
       { key: "rooms", href: "/admin/rooms", icon: "DoorOpen", anyOf: ["rooms.view"], built: true },
       { key: "exams", href: "/admin/exams", icon: "ClipboardPen", anyOf: ["exams.view"], built: false },
+    ],
+  },
+  {
+    key: "communication",
+    items: [
+      { key: "campaigns", href: "/admin/campaigns", icon: "Megaphone", anyOf: ["campaigns.view"], built: true },
     ],
   },
   {

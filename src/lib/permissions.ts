@@ -22,7 +22,7 @@ export const ACCESS_TABLE = [
   { area: "financialReports", verbs: ["view"], built: false },
   { area: "attendanceReports", verbs: ["view"], built: false },
   { area: "staff", verbs: ["view", "add", "edit", "delete"], built: true },
-  { area: "campaigns", verbs: ["view", "add", "edit", "delete"], built: false },
+  { area: "campaigns", verbs: ["view", "add", "edit", "delete"], built: true },
   { area: "activityLog", verbs: ["view"], built: false },
 ] as const satisfies readonly { area: string; verbs: readonly PermissionVerb[]; built: boolean }[];
 

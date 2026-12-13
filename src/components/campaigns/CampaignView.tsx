@@ -1,0 +1,228 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useEffect, useTransition } from "react";
+import { toast } from "sonner";
+import {
+  cancelCampaignAction,
+  deleteCampaignAction,
+  nudgeCampaignAction,
+  pauseCampaignAction,
+  startCampaignAction,
+} from "@/app/[lang]/(admin)/admin/campaigns/actions";
+import { ConfirmDialog } from "@/components/forms/ConfirmDialog";
+import { Button } from "@/components/ui/button";
+import type { CampaignStatus, RecipientStatus } from "@/db/schema/campaigns";
+import { localizePath } from "@/i18n/config";
+import { formatDate, formatNumber } from "@/i18n/format";
+import { formatError } from "@/i18n/format-error";
+import { useI18n } from "@/i18n/I18nProvider";
+import { interpolate } from "@/i18n/interpolate";
+import type { ActionResult } from "@/lib/action-result";
+import type { CampaignMedia, RecipientCounts } from "@/server/campaigns/campaigns";
+import { CampaignStatusBadge } from "./CampaignStatusBadge";
+
+/** How often the page refreshes (and nudges the worker) while the campaign is sending. */
+export const REFRESH_MS = 10_000;
+
+/** In the order the page shows them. */
+const COUNT_ORDER: readonly RecipientStatus[] = ["pending", "queued", "sent", "failed", "skipped"];
+
+export type CampaignViewData = {
+  id: string;
+  name: string;
+  status: CampaignStatus;
+  message: string;
+  media: CampaignMedia | null;
+  counts: RecipientCounts;
+  total: number;
+  createdAt: Date;
+  startedAt: Date | null;
+  finishedAt: Date | null;
+};
+
+export type CampaignRights = { add: boolean; edit: boolean; delete: boolean };
+
+/** Which buttons the campaign's state and the viewer's rights allow. */
+export function campaignActions(status: CampaignStatus, rights: CampaignRights) {
+  return {
+    start: status === "draft" && rights.add,
+    resume: status === "paused" && rights.edit,
+    pause: status === "sending" && rights.edit,
+    cancel: (status === "draft" || status === "sending" || status === "paused") && rights.edit,
+    delete: (status === "draft" || status === "done" || status === "cancelled") && rights.delete,
+  };
+}
+
+/**
+ * One campaign: its state, counts, a progress bar, the message and attachment, and the
+ * buttons its state and the viewer's rights allow. While it is sending, the page refreshes
+ * every 10 seconds and nudges the worker.
+ */
+export function CampaignView({ campaign, rights }: { campaign: CampaignViewData; rights: CampaignRights }) {
+  const { t, locale } = useI18n();
+  const c = t.campaigns;
+  const router = useRouter();
+  const [pending, start] = useTransition();
+  const { id, status } = campaign;
+
+  useEffect(() => {
+    if (status !== "sending") return;
+    // The worker keeps going on its own; this only wakes it if it stalled.
+    void nudgeCampaignAction(id);
+    const timer = setInterval(() => {
+      router.refresh();
+      void nudgeCampaignAction(id);
+    }, REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [id, status, router]);
+
+  const run = (action: (id: string) => Promise<ActionResult>, done: string, after?: () => void) =>
+    start(async () => {
+      const res = await action(id);
+      if (!res.ok) {
+        toast.error(formatError(t.errors, locale, res.error));
+        return;
+      }
+      toast.success(done);
+      if (after) after();
+      else router.refresh();
+    });
+
+  const allowed = campaignActions(status, rights);
+  const disabled = pending;
+  const processed = campaign.counts.sent + campaign.counts.failed + campaign.counts.skipped;
+  const percent = campaign.total > 0 ? Math.round((processed / campaign.total) * 100) : 0;
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-wrap items-center gap-2">
+        <h1 className="me-auto text-2xl font-black">
+          <bdi>{campaign.name}</bdi>
+        </h1>
+        <CampaignStatusBadge status={status} label={c.status[status]} />
+      </div>
+
+      <section className="flex flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+        <p className="font-medium">
+          {interpolate(c.progress, {
+            sent: formatNumber(campaign.counts.sent, locale),
+            total: formatNumber(campaign.total, locale),
+          })}
+        </p>
+        <div
+          role="progressbar"
+          aria-label={c.progressLabel}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+          className="h-2 w-full overflow-hidden rounded-full bg-muted"
+        >
+          <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
+        </div>
+        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+          {COUNT_ORDER.map((s) => (
+            <div key={s} className="rounded-lg bg-muted/50 p-3">
+              <dt className="text-xs text-muted-foreground">{c.recipientStatus[s]}</dt>
+              <dd className={`text-lg font-bold tabular-nums ${s === "failed" && campaign.counts.failed > 0 ? "text-destructive" : ""}`}>
+                {formatNumber(campaign.counts[s], locale)}
+              </dd>
+            </div>
+          ))}
+        </dl>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+          <dt className="text-muted-foreground">{c.createdAt}</dt>
+          <dd>{formatDate(campaign.createdAt, locale)}</dd>
+          {campaign.startedAt && (
+            <>
+              <dt className="text-muted-foreground">{c.startedAt}</dt>
+              <dd>{formatDate(campaign.startedAt, locale)}</dd>
+            </>
+          )}
+          {campaign.finishedAt && (
+            <>
+              <dt className="text-muted-foreground">{c.finishedAt}</dt>
+              <dd>{formatDate(campaign.finishedAt, locale)}</dd>
+            </>
+          )}
+        </dl>
+        {status === "sending" && <p className="text-xs text-muted-foreground">{c.autoRefresh}</p>}
+
+        {(allowed.start || allowed.resume || allowed.pause || allowed.cancel || allowed.delete) && (
+          <div className="flex flex-wrap gap-2">
+            {allowed.start && (
+              <Button type="button" disabled={disabled} onClick={() => run(startCampaignAction, c.started)}>
+                {c.start}
+              </Button>
+            )}
+            {allowed.resume && (
+              <Button type="button" disabled={disabled} onClick={() => run(startCampaignAction, c.resumed)}>
+                {c.resume}
+              </Button>
+            )}
+            {allowed.pause && (
+              <Button type="button" variant="outline" disabled={disabled} onClick={() => run(pauseCampaignAction, c.paused)}>
+                {c.pause}
+              </Button>
+            )}
+            {allowed.cancel && (
+              <ConfirmDialog
+                title={c.cancelTitle}
+                body={c.cancelBody}
+                confirmLabel={c.cancel}
+                destructive
+                onConfirm={() => run(cancelCampaignAction, c.cancelled)}
+              >
+                <Button type="button" variant="outline" disabled={disabled}>
+                  {c.cancel}
+                </Button>
+              </ConfirmDialog>
+            )}
+            {allowed.delete && (
+              <ConfirmDialog
+                title={c.deleteTitle}
+                body={c.deleteBody}
+                confirmLabel={c.delete}
+                destructive
+                onConfirm={() =>
+                  run(deleteCampaignAction, c.deleted, () => router.push(localizePath(locale, "/admin/campaigns")))
+                }
+              >
+                <Button type="button" variant="destructive" disabled={disabled}>
+                  {c.delete}
+                </Button>
+              </ConfirmDialog>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section aria-labelledby="campaign-message-heading" className="flex flex-col gap-3 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+        <h2 id="campaign-message-heading" className="text-lg font-bold">
+          {c.messageTitle}
+        </h2>
+        <bdi className="block whitespace-pre-wrap break-words text-sm">{campaign.message}</bdi>
+        {campaign.media && <MediaPreview media={campaign.media} label={c.attachmentTitle} open={c.openAttachment} kind={c.kinds[campaign.media.kind]} />}
+      </section>
+    </div>
+  );
+}
+
+/** The attachment: a picture or a video shown in place, any other file as a link. */
+function MediaPreview({ media, label, open, kind }: { media: CampaignMedia; label: string; open: string; kind: string }) {
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 className="text-sm font-medium text-muted-foreground">
+        {label} · {kind}
+      </h3>
+      {media.kind === "image" && (
+        // eslint-disable-next-line @next/next/no-img-element -- a public Blob file shown as is; next/image would proxy it
+        <img src={media.url} alt="" className="max-h-64 w-fit max-w-full rounded-lg object-contain" />
+      )}
+      {media.kind === "video" && <video src={media.url} controls preload="metadata" className="max-h-64 w-fit max-w-full rounded-lg" />}
+      <a href={media.url} target="_blank" rel="noopener noreferrer" className="w-fit text-sm underline underline-offset-4">
+        {open}: <bdi>{media.fileName}</bdi>
+      </a>
+    </div>
+  );
+}

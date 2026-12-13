@@ -1,0 +1,93 @@
+import { createElement, type ComponentProps } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { CampaignView, campaignActions, type CampaignViewData } from "@/components/campaigns/CampaignView";
+import { I18nProvider } from "@/i18n/I18nProvider";
+import ar from "@/i18n/dictionaries/ar.json";
+import en from "@/i18n/dictionaries/en.json";
+
+// The view imports server actions (database, session); a render test needs none of them.
+vi.mock("server-only", () => ({}));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }) }));
+vi.mock("@/app/[lang]/(admin)/admin/campaigns/actions", () => ({
+  createCampaignAction: vi.fn(),
+  sendTestMessageAction: vi.fn(),
+  startCampaignAction: vi.fn(),
+  pauseCampaignAction: vi.fn(),
+  cancelCampaignAction: vi.fn(),
+  deleteCampaignAction: vi.fn(),
+  nudgeCampaignAction: vi.fn(),
+}));
+
+const base: CampaignViewData = {
+  id: "11111111-1111-4111-8111-111111111111",
+  name: "عروض الترم",
+  status: "draft",
+  message: "أهلاً يا جماعة",
+  media: null,
+  counts: { pending: 530, queued: 10, sent: 320, failed: 5, skipped: 0 },
+  total: 865,
+  createdAt: new Date("2026-12-13T10:00:00Z"),
+  startedAt: null,
+  finishedAt: null,
+};
+const ALL = { add: true, edit: true, delete: true };
+
+const render = (over: Partial<CampaignViewData>, rights = ALL, locale: "ar" | "en" = "ar") =>
+  renderToStaticMarkup(
+    createElement(
+      I18nProvider,
+      { locale, t: (locale === "ar" ? ar : en).client } as ComponentProps<typeof I18nProvider>,
+      createElement(CampaignView, { campaign: { ...base, ...over }, rights }),
+    ),
+  );
+
+const button = (html: string, label: string) => new RegExp(`<button[^>]*>${label}</button>`).test(html);
+
+describe("campaign view", () => {
+  const c = ar.client.campaigns;
+
+  it("hides Start without campaigns.add", () => {
+    expect(button(render({ status: "draft" }), c.start)).toBe(true);
+    expect(button(render({ status: "draft" }, { add: false, edit: true, delete: true }), c.start)).toBe(false);
+  });
+
+  it("shows Pause only while sending, and Resume only when paused", () => {
+    expect(button(render({ status: "sending" }), c.pause)).toBe(true);
+    for (const status of ["draft", "paused", "done", "cancelled"] as const) {
+      expect(button(render({ status }), c.pause), status).toBe(false);
+    }
+    expect(button(render({ status: "paused" }), c.resume)).toBe(true);
+    expect(button(render({ status: "sending" }), c.resume)).toBe(false);
+    expect(button(render({ status: "sending" }, { add: true, edit: false, delete: true }), c.pause)).toBe(false);
+  });
+
+  it("offers Delete only for a draft, done or cancelled campaign, to someone with delete", () => {
+    expect(campaignActions("sending", ALL).delete).toBe(false);
+    expect(campaignActions("paused", ALL).delete).toBe(false);
+    expect(campaignActions("done", ALL)).toEqual({ start: false, resume: false, pause: false, cancel: false, delete: true });
+    expect(campaignActions("draft", { add: true, edit: true, delete: false }).delete).toBe(false);
+    expect(campaignActions("draft", ALL).cancel).toBe(true);
+    expect(button(render({ status: "done" }), c.delete)).toBe(true);
+  });
+
+  it("shows the counts, the progress, the name and message in <bdi>, and the refresh note while sending", () => {
+    const html = render({ status: "sending" });
+    expect(html).toContain("اتبعت 320 من 865");
+    expect(html).toContain('role="progressbar"');
+    expect(html).toContain('aria-valuenow="38"');
+    expect(html).toContain("<bdi>عروض الترم</bdi>");
+    expect(html).toMatch(/<bdi[^>]*>أهلاً يا جماعة<\/bdi>/);
+    for (const s of Object.values(c.recipientStatus)) expect(html).toContain(s);
+    expect(html).toContain(c.autoRefresh);
+    expect(render({ status: "paused" })).not.toContain(c.autoRefresh);
+  });
+
+  it("shows a picture attachment and a link to it", () => {
+    const url = "https://abc.public.blob.vercel-storage.com/campaigns/flyer-x.png";
+    const html = render({ media: { url, kind: "image", mimetype: "image/png", fileName: "flyer.png" } }, ALL, "en");
+    expect(html).toContain(`<img src="${url}"`);
+    expect(html).toContain("<bdi>flyer.png</bdi>");
+    expect(html).toContain(en.client.campaigns.openAttachment);
+  });
+});
