@@ -1,10 +1,12 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   resolve: { tsconfigPaths: true },
   test: {
     environment: "node",
     include: ["tests/**/*.test.ts"],
+    // The Electron desktop app runs its own tests with node:test.
+    exclude: [...configDefaults.exclude, "desktop/**"],
     // Each DB test boots PGlite (WASM) and runs all migrations; auth tests also hash
     // passwords. Under parallel workers that can exceed the 5s default.
     testTimeout: 30_000,

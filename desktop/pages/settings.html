@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'"
+    />
+    <title>الإعدادات — سنتر صقر</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="settings.css" />
+  </head>
+  <body>
+    <form id="form" class="settings" novalidate>
+      <header>
+        <h1>الإعدادات</h1>
+        <p class="muted">عنوان المنصة والطابعة اللي بتطبع الكروت.</p>
+      </header>
+
+      <section class="field">
+        <label for="url">عنوان المنصة</label>
+        <input id="url" name="url" type="text" dir="ltr" autocomplete="off" spellcheck="false" required />
+        <div id="recent" class="recent" aria-label="عناوين قبل كده"></div>
+      </section>
+
+      <section class="field">
+        <label for="printer">الطابعة</label>
+        <select id="printer" name="printer">
+          <option value="">من غير طابعة (يظهر مربع الطباعة كل مرة)</option>
+        </select>
+        <p class="muted hint">الطباعة المباشرة بتروح للطابعة دي من غير ما تسأل.</p>
+      </section>
+
+      <p id="message" class="message" role="alert" aria-live="assertive"></p>
+
+      <footer>
+        <button id="save" class="primary" type="submit">اتأكد واحفظ</button>
+        <button id="cancel" type="button">إلغاء</button>
+      </footer>
+    </form>
+    <script src="settings.js"></script>
+  </body>
+</html>

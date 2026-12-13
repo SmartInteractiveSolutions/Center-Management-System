@@ -1,0 +1,71 @@
+.settings {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 28px;
+}
+
+header h1 {
+  color: var(--orange);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+label {
+  font-weight: 700;
+}
+
+input,
+select {
+  font: inherit;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+input[dir="ltr"] {
+  text-align: left;
+}
+
+.recent {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.recent button {
+  direction: ltr;
+  padding: 3px 12px;
+  font-size: 13px;
+  border-radius: 999px;
+  color: var(--muted);
+}
+
+.hint {
+  font-size: 13px;
+}
+
+.message {
+  min-height: 1.6em;
+  font-weight: 600;
+}
+
+.message.error {
+  color: var(--danger);
+}
+
+.message.ok {
+  color: var(--ok);
+}
+
+footer {
+  display: flex;
+  gap: 10px;
+}
