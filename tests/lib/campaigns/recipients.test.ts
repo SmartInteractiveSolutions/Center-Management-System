@@ -25,6 +25,12 @@ describe("toCampaignMobile", () => {
     [undefined, null],
     [NaN, null],
     [1.5, null],
+    ["1.01E+09", null],
+    ["1.0123E9", null],
+    ["010.1234.5678", "01012345678"],
+    ["+20.101.234.5678", "01012345678"],
+    ["1012345.678", null],
+    ["10.12345678", null],
   ])("%j -> %j", (raw, expected) => {
     expect(toCampaignMobile(raw)).toBe(expected);
   });
@@ -39,6 +45,15 @@ describe("guessColumns", () => {
       ["Omar", "y", "bad"],
     ];
     expect(guessColumns(headers, rows)).toEqual({ phone: 2, name: 0 });
+  });
+
+  it("matches name headers as whole words only", () => {
+    const rows = [["01012345678", "x"]];
+    expect(guessColumns(["phone", "username"], rows).name).toBeNull();
+    expect(guessColumns(["phone", "filename"], rows).name).toBeNull();
+    expect(guessColumns(["phone", "surname"], rows).name).toBeNull();
+    expect(guessColumns(["phone", "First_Name"], rows).name).toBe(1);
+    expect(guessColumns(["phone", "Full name"], rows).name).toBe(1);
   });
 
   it("finds an Arabic name header and returns nulls when nothing fits", () => {
@@ -71,6 +86,12 @@ describe("buildRecipients", () => {
       { row: 4, value: "", reason: "empty" },
       { row: 5, value: "035500161", reason: "notMobile" },
     ]);
+  });
+
+  it("truncates names by code point without splitting emoji", () => {
+    const name = "\u{1F600}".repeat(90);
+    const { recipients } = buildRecipients({ headers: ["n", "p"], rows: [[name, "01012345678"]] }, { phone: 1, name: 0 });
+    expect(Array.from(recipients[0].name ?? "")).toHaveLength(80);
   });
 
   it("gives null names without a name column", () => {

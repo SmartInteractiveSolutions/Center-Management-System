@@ -1,5 +1,6 @@
 import ExcelJS from "exceljs";
 import { describe, expect, it } from "vitest";
+import { buildRecipients } from "@/lib/campaigns/recipients";
 import { readSheet, SheetError } from "@/lib/campaigns/read-sheet";
 
 const enc = (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer;
@@ -17,6 +18,19 @@ describe("readSheet csv", () => {
   it("keeps a quoted comma in comma files", async () => {
     const table = await readSheet({ name: "a.csv", bytes: enc('name,phone\n"Ali, Jr",01012345678\n') });
     expect(table.rows).toEqual([["Ali, Jr", "01012345678"]]);
+  });
+
+  it("opens a quote only at the start of a field", async () => {
+    const table = await readSheet({ name: "a.csv", bytes: enc('name,phone\n5" pipe,01012345678\n') });
+    expect(table.rows).toEqual([['5" pipe', "01012345678"]]);
+  });
+
+  it("handles CRLF with an embedded quoted newline", async () => {
+    const table = await readSheet({ name: "a.csv", bytes: enc('name,phone\r\n"Line1\r\nLine2",01012345678\r\nB,01112345678\r\n') });
+    expect(table.rows).toEqual([
+      ["Line1\r\nLine2", "01012345678"],
+      ["B", "01112345678"],
+    ]);
   });
 
   it("rejects unsupported, empty and oversized files", async () => {
@@ -47,6 +61,33 @@ describe("readSheet xlsx", () => {
       ["Ali", "1012345678"],
       ["Sara", "01112345678"],
     ]);
+  });
+
+  it("reads formula results, rich text and dates; a formula without a result is skipped as empty", async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("One");
+    ws.addRow(["name", "phone"]);
+    ws.addRow(["F", { formula: "1+1", result: 1012345678 }]);
+    ws.addRow(["R", { richText: [{ text: "010123" }, { text: "45678" }] }]);
+    ws.addRow(["D", new Date(Date.UTC(2026, 0, 2))]);
+    ws.addRow(["N", { formula: "1+1" }]);
+    const buf = await wb.xlsx.writeBuffer();
+    const bytes = buf instanceof ArrayBuffer ? buf : (new Uint8Array(buf).buffer as ArrayBuffer);
+    const table = await readSheet({ name: "f.xlsx", bytes });
+    expect(table.rows.map((r) => r[1])).toEqual(["1012345678", "01012345678", "2026-01-02T00:00:00.000Z", ""]);
+    const { recipients, skipped } = buildRecipients(table, { phone: 1, name: 0 });
+    expect(recipients.map((r) => r.mobile)).toEqual(["01012345678"]);
+    expect(skipped.map((s) => s.reason)).toEqual(["duplicate", "notMobile", "empty"]);
+  });
+
+  it("rejects an xlsx over the row cap", async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("One");
+    ws.addRow(["phone"]);
+    for (let i = 0; i < 5001; i++) ws.addRow([`0101${i}`]);
+    const buf = await wb.xlsx.writeBuffer();
+    const bytes = buf instanceof ArrayBuffer ? buf : (new Uint8Array(buf).buffer as ArrayBuffer);
+    await expect(readSheet({ name: "big.xlsx", bytes })).rejects.toMatchObject({ code: "tooBig" });
   });
 
   it("rejects a corrupt xlsx as unsupported", async () => {

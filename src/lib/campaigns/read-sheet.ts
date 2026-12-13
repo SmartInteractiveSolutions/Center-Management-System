@@ -2,6 +2,8 @@ import { MAX_RECIPIENTS, type SheetTable } from "./recipients";
 
 export type { SheetTable };
 
+const MAX_COLUMNS = 100;
+
 export class SheetError extends Error {
   constructor(public readonly code: "unsupported" | "empty" | "tooBig") {
     super(code);
@@ -46,7 +48,7 @@ function parseCsv(input: string): string[][] {
           i++;
         } else inQuotes = false;
       } else field += ch;
-    } else if (ch === '"') inQuotes = true;
+    } else if (ch === '"' && field === "") inQuotes = true;
     else if (ch === delimiter) {
       row.push(field);
       field = "";
@@ -70,13 +72,15 @@ function detectDelimiter(text: string): "," | ";" {
   let commas = 0;
   let semis = 0;
   let inQuotes = false;
+  let atStart = true;
   for (const ch of text) {
-    if (ch === '"') inQuotes = !inQuotes;
+    if (ch === '"' && (inQuotes || atStart)) inQuotes = !inQuotes;
     else if (!inQuotes) {
       if (ch === "\n" || ch === "\r") break;
       if (ch === ",") commas++;
       else if (ch === ";") semis++;
     }
+    atStart = !inQuotes && (ch === "," || ch === ";");
   }
   return semis > commas ? ";" : ",";
 }
@@ -91,12 +95,18 @@ async function readXlsx(bytes: ArrayBuffer): Promise<string[][]> {
   }
   const sheet = workbook.worksheets[0];
   if (!sheet) throw new SheetError("empty");
+  if (sheet.actualRowCount > MAX_RECIPIENTS + 1) throw new SheetError("tooBig");
+  // Stray formatting can make rowCount / columnCount huge: stop at the last row with a value, cap the width.
+  const width = Math.min(sheet.columnCount, MAX_COLUMNS);
   const grid: string[][] = [];
-  for (let r = 1; r <= sheet.rowCount; r++) {
+  let seen = 0;
+  for (let r = 1; r <= sheet.rowCount && seen < sheet.actualRowCount; r++) {
     const row = sheet.getRow(r);
     const cells: string[] = [];
-    for (let c = 1; c <= sheet.columnCount; c++) cells.push(cellText(row.getCell(c).value));
+    for (let c = 1; c <= width; c++) cells.push(cellText(row.getCell(c).value));
+    if (cells.some((t) => t.trim() !== "")) seen++;
     grid.push(cells);
+    if (seen > MAX_RECIPIENTS + 1) throw new SheetError("tooBig");
   }
   return grid;
 }

@@ -7,7 +7,9 @@ const NAME_MAX = 80;
 
 /** "اسم" (name) as code points: no Arabic text outside the dictionaries. */
 const ARABIC_NAME = String.fromCharCode(0x0627, 0x0633, 0x0645);
-const NAME_HEADER = new RegExp(`name|${ARABIC_NAME}`, "i");
+const ARABIC_THE_NAME = String.fromCharCode(0x0627, 0x0644) + ARABIC_NAME;
+/** Whole words only: `name`, `first_name`, `اسم`, `الاسم`, but not `username` or `filename`. */
+const NAME_HEADER = new RegExp(`(?<![\\p{L}\\p{N}])(?:name|${ARABIC_THE_NAME}|${ARABIC_NAME})(?![\\p{L}\\p{N}])`, "iu");
 
 /**
  * An Egyptian mobile as `01XXXXXXXXX` from whatever a spreadsheet made of it, or null.
@@ -27,15 +29,23 @@ export function toCampaignMobile(raw: unknown): string | null {
   }
   if (!s) return null;
 
-  if (/^\d+(\.\d+)?e\+?\d+$/i.test(s)) {
-    const n = Number(s);
-    if (!Number.isFinite(n) || !Number.isInteger(n)) return null;
-    s = String(n);
+  const sci = /^(\d)(?:\.(\d+))?e\+?(\d+)$/i.exec(s);
+  if (sci) {
+    // Only when the mantissa carries every digit: "1.01E+09" has lost digits and is refused.
+    const digits = sci[1] + (sci[2] ?? "");
+    if (digits.length !== Number(sci[3]) + 1) return null;
+    s = digits;
   } else if (/^\d+\.0+$/.test(s)) {
     s = s.replace(/\.0+$/, "");
   }
 
-  s = s.replace(/[\s\-.()\u00a0\u200e\u200f\u202a-\u202c]/g, "");
+  s = s.replace(/[\s\-()\u00a0\u200e\u200f\u202a-\u202c]/g, "");
+  if (s.includes(".")) {
+    // A dot only separates digit groups of 3-4 digits ("010.1234.5678"); anything else is a decimal.
+    const groups = s.split(".");
+    if (!groups.every((g, i) => (i === 0 ? /^\+?\d{2,4}$/ : /^\d{3,4}$/).test(g))) return null;
+    s = groups.join("");
+  }
   if (s.startsWith("+20")) s = `0${s.slice(3)}`;
   else if (s.startsWith("0020")) s = `0${s.slice(4)}`;
   else if (/^20\d{10}$/.test(s)) s = `0${s.slice(2)}`;
@@ -95,7 +105,7 @@ export function buildRecipients(
       return;
     }
     seen.add(mobile);
-    const rawName = cols.name === null ? "" : (row[cols.name] ?? "").trim().slice(0, NAME_MAX).trim();
+    const rawName = cols.name === null ? "" : Array.from((row[cols.name] ?? "").trim()).slice(0, NAME_MAX).join("").trim();
     recipients.push({ mobile, name: rawName || null });
   });
   return { recipients, skipped };
