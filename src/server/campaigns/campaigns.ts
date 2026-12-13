@@ -1,0 +1,510 @@
+import "server-only";
+import { after } from "next/server";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { z } from "zod";
+import {
+  RECIPIENT_STATUSES,
+  campaignRecipients,
+  campaigns,
+  centers,
+  whatsappConnections,
+  type CampaignStatus,
+  type RecipientStatus,
+} from "@/db/schema";
+import type { Db, Executor } from "@/db/types";
+import {
+  MEDIA_KINDS,
+  cleanMimetype,
+  isBlobMediaUrl,
+  mediaKindFor,
+  type MediaKind,
+} from "@/lib/campaigns/media";
+import { MESSAGE_MAX, personalize } from "@/lib/campaigns/message";
+import { MAX_RECIPIENTS, toCampaignMobile } from "@/lib/campaigns/recipients";
+import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
+import { can, requirePermission } from "@/lib/permissions";
+import { recordActivity } from "../activity";
+import type { Actor } from "../actor";
+import { centerFilter, isUuid, requireWriteCenter, type CenterScope } from "../scope";
+import { parseInput } from "../validate";
+import { chatIdFor } from "../whatsapp/hypersender";
+import { loadSender } from "../whatsapp/connections";
+import { kickWorker } from "./worker";
+
+/**
+ * WhatsApp campaigns of a branch (spec 2026-12-13-campaigns-design). Permissions: view to see;
+ * add to create, test and start; edit to pause, resume and cancel; delete to delete a draft or
+ * a finished campaign. A campaign of another branch reads as not found.
+ */
+
+export const RECIPIENTS_PER_PAGE = 100;
+
+const MAX = { name: 120, fileName: 200 } as const;
+const RECIPIENT_NAME_MAX = 80;
+const INSERT_CHUNK = 1000;
+
+/** "تجربة" (test) as code points: the name a test message is personalized with. */
+const TEST_NAME = String.fromCharCode(0x062a, 0x062c, 0x0631, 0x0628, 0x0629);
+
+export type RecipientCounts = Record<RecipientStatus, number>;
+
+export type CampaignMedia = { url: string; kind: MediaKind; mimetype: string; fileName: string };
+
+export type CampaignSummary = {
+  id: string;
+  centerId: string;
+  centerName: string;
+  centerNameEn: string | null;
+  name: string;
+  status: CampaignStatus;
+  createdAt: Date;
+  startedAt: Date | null;
+  finishedAt: Date | null;
+  counts: RecipientCounts;
+  total: number;
+};
+
+export type CampaignRecipientRow = {
+  id: string;
+  mobile: string;
+  name: string | null;
+  status: RecipientStatus;
+  error: string | null;
+  sentAt: Date | null;
+};
+
+export type CampaignDetail = CampaignSummary & {
+  message: string;
+  media: CampaignMedia | null;
+  recipients: CampaignRecipientRow[];
+  /** The recipients filter in use, or null for all. */
+  filter: RecipientStatus | null;
+  page: number;
+  pageCount: number;
+};
+
+const stateError = () => new ValidationError("campaignState");
+
+// --- input ---------------------------------------------------------------------------------
+
+const nameField = z.string("required").trim().min(1, "required").max(MAX.name, "tooLong");
+
+const messageField = z
+  .string("required")
+  .refine((v) => v.trim().length > 0, "required")
+  .transform((v) => v.trim())
+  .refine((v) => v.length <= MESSAGE_MAX, "tooLong");
+
+const mediaField = z
+  .object({
+    url: z.unknown(),
+    kind: z.unknown(),
+    mimetype: z.unknown(),
+    fileName: z.unknown(),
+  })
+  .nullable()
+  .optional()
+  .transform((m, ctx): CampaignMedia | null => {
+    if (!m) return null;
+    const fileName = typeof m.fileName === "string" ? Array.from(m.fileName.trim()).slice(0, MAX.fileName).join("") : "";
+    const mimetype = typeof m.mimetype === "string" ? cleanMimetype(m.mimetype) : "";
+    const kind = m.kind;
+    if (
+      !isBlobMediaUrl(m.url) ||
+      !fileName ||
+      !mimetype ||
+      typeof kind !== "string" ||
+      !(MEDIA_KINDS as readonly string[]).includes(kind) ||
+      mediaKindFor(mimetype) !== kind
+    ) {
+      ctx.addIssue({ code: "custom", message: "mediaInvalid" });
+      return z.NEVER;
+    }
+    return { url: m.url, kind: kind as MediaKind, mimetype, fileName };
+  });
+
+const createSchema = z.object({ name: nameField, message: messageField, media: mediaField });
+const testSchema = z.object({ message: messageField, media: mediaField });
+
+/**
+ * The recipients again, on the server: whatever the browser sent is cleaned with the same
+ * rules, de-duplicated, and names cut to 80 characters. Bad numbers are dropped.
+ */
+function cleanRecipients(raw: unknown): { mobile: string; name: string | null }[] {
+  if (!Array.isArray(raw) || raw.length === 0) throw new ValidationError("noRecipients");
+  // Checked before any work: a list this long is refused whatever it holds.
+  if (raw.length > MAX_RECIPIENTS) {
+    throw new ValidationError({ code: "tooManyRecipients", params: { max: MAX_RECIPIENTS } });
+  }
+  const out: { mobile: string; name: string | null }[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const { mobile: rawMobile, name: rawName } = item as { mobile?: unknown; name?: unknown };
+    const mobile = toCampaignMobile(rawMobile);
+    if (!mobile || seen.has(mobile)) continue;
+    seen.add(mobile);
+    const name =
+      typeof rawName === "string" ? Array.from(rawName.trim()).slice(0, RECIPIENT_NAME_MAX).join("").trim() : "";
+    out.push({ mobile, name: name || null });
+  }
+  if (out.length === 0) throw new ValidationError("noRecipients");
+  return out;
+}
+
+// --- reads ---------------------------------------------------------------------------------
+
+/** Whether the branch has a WhatsApp connection. A yes/no only, so it needs no permission. */
+export async function branchHasWhatsApp(db: Executor, centerId: string): Promise<boolean> {
+  if (!isUuid(centerId)) return false;
+  const [row] = await db
+    .select({ id: whatsappConnections.centerId })
+    .from(whatsappConnections)
+    .where(eq(whatsappConnections.centerId, centerId));
+  return !!row;
+}
+
+const emptyCounts = (): RecipientCounts => ({ pending: 0, queued: 0, sent: 0, failed: 0, skipped: 0 });
+
+/** Recipients per status for each campaign. */
+async function countsFor(db: Executor, ids: string[]): Promise<Map<string, RecipientCounts>> {
+  const out = new Map<string, RecipientCounts>(ids.map((id) => [id, emptyCounts()]));
+  if (ids.length === 0) return out;
+  const rows = await db
+    .select({
+      campaignId: campaignRecipients.campaignId,
+      status: campaignRecipients.status,
+      n: sql<number>`count(*)::int`,
+    })
+    .from(campaignRecipients)
+    .where(inArray(campaignRecipients.campaignId, ids))
+    .groupBy(campaignRecipients.campaignId, campaignRecipients.status);
+  for (const r of rows) {
+    const c = out.get(r.campaignId);
+    if (c && (RECIPIENT_STATUSES as readonly string[]).includes(r.status)) c[r.status] = Number(r.n);
+  }
+  return out;
+}
+
+const total = (c: RecipientCounts) => c.pending + c.queued + c.sent + c.failed + c.skipped;
+
+const summaryColumns = {
+  id: campaigns.id,
+  centerId: campaigns.centerId,
+  centerName: centers.name,
+  centerNameEn: centers.nameEn,
+  name: campaigns.name,
+  status: campaigns.status,
+  createdAt: campaigns.createdAt,
+  startedAt: campaigns.startedAt,
+  finishedAt: campaigns.finishedAt,
+};
+
+/** The campaigns in scope, newest first, with their recipients counted per status. */
+export async function listCampaigns(db: Db, actor: Actor, scope: CenterScope): Promise<CampaignSummary[]> {
+  requirePermission(actor, "campaigns.view");
+  const rows = await db
+    .select(summaryColumns)
+    .from(campaigns)
+    .innerJoin(centers, eq(centers.id, campaigns.centerId))
+    .where(centerFilter(campaigns.centerId, scope))
+    .orderBy(desc(campaigns.createdAt), desc(campaigns.id));
+  const counts = await countsFor(
+    db,
+    rows.map((r) => r.id),
+  );
+  return rows.map((r) => {
+    const c = counts.get(r.id) ?? emptyCounts();
+    return { ...r, counts: c, total: total(c) };
+  });
+}
+
+/** One campaign with a page of its recipients (100 a page), optionally of one status. */
+export async function getCampaign(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  id: string,
+  opts: { status?: RecipientStatus; page?: number } = {},
+): Promise<CampaignDetail> {
+  requirePermission(actor, "campaigns.view");
+  if (!isUuid(id)) throw new NotFoundError();
+  const [row] = await db
+    .select({
+      ...summaryColumns,
+      message: campaigns.message,
+      mediaUrl: campaigns.mediaUrl,
+      mediaKind: campaigns.mediaKind,
+      mediaMimetype: campaigns.mediaMimetype,
+      mediaName: campaigns.mediaName,
+    })
+    .from(campaigns)
+    .innerJoin(centers, eq(centers.id, campaigns.centerId))
+    .where(and(eq(campaigns.id, id), centerFilter(campaigns.centerId, scope)));
+  if (!row) throw new NotFoundError();
+
+  const counts = (await countsFor(db, [id])).get(id) ?? emptyCounts();
+  const filter = opts.status && (RECIPIENT_STATUSES as readonly string[]).includes(opts.status) ? opts.status : null;
+  const matching = filter ? counts[filter] : total(counts);
+  const pageCount = Math.max(1, Math.ceil(matching / RECIPIENTS_PER_PAGE));
+  const wanted = Number.isInteger(opts.page) && opts.page! > 0 ? opts.page! : 1;
+  const page = Math.min(wanted, pageCount);
+
+  const recipients = await db
+    .select({
+      id: campaignRecipients.id,
+      mobile: campaignRecipients.mobile,
+      name: campaignRecipients.name,
+      status: campaignRecipients.status,
+      error: campaignRecipients.error,
+      sentAt: campaignRecipients.sentAt,
+    })
+    .from(campaignRecipients)
+    .where(
+      and(
+        eq(campaignRecipients.campaignId, id),
+        filter ? eq(campaignRecipients.status, filter) : undefined,
+      ),
+    )
+    .orderBy(asc(campaignRecipients.mobile))
+    .limit(RECIPIENTS_PER_PAGE)
+    .offset((page - 1) * RECIPIENTS_PER_PAGE);
+
+  const { mediaUrl, mediaKind, mediaMimetype, mediaName, message, ...summary } = row;
+  return {
+    ...summary,
+    counts,
+    total: total(counts),
+    message,
+    media:
+      mediaUrl && mediaKind && mediaMimetype && mediaName
+        ? { url: mediaUrl, kind: mediaKind, mimetype: mediaMimetype, fileName: mediaName }
+        : null,
+    recipients,
+    filter,
+    page,
+    pageCount,
+  };
+}
+
+// --- writes --------------------------------------------------------------------------------
+
+/**
+ * A new draft campaign in the chosen branch. The branch must have WhatsApp connected; the
+ * recipients are checked again here (1 to 5,000 after cleaning); an attachment must be a
+ * file in the public Blob store.
+ */
+export async function createCampaign(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  input: { name?: unknown; message?: unknown; recipients?: unknown; media?: unknown },
+): Promise<{ id: string }> {
+  requirePermission(actor, "campaigns.add");
+  const centerId = requireWriteCenter(scope);
+  const data = parseInput(
+    createSchema,
+    { name: input.name, message: input.message, media: input.media ?? null },
+    { maxLengths: { name: MAX.name, message: MESSAGE_MAX } },
+  );
+  const recipients = cleanRecipients(input.recipients);
+
+  return db.transaction(async (tx) => {
+    if (!(await branchHasWhatsApp(tx, centerId))) throw new ValidationError("whatsAppNotConnected");
+    const [created] = await tx
+      .insert(campaigns)
+      .values({
+        centerId,
+        name: data.name,
+        message: data.message,
+        mediaUrl: data.media?.url ?? null,
+        mediaKind: data.media?.kind ?? null,
+        mediaMimetype: data.media?.mimetype ?? null,
+        mediaName: data.media?.fileName ?? null,
+        createdBy: actor.userId,
+      })
+      .returning({ id: campaigns.id });
+    for (let i = 0; i < recipients.length; i += INSERT_CHUNK) {
+      await tx
+        .insert(campaignRecipients)
+        .values(recipients.slice(i, i + INSERT_CHUNK).map((r) => ({ campaignId: created.id, centerId, ...r })));
+    }
+    await recordActivity(tx, {
+      actor,
+      centerId,
+      action: "campaign.create",
+      entity: "campaign",
+      entityId: created.id,
+      details: { name: data.name, recipients: recipients.length, media: data.media?.kind ?? null },
+    });
+    return { id: created.id };
+  });
+}
+
+/** The campaign locked for a change, in scope, or not found. */
+async function lockCampaign(
+  tx: Executor,
+  scope: CenterScope,
+  id: string,
+): Promise<{ id: string; centerId: string; name: string; status: CampaignStatus }> {
+  if (!isUuid(id)) throw new NotFoundError();
+  const [row] = await tx
+    .select({ id: campaigns.id, centerId: campaigns.centerId, name: campaigns.name, status: campaigns.status })
+    .from(campaigns)
+    .where(and(eq(campaigns.id, id), centerFilter(campaigns.centerId, scope)))
+    .for("update");
+  if (!row) throw new NotFoundError();
+  return row;
+}
+
+/** Wakes the worker once the response is out (it never delays the action). */
+function kickAfterResponse(centerId: string): void {
+  after(() => kickWorker(centerId));
+}
+
+/**
+ * Starts a draft (needs add) or resumes a paused campaign (needs edit): it becomes `sending`,
+ * `started_at` is set the first time, and the worker is woken after the response.
+ */
+export async function startCampaign(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<void> {
+  if (!can(actor, "campaigns.add") && !can(actor, "campaigns.edit")) throw new ForbiddenError();
+  const centerId = await db.transaction(async (tx) => {
+    const row = await lockCampaign(tx, scope, id);
+    if (row.status === "draft") requirePermission(actor, "campaigns.add");
+    else if (row.status === "paused") requirePermission(actor, "campaigns.edit");
+    else throw stateError();
+    if (!(await branchHasWhatsApp(tx, row.centerId))) throw new ValidationError("whatsAppNotConnected");
+    await tx
+      .update(campaigns)
+      .set({ status: "sending", startedAt: sql`coalesce(${campaigns.startedAt}, now())` })
+      .where(eq(campaigns.id, row.id));
+    await recordActivity(tx, {
+      actor,
+      centerId: row.centerId,
+      action: row.status === "draft" ? "campaign.start" : "campaign.resume",
+      entity: "campaign",
+      entityId: row.id,
+      details: { name: row.name },
+    });
+    return row.centerId;
+  });
+  kickAfterResponse(centerId);
+}
+
+/** Pauses a sending campaign; the worker stops before its next send. Needs edit. */
+export async function pauseCampaign(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<void> {
+  requirePermission(actor, "campaigns.edit");
+  await db.transaction(async (tx) => {
+    const row = await lockCampaign(tx, scope, id);
+    if (row.status !== "sending") throw stateError();
+    await tx.update(campaigns).set({ status: "paused" }).where(eq(campaigns.id, row.id));
+    await recordActivity(tx, {
+      actor,
+      centerId: row.centerId,
+      action: "campaign.pause",
+      entity: "campaign",
+      entityId: row.id,
+      details: { name: row.name },
+    });
+  });
+}
+
+/**
+ * Cancels a draft, sending or paused campaign: whoever is still waiting is skipped. Messages
+ * already handed to WhatsApp (queued) keep their result. Needs edit.
+ */
+export async function cancelCampaign(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<void> {
+  requirePermission(actor, "campaigns.edit");
+  await db.transaction(async (tx) => {
+    const row = await lockCampaign(tx, scope, id);
+    if (row.status !== "draft" && row.status !== "sending" && row.status !== "paused") throw stateError();
+    await tx.update(campaigns).set({ status: "cancelled", finishedAt: new Date() }).where(eq(campaigns.id, row.id));
+    const skipped = await tx
+      .update(campaignRecipients)
+      .set({ status: "skipped" })
+      .where(and(eq(campaignRecipients.campaignId, row.id), eq(campaignRecipients.status, "pending")))
+      .returning({ id: campaignRecipients.id });
+    await recordActivity(tx, {
+      actor,
+      centerId: row.centerId,
+      action: "campaign.cancel",
+      entity: "campaign",
+      entityId: row.id,
+      details: { name: row.name, skipped: skipped.length },
+    });
+  });
+}
+
+/** Deletes a draft, done or cancelled campaign with its recipients. Needs delete. */
+export async function deleteCampaign(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<void> {
+  requirePermission(actor, "campaigns.delete");
+  await db.transaction(async (tx) => {
+    const row = await lockCampaign(tx, scope, id);
+    if (row.status !== "draft" && row.status !== "done" && row.status !== "cancelled") throw stateError();
+    await tx.delete(campaigns).where(eq(campaigns.id, row.id));
+    await recordActivity(tx, {
+      actor,
+      centerId: row.centerId,
+      action: "campaign.delete",
+      entity: "campaign",
+      entityId: row.id,
+      details: { name: row.name },
+    });
+  });
+}
+
+/**
+ * The campaign page's nudge: when the campaign is sending, the worker is woken after the
+ * response. Read-only; needs view.
+ */
+export async function nudgeCampaign(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<void> {
+  requirePermission(actor, "campaigns.view");
+  if (!isUuid(id)) throw new NotFoundError();
+  const [row] = await db
+    .select({ centerId: campaigns.centerId, status: campaigns.status })
+    .from(campaigns)
+    .where(and(eq(campaigns.id, id), centerFilter(campaigns.centerId, scope)));
+  if (!row) throw new NotFoundError();
+  if (row.status === "sending") kickAfterResponse(row.centerId);
+}
+
+/**
+ * Sends the message once to `mobile` through the branch's WhatsApp, personalized with the name
+ * «تجربة». A refused send reads `whatsAppSendFailed` with Hypersender's message. Needs add.
+ */
+export async function sendTestMessage(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  input: { centerId: string; mobile?: unknown; message?: unknown; media?: unknown },
+  deps?: { fetch?: typeof fetch; timeoutMs?: number },
+): Promise<void> {
+  requirePermission(actor, "campaigns.add");
+  const centerId = requireWriteCenter(scope);
+  // The builder was opened for one branch; if the switcher moved since, it isn't this one.
+  if (input.centerId !== centerId) throw new NotFoundError();
+  const data = parseInput(
+    testSchema,
+    { message: input.message, media: input.media ?? null },
+    { maxLengths: { message: MESSAGE_MAX } },
+  );
+  const mobile = toCampaignMobile(input.mobile);
+  if (!mobile) throw new ValidationError("invalid", { mobile: { code: "invalidPhone" } });
+
+  const sender = await loadSender(db, centerId, deps);
+  if (!sender) throw new ValidationError("whatsAppNotConnected");
+  const text = personalize(data.message, TEST_NAME);
+  const chatId = chatIdFor(mobile);
+  const result = data.media
+    ? await sender.client.sendMedia(data.media.kind, chatId, data.media, text)
+    : await sender.client.sendText(chatId, text);
+  if (!result.ok) throw new ValidationError({ code: "whatsAppSendFailed", params: { message: result.error } });
+  await recordActivity(db, {
+    actor,
+    centerId,
+    action: "campaign.test",
+    entity: "campaign",
+    entityId: null,
+    details: { media: data.media?.kind ?? null },
+  });
+}

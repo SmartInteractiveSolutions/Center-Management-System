@@ -1,0 +1,112 @@
+"use server";
+
+import { db } from "@/db/client";
+import type { ActionResult } from "@/lib/action-result";
+import { AppError, type ErrorPayload } from "@/lib/errors";
+import { canAny } from "@/lib/permissions";
+import { authorize, parseId, runAction, runQuery } from "@/server/guard";
+import {
+  cancelCampaign,
+  createCampaign,
+  deleteCampaign,
+  nudgeCampaign,
+  pauseCampaign,
+  sendTestMessage,
+  startCampaign,
+} from "@/server/campaigns/campaigns";
+
+type MediaInput = { url: string; kind: string; mimetype: string; fileName: string } | null;
+
+export type CampaignDraftInput = {
+  name: string;
+  message: string;
+  recipients: { mobile: string; name: string | null }[];
+  media: MediaInput;
+};
+
+/**
+ * Saves the campaign as a draft; with `start`, starts it straight away (two steps, two log
+ * rows). The draft is saved even when starting fails: `startError` says why, so the browser
+ * opens the draft rather than offering to save it twice.
+ */
+export async function createCampaignAction(
+  input: CampaignDraftInput,
+  start: boolean,
+): Promise<ActionResult<{ id: string; startError: ErrorPayload | null }>> {
+  return runAction(async () => {
+    const { actor, scope } = await authorize("campaigns.add");
+    const obj = (typeof input === "object" && input !== null ? input : {}) as Partial<CampaignDraftInput>;
+    const created = await createCampaign(db, actor, scope, {
+      name: obj.name,
+      message: obj.message,
+      recipients: obj.recipients,
+      media: obj.media ?? null,
+    });
+    let startError: ErrorPayload | null = null;
+    if (start === true) {
+      try {
+        await startCampaign(db, actor, scope, created.id);
+      } catch (err) {
+        if (!(err instanceof AppError)) throw err;
+        startError = err.payload;
+      }
+    }
+    return { id: created.id, startError };
+  });
+}
+
+/** One test message to a number. Sends, but changes nothing on the page. */
+export async function sendTestMessageAction(input: {
+  centerId: string;
+  mobile: string;
+  message: string;
+  media: MediaInput;
+}): Promise<ActionResult> {
+  return runQuery(async () => {
+    const { actor, scope } = await authorize("campaigns.add");
+    const obj = (typeof input === "object" && input !== null ? input : {}) as Partial<typeof input>;
+    await sendTestMessage(db, actor, scope, {
+      centerId: typeof obj.centerId === "string" ? obj.centerId : "",
+      mobile: obj.mobile,
+      message: obj.message,
+      media: obj.media ?? null,
+    });
+  });
+}
+
+/** Starts a draft or resumes a paused campaign (the service checks add or edit by state). */
+export async function startCampaignAction(id: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { actor, scope } = await authorize((a) => canAny(a, ["campaigns.add", "campaigns.edit"]));
+    await startCampaign(db, actor, scope, parseId(id));
+  });
+}
+
+export async function pauseCampaignAction(id: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { actor, scope } = await authorize("campaigns.edit");
+    await pauseCampaign(db, actor, scope, parseId(id));
+  });
+}
+
+export async function cancelCampaignAction(id: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { actor, scope } = await authorize("campaigns.edit");
+    await cancelCampaign(db, actor, scope, parseId(id));
+  });
+}
+
+export async function deleteCampaignAction(id: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const { actor, scope } = await authorize("campaigns.delete");
+    await deleteCampaign(db, actor, scope, parseId(id));
+  });
+}
+
+/** The open campaign page's nudge to the worker. Read-only: never revalidates. */
+export async function nudgeCampaignAction(id: string): Promise<ActionResult> {
+  return runQuery(async () => {
+    const { actor, scope } = await authorize("campaigns.view");
+    await nudgeCampaign(db, actor, scope, parseId(id));
+  });
+}

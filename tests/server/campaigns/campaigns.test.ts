@@ -1,0 +1,537 @@
+import { and, eq } from "drizzle-orm";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { activityLog, campaignRecipients, campaigns, whatsappConnections } from "@/db/schema";
+import { NAME_TOKENS } from "@/lib/campaigns/message";
+import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
+import { PERMISSIONS, type Permission } from "@/lib/permissions";
+import type { Actor } from "@/server/actor";
+import { sealSecret } from "@/server/crypto/secret-box";
+import type { CenterScope } from "@/server/scope";
+import { HYPERSENDER_BASE } from "@/server/whatsapp/hypersender";
+import { createFixture, makeActor, type Fixture } from "../../helpers/fixtures";
+import { testScope } from "../../helpers/scope";
+
+const h = vi.hoisted(() => ({ kicks: [] as (string | undefined)[], afters: [] as (() => unknown)[] }));
+
+vi.mock("server-only", () => ({}));
+// `after` needs a request; here it only records the callback, run by the test.
+vi.mock("next/server", () => ({ after: (fn: () => unknown) => h.afters.push(fn) }));
+vi.mock("@/server/campaigns/worker", () => ({
+  kickWorker: async (centerId?: string) => {
+    h.kicks.push(centerId);
+  },
+}));
+
+import {
+  RECIPIENTS_PER_PAGE,
+  branchHasWhatsApp,
+  cancelCampaign,
+  createCampaign,
+  deleteCampaign,
+  getCampaign,
+  listCampaigns,
+  nudgeCampaign,
+  pauseCampaign,
+  sendTestMessage,
+  startCampaign,
+} from "@/server/campaigns/campaigns";
+
+const INSTANCE = "9f1c2b3a-4d5e-4f60-8a7b-1c2d3e4f5a6b";
+const TOKEN = "fake-token-campaigns-0001";
+const MEDIA = {
+  url: "https://abc123.public.blob.vercel-storage.com/campaigns/flyer-x1y2.png",
+  kind: "image",
+  mimetype: "image/png",
+  fileName: "flyer.png",
+};
+
+let fx: Fixture;
+let owner: Actor;
+let manager: Actor;
+let staffAll: Actor;
+let staffView: Actor;
+let staffEdit: Actor;
+let miami: CenterScope;
+let seouf: CenterScope;
+let all: CenterScope;
+
+const staff = (username: string, permissions: Permission[]) =>
+  makeActor(fx, { role: "staff", center: "miami", username, permissions });
+
+beforeAll(async () => {
+  fx = await createFixture();
+  owner = await makeActor(fx, { role: "owner", username: "owner1" });
+  manager = await makeActor(fx, { role: "manager", center: "miami", username: "mgr1" });
+  staffAll = await staff("staffall", [...PERMISSIONS]);
+  staffView = await staff("staffview", ["campaigns.view"]);
+  staffEdit = await staff("staffedit", ["campaigns.view", "campaigns.edit"]);
+  miami = await testScope(fx, fx.miamiId);
+  seouf = await testScope(fx, fx.seoufId);
+  all = await testScope(fx, "all");
+});
+
+const connect = (centerId: string) =>
+  fx.db
+    .insert(whatsappConnections)
+    .values({ centerId, instanceId: INSTANCE, tokenCipher: sealSecret(TOKEN), perMinute: 10 })
+    .onConflictDoNothing();
+
+beforeEach(async () => {
+  await fx.db.delete(campaigns);
+  await fx.db.delete(whatsappConnections);
+  await fx.db.delete(activityLog).where(eq(activityLog.entity, "campaign"));
+  await connect(fx.miamiId);
+  h.kicks.length = 0;
+  h.afters.length = 0;
+});
+
+const input = (over: Record<string, unknown> = {}) => ({
+  name: "عروض الترم",
+  message: `أهلاً ${NAME_TOKENS.ar}`,
+  recipients: [
+    { mobile: "01012345678", name: "منى" },
+    { mobile: "01112345678", name: null },
+  ],
+  media: null,
+  ...over,
+});
+
+const make = (over: Record<string, unknown> = {}, actor = manager, scope = miami) =>
+  createCampaign(fx.db, actor, scope, input(over));
+
+const logs = () => fx.db.select().from(activityLog).where(eq(activityLog.entity, "campaign"));
+
+const statusOf = async (id: string) =>
+  (await fx.db.select({ s: campaigns.status }).from(campaigns).where(eq(campaigns.id, id)))[0]?.s;
+
+const setStatus = (id: string, status: "draft" | "sending" | "paused" | "done" | "cancelled") =>
+  fx.db.update(campaigns).set({ status }).where(eq(campaigns.id, id));
+
+async function codeOf(p: Promise<unknown>): Promise<string> {
+  const err = await p.then(
+    () => null,
+    (e: unknown) => e,
+  );
+  expect(err).toBeInstanceOf(ValidationError);
+  return (err as ValidationError).payload.code;
+}
+
+describe("createCampaign", () => {
+  it("saves a draft with its recipients and one activity row", async () => {
+    const { id } = await make({ media: MEDIA });
+    const [row] = await fx.db.select().from(campaigns).where(eq(campaigns.id, id));
+    expect(row).toMatchObject({
+      centerId: fx.miamiId,
+      name: "عروض الترم",
+      status: "draft",
+      mediaUrl: MEDIA.url,
+      mediaKind: "image",
+      mediaMimetype: "image/png",
+      mediaName: "flyer.png",
+      createdBy: manager.userId,
+      startedAt: null,
+    });
+    const rs = await fx.db.select().from(campaignRecipients).where(eq(campaignRecipients.campaignId, id));
+    expect(rs.map((r) => [r.mobile, r.name, r.status, r.centerId]).sort()).toEqual([
+      ["01012345678", "منى", "pending", fx.miamiId],
+      ["01112345678", null, "pending", fx.miamiId],
+    ]);
+    const log = await logs();
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({ action: "campaign.create", entity: "campaign", entityId: id, centerId: fx.miamiId });
+    expect(log[0].details).toEqual({ name: "عروض الترم", recipients: 2, media: "image" });
+  });
+
+  it("re-checks the numbers on the server: a bad one smuggled past the browser is dropped, duplicates count once", async () => {
+    const { id } = await make({
+      recipients: [
+        { mobile: "1012345678", name: "  أحمد  " }, // lost leading zero: cleaned
+        { mobile: "+20 101 234 5678", name: "dup" }, // the same number again
+        { mobile: "0223456789", name: "landline" },
+        { mobile: "not a number", name: "x" },
+        { mobile: 42 },
+        "01212345678",
+        null,
+        { mobile: "01512345678", name: "ن".repeat(200) },
+      ],
+    });
+    const rs = await fx.db
+      .select({ mobile: campaignRecipients.mobile, name: campaignRecipients.name })
+      .from(campaignRecipients)
+      .where(eq(campaignRecipients.campaignId, id));
+    expect(rs.map((r) => r.mobile).sort()).toEqual(["01012345678", "01512345678"]);
+    expect(rs.find((r) => r.mobile === "01012345678")?.name).toBe("أحمد");
+    expect(Array.from(rs.find((r) => r.mobile === "01512345678")!.name!)).toHaveLength(80);
+  });
+
+  it("refuses no valid numbers (noRecipients) and more than 5,000 (tooManyRecipients)", async () => {
+    expect(await codeOf(make({ recipients: [] }))).toBe("noRecipients");
+    expect(await codeOf(make({ recipients: [{ mobile: "0223456789" }] }))).toBe("noRecipients");
+    expect(await codeOf(make({ recipients: "01012345678" }))).toBe("noRecipients");
+    const many = Array.from({ length: 5001 }, (_, i) => ({ mobile: `010${String(i).padStart(8, "0")}`, name: null }));
+    expect(await codeOf(make({ recipients: many }))).toBe("tooManyRecipients");
+    expect(await fx.db.select().from(campaigns)).toHaveLength(0);
+  });
+
+  it("takes exactly 5,000", async () => {
+    const many = Array.from({ length: 5000 }, (_, i) => ({ mobile: `010${String(i).padStart(8, "0")}`, name: null }));
+    const { id } = await make({ recipients: many });
+    const rs = await fx.db.select({ id: campaignRecipients.id }).from(campaignRecipients).where(eq(campaignRecipients.campaignId, id));
+    expect(rs).toHaveLength(5000);
+  });
+
+  it("refuses an attachment outside the public Blob store, or whose kind doesn't match its type", async () => {
+    for (const media of [
+      { ...MEDIA, url: "https://evil.example.com/flyer.png" },
+      { ...MEDIA, url: "http://abc123.public.blob.vercel-storage.com/campaigns/flyer.png" },
+      { ...MEDIA, url: "https://abc123.private.blob.vercel-storage.com/campaigns/flyer.png" },
+      { ...MEDIA, kind: "video" },
+      { ...MEDIA, kind: "sticker" },
+      { ...MEDIA, fileName: "  " },
+    ]) {
+      const err = await make({ media }).then(
+        () => null,
+        (e: unknown) => e as ValidationError,
+      );
+      expect(err, JSON.stringify(media)).toBeInstanceOf(ValidationError);
+      expect(err!.fieldErrors?.media?.code).toBe("mediaInvalid");
+    }
+    // A PDF goes as a file.
+    const { id } = await make({
+      media: { ...MEDIA, url: MEDIA.url.replace(".png", ".pdf"), kind: "file", mimetype: "application/pdf", fileName: "a.pdf" },
+    });
+    expect((await fx.db.select().from(campaigns).where(eq(campaigns.id, id)))[0].mediaKind).toBe("file");
+  });
+
+  it("checks name and message", async () => {
+    const err = await make({ name: "  ", message: "x".repeat(4001) }).then(
+      () => null,
+      (e: unknown) => e as ValidationError,
+    );
+    expect(err!.fieldErrors).toEqual({ name: { code: "required" }, message: { code: "tooLong", params: { max: 4000 } } });
+    expect(await codeOf(make({ message: "   " }))).toBe("invalid");
+  });
+
+  it("needs the branch's WhatsApp connection (whatsAppNotConnected)", async () => {
+    await fx.db.delete(whatsappConnections);
+    expect(await branchHasWhatsApp(fx.db, fx.miamiId)).toBe(false);
+    expect(await codeOf(make())).toBe("whatsAppNotConnected");
+    expect(await fx.db.select().from(campaigns)).toHaveLength(0);
+  });
+
+  it("needs campaigns.add and one branch", async () => {
+    await expect(make({}, staffView)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(make({}, staffEdit)).rejects.toBeInstanceOf(ForbiddenError);
+    const err = await make({}, owner, all).then(
+      () => null,
+      (e: unknown) => e as ForbiddenError,
+    );
+    expect(err).toBeInstanceOf(ForbiddenError);
+    expect(err!.payload.code).toBe("chooseBranch");
+    // Staff holding the cell may create.
+    await expect(make({}, staffAll)).resolves.toMatchObject({ id: expect.any(String) });
+    // The owner creates in the branch the switcher is on.
+    await connect(fx.seoufId);
+    const { id } = await make({}, owner, seouf);
+    expect((await fx.db.select().from(campaigns).where(eq(campaigns.id, id)))[0].centerId).toBe(fx.seoufId);
+  });
+});
+
+describe("reading campaigns", () => {
+  it("lists the scope's campaigns newest first, with counts per status", async () => {
+    const a = await make({ name: "first" });
+    const b = await make({ name: "second" });
+    await fx.db.update(campaigns).set({ createdAt: new Date(Date.now() - 60_000) }).where(eq(campaigns.id, a.id));
+    await fx.db
+      .update(campaignRecipients)
+      .set({ status: "sent" })
+      .where(and(eq(campaignRecipients.campaignId, b.id), eq(campaignRecipients.mobile, "01012345678")));
+    await connect(fx.seoufId);
+    await make({ name: "seouf" }, owner, seouf);
+
+    const list = await listCampaigns(fx.db, staffView, miami);
+    expect(list.map((c) => c.name)).toEqual(["second", "first"]);
+    expect(list[0].counts).toEqual({ pending: 1, queued: 0, sent: 1, failed: 0, skipped: 0 });
+    expect(list[0].total).toBe(2);
+    expect((await listCampaigns(fx.db, owner, all)).map((c) => c.name).sort()).toEqual(["first", "second", "seouf"]);
+    await expect(listCampaigns(fx.db, await staff("nope", ["students.view"]), miami)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("gets one campaign with 100 recipients a page, filterable by status; another branch's is not found", async () => {
+    const many = Array.from({ length: 150 }, (_, i) => ({ mobile: `010${String(i).padStart(8, "0")}`, name: `n${i}` }));
+    const { id } = await make({ recipients: many, media: MEDIA });
+    await fx.db
+      .update(campaignRecipients)
+      .set({ status: "failed", error: "not on WhatsApp" })
+      .where(and(eq(campaignRecipients.campaignId, id), eq(campaignRecipients.mobile, "01000000003")));
+
+    const p1 = await getCampaign(fx.db, staffView, miami, id);
+    expect(RECIPIENTS_PER_PAGE).toBe(100);
+    expect(p1.recipients).toHaveLength(100);
+    expect(p1).toMatchObject({ page: 1, pageCount: 2, total: 150, filter: null, media: MEDIA });
+    expect(p1.recipients[0].mobile).toBe("01000000000");
+    const p2 = await getCampaign(fx.db, staffView, miami, id, { page: 2 });
+    expect(p2.recipients).toHaveLength(50);
+    // A page past the end shows the last one.
+    expect((await getCampaign(fx.db, staffView, miami, id, { page: 9 })).page).toBe(2);
+    const failed = await getCampaign(fx.db, staffView, miami, id, { status: "failed" });
+    expect(failed.recipients).toEqual([
+      expect.objectContaining({ mobile: "01000000003", status: "failed", error: "not on WhatsApp" }),
+    ]);
+    expect(failed.pageCount).toBe(1);
+
+    await expect(getCampaign(fx.db, owner, seouf, id)).rejects.toBeInstanceOf(NotFoundError);
+    await expect(getCampaign(fx.db, staffView, miami, "not-a-uuid")).rejects.toBeInstanceOf(NotFoundError);
+    const seoufManager = await makeActor(fx, { role: "manager", center: "seouf", username: "smgr" });
+    await expect(getCampaign(fx.db, seoufManager, seouf, id)).rejects.toBeInstanceOf(NotFoundError);
+  });
+});
+
+describe("the campaign's states", () => {
+  it("start: draft → sending, started_at set once, one row, the worker woken after the response", async () => {
+    const { id } = await make();
+    await startCampaign(fx.db, manager, miami, id);
+    const [row] = await fx.db.select().from(campaigns).where(eq(campaigns.id, id));
+    expect(row.status).toBe("sending");
+    expect(row.startedAt).toBeInstanceOf(Date);
+    expect(h.kicks).toEqual([]);
+    expect(h.afters).toHaveLength(1);
+    await h.afters[0]();
+    expect(h.kicks).toEqual([fx.miamiId]);
+
+    // Pause, then resume: started_at keeps its first value.
+    await pauseCampaign(fx.db, manager, miami, id);
+    expect(await statusOf(id)).toBe("paused");
+    await startCampaign(fx.db, manager, miami, id);
+    const [again] = await fx.db.select().from(campaigns).where(eq(campaigns.id, id));
+    expect(again.status).toBe("sending");
+    expect(again.startedAt!.getTime()).toBe(row.startedAt!.getTime());
+    expect((await logs()).map((l) => l.action).sort()).toEqual([
+      "campaign.create",
+      "campaign.pause",
+      "campaign.resume",
+      "campaign.start",
+    ]);
+  });
+
+  it("start from sending, done or cancelled is campaignState", async () => {
+    const { id } = await make();
+    for (const s of ["sending", "done", "cancelled"] as const) {
+      await setStatus(id, s);
+      expect(await codeOf(startCampaign(fx.db, manager, miami, id)), s).toBe("campaignState");
+    }
+    expect(h.afters).toHaveLength(0);
+  });
+
+  it("start needs add for a draft and edit to resume; the connection must still be there", async () => {
+    const { id } = await make();
+    await expect(startCampaign(fx.db, staffEdit, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(startCampaign(fx.db, staffView, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+    const adder = await staff("adder", ["campaigns.view", "campaigns.add"]);
+    await setStatus(id, "paused");
+    await expect(startCampaign(fx.db, adder, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+    await startCampaign(fx.db, staffEdit, miami, id);
+    expect(await statusOf(id)).toBe("sending");
+
+    const other = await make();
+    await fx.db.delete(whatsappConnections);
+    expect(await codeOf(startCampaign(fx.db, adder, miami, other.id))).toBe("whatsAppNotConnected");
+    expect(await statusOf(other.id)).toBe("draft");
+  });
+
+  it("pause only while sending; needs edit", async () => {
+    const { id } = await make();
+    expect(await codeOf(pauseCampaign(fx.db, manager, miami, id))).toBe("campaignState");
+    await setStatus(id, "sending");
+    const adder = await staff("adder2", ["campaigns.view", "campaigns.add"]);
+    await expect(pauseCampaign(fx.db, adder, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+    await pauseCampaign(fx.db, staffEdit, miami, id);
+    expect(await statusOf(id)).toBe("paused");
+  });
+
+  it("cancel marks the waiting recipients skipped and keeps the others; done can't be cancelled", async () => {
+    const { id } = await make({
+      recipients: [{ mobile: "01012345678" }, { mobile: "01112345678" }, { mobile: "01212345678" }],
+    });
+    await setStatus(id, "sending");
+    await fx.db
+      .update(campaignRecipients)
+      .set({ status: "queued", queuedUuid: "q-1" })
+      .where(and(eq(campaignRecipients.campaignId, id), eq(campaignRecipients.mobile, "01012345678")));
+    await fx.db
+      .update(campaignRecipients)
+      .set({ status: "sent" })
+      .where(and(eq(campaignRecipients.campaignId, id), eq(campaignRecipients.mobile, "01112345678")));
+    await cancelCampaign(fx.db, staffEdit, miami, id);
+    const [row] = await fx.db.select().from(campaigns).where(eq(campaigns.id, id));
+    expect(row.status).toBe("cancelled");
+    expect(row.finishedAt).toBeInstanceOf(Date);
+    const rs = await fx.db
+      .select({ mobile: campaignRecipients.mobile, status: campaignRecipients.status })
+      .from(campaignRecipients)
+      .where(eq(campaignRecipients.campaignId, id));
+    expect(Object.fromEntries(rs.map((r) => [r.mobile, r.status]))).toEqual({
+      "01012345678": "queued",
+      "01112345678": "sent",
+      "01212345678": "skipped",
+    });
+    const log = (await logs()).find((l) => l.action === "campaign.cancel");
+    expect(log?.details).toEqual({ name: "عروض الترم", skipped: 1 });
+
+    expect(await codeOf(cancelCampaign(fx.db, staffEdit, miami, id))).toBe("campaignState");
+    const done = await make();
+    await setStatus(done.id, "done");
+    expect(await codeOf(cancelCampaign(fx.db, staffEdit, miami, done.id))).toBe("campaignState");
+    await expect(cancelCampaign(fx.db, staffView, miami, done.id)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("delete: a draft, done or cancelled campaign with its recipients; never one that is sending or paused", async () => {
+    const deleter = await staff("deleter", ["campaigns.view", "campaigns.delete"]);
+    for (const s of ["draft", "done", "cancelled"] as const) {
+      const { id } = await make();
+      await setStatus(id, s);
+      await deleteCampaign(fx.db, deleter, miami, id);
+      expect(await statusOf(id), s).toBeUndefined();
+      expect(await fx.db.select().from(campaignRecipients).where(eq(campaignRecipients.campaignId, id))).toHaveLength(0);
+    }
+    for (const s of ["sending", "paused"] as const) {
+      const { id } = await make();
+      await setStatus(id, s);
+      expect(await codeOf(deleteCampaign(fx.db, deleter, miami, id)), s).toBe("campaignState");
+      expect(await statusOf(id)).toBe(s);
+    }
+    const { id } = await make();
+    await expect(deleteCampaign(fx.db, staffEdit, miami, id)).rejects.toBeInstanceOf(ForbiddenError);
+    expect((await logs()).filter((l) => l.action === "campaign.delete")).toHaveLength(3);
+  });
+
+  it("every write on another branch's campaign is not found", async () => {
+    const { id } = await make();
+    const seoufManager = await makeActor(fx, { role: "manager", center: "seouf", username: "smgr2" });
+    for (const fn of [startCampaign, pauseCampaign, cancelCampaign, deleteCampaign, nudgeCampaign]) {
+      await expect(fn(fx.db, seoufManager, seouf, id), fn.name).rejects.toBeInstanceOf(NotFoundError);
+      await expect(fn(fx.db, owner, seouf, id), fn.name).rejects.toBeInstanceOf(NotFoundError);
+    }
+    expect(await statusOf(id)).toBe("draft");
+    // The owner on "all branches" reaches it.
+    await startCampaign(fx.db, owner, all, id);
+    expect(await statusOf(id)).toBe("sending");
+  });
+
+  it("one activity row per write, entity campaign", async () => {
+    const { id } = await make();
+    await startCampaign(fx.db, manager, miami, id);
+    await pauseCampaign(fx.db, manager, miami, id);
+    await cancelCampaign(fx.db, manager, miami, id);
+    await deleteCampaign(fx.db, manager, miami, id);
+    const log = await logs();
+    expect(log.map((l) => l.action).sort()).toEqual([
+      "campaign.cancel",
+      "campaign.create",
+      "campaign.delete",
+      "campaign.pause",
+      "campaign.start",
+    ]);
+    for (const l of log) expect(l).toMatchObject({ entity: "campaign", entityId: id, centerId: fx.miamiId, userId: manager.userId });
+  });
+
+  it("the nudge wakes the worker only while sending", async () => {
+    const { id } = await make();
+    await nudgeCampaign(fx.db, staffView, miami, id);
+    expect(h.afters).toHaveLength(0);
+    await setStatus(id, "sending");
+    await nudgeCampaign(fx.db, staffView, miami, id);
+    expect(h.afters).toHaveLength(1);
+    await h.afters[0]();
+    expect(h.kicks).toEqual([fx.miamiId]);
+    expect(await logs()).toHaveLength(1); // only the create: the nudge writes nothing
+  });
+});
+
+describe("sendTestMessage", () => {
+  type Call = { url: string; init: RequestInit };
+  const fakeFetch = (status: number, body: unknown) => {
+    const calls: Call[] = [];
+    const fn = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    }) as typeof fetch;
+    return { fn, calls };
+  };
+  const ok = () => fakeFetch(201, { queued: true, queued_request_uuid: "q-test" });
+
+  it("posts the message personalized with «تجربة» to the number's chat", async () => {
+    const { fn, calls } = ok();
+    await sendTestMessage(
+      fx.db,
+      manager,
+      miami,
+      { centerId: fx.miamiId, mobile: "1012345678", message: `أهلاً ${NAME_TOKENS.ar}، عندنا عرض`, media: null },
+      { fetch: fn },
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe(`${HYPERSENDER_BASE}/${INSTANCE}/send-text-safe`);
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({ chatId: "201012345678@c.us", text: "أهلاً تجربة، عندنا عرض" });
+    const log = await logs();
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({ action: "campaign.test", entity: "campaign" });
+    expect(JSON.stringify(log[0].details)).not.toContain(TOKEN);
+  });
+
+  it("sends the attachment with the message as its caption", async () => {
+    const { fn, calls } = ok();
+    await sendTestMessage(
+      fx.db,
+      manager,
+      miami,
+      { centerId: fx.miamiId, mobile: "01012345678", message: "Hi {name}", media: MEDIA },
+      { fetch: fn },
+    );
+    expect(calls[0].url).toBe(`${HYPERSENDER_BASE}/${INSTANCE}/send-image`);
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+      chatId: "201012345678@c.us",
+      url: MEDIA.url,
+      mimetype: "image/png",
+      fileName: "flyer.png",
+      caption: "Hi تجربة",
+    });
+  });
+
+  it("a refused send is whatsAppSendFailed with Hypersender's message, never the token", async () => {
+    const { fn } = fakeFetch(422, { message: `Number not on WhatsApp (${TOKEN})` });
+    const err = await sendTestMessage(
+      fx.db,
+      manager,
+      miami,
+      { centerId: fx.miamiId, mobile: "01012345678", message: "Hi", media: null },
+      { fetch: fn },
+    ).then(
+      () => null,
+      (e: unknown) => e as ValidationError,
+    );
+    expect(err).toBeInstanceOf(ValidationError);
+    expect(err!.payload.code).toBe("whatsAppSendFailed");
+    expect(String(err!.payload.params?.message)).toContain("Number not on WhatsApp");
+    expect(JSON.stringify(err!.payload)).not.toContain(TOKEN);
+    expect(await logs()).toHaveLength(0);
+  });
+
+  it("checks the number, the permission, the branch and the connection, and sends nothing then", async () => {
+    const { fn, calls } = ok();
+    const send = (actor: Actor, scope: CenterScope, over: Record<string, unknown> = {}) =>
+      sendTestMessage(fx.db, actor, scope, { centerId: fx.miamiId, mobile: "01012345678", message: "Hi", media: null, ...over }, { fetch: fn });
+
+    const bad = await send(manager, miami, { mobile: "0223456789" }).then(
+      () => null,
+      (e: unknown) => e as ValidationError,
+    );
+    expect(bad!.fieldErrors).toEqual({ mobile: { code: "invalidPhone" } });
+    await expect(send(staffEdit, miami)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(send(owner, all)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(send(owner, seouf)).rejects.toBeInstanceOf(NotFoundError);
+    expect(await codeOf(send(manager, miami, { media: { ...MEDIA, url: "https://x.example.com/a.png" } }))).toBe("invalid");
+    await fx.db.delete(whatsappConnections);
+    expect(await codeOf(send(manager, miami))).toBe("whatsAppNotConnected");
+    expect(calls).toHaveLength(0);
+  });
+});

@@ -70,7 +70,14 @@ export type ActivityAction =
   | "social_link.move"
   | "whatsapp_connection.create"
   | "whatsapp_connection.update"
-  | "whatsapp_connection.delete";
+  | "whatsapp_connection.delete"
+  | "campaign.create"
+  | "campaign.start"
+  | "campaign.resume"
+  | "campaign.pause"
+  | "campaign.cancel"
+  | "campaign.delete"
+  | "campaign.test";
 
 export type ActivityEntry = {
   actor: Actor | null;
