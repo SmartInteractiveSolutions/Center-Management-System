@@ -133,7 +133,11 @@ export const campaignRecipients = pgTable(
       name: "campaign_recipients_campaign_fk",
     }).onDelete("cascade"),
     unique("campaign_recipients_campaign_mobile_unique").on(t.campaignId, t.mobile),
-    check("campaign_recipients_mobile_check", sql`${t.mobile} ~ '^01[0125][0-9]{8}$'`),
+    // Egyptian as 01XXXXXXXXX, or a number from abroad in E.164 (never +20).
+    check(
+      "campaign_recipients_mobile_check",
+      sql`${t.mobile} ~ '^01[0125][0-9]{8}$' OR (${t.mobile} ~ '^\\+[1-9][0-9]{6,14}$' AND ${t.mobile} !~ '^\\+20')`,
+    ),
     check(
       "campaign_recipients_status_check",
       sql`${t.status} IN ('pending', 'sending', 'queued', 'sent', 'failed', 'skipped')`,

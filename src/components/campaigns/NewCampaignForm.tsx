@@ -3,7 +3,7 @@
 import { upload } from "@vercel/blob/client";
 import { Loader2Icon, PaperclipIcon, XIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useId, useMemo, useRef, useState, useTransition, type ChangeEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useTransition, type ChangeEvent } from "react";
 import { toast } from "sonner";
 import {
   createCampaignAction,
@@ -33,8 +33,10 @@ import { MESSAGE_MAX, NAME_TOKENS, personalize } from "@/lib/campaigns/message";
 import { readSheet, SheetError } from "@/lib/campaigns/read-sheet";
 import {
   MAX_RECIPIENTS,
-  buildRecipients,
+  combineRecipients,
   guessColumns,
+  loadInternational,
+  type InternationalParser,
   type SheetTable,
   type SkippedRow,
 } from "@/lib/campaigns/recipients";
@@ -49,6 +51,11 @@ type SheetState =
 
 /** Rows of the removed list shown in the page; the rest are counted. */
 const SKIPPED_SHOWN = 200;
+
+/** The typed box is read this long after the last keystroke. */
+const TYPED_DEBOUNCE_MS = 300;
+/** Enough for 5,000 lines of a number and a name. */
+const TYPED_MAX = 200_000;
 
 /** A file name that is safe as a Blob path: no folders, no odd characters, not too long. */
 function blobName(name: string): string {
@@ -76,8 +83,8 @@ async function blobIsMissing(): Promise<boolean> {
 }
 
 /**
- * The campaign builder, all on one page: name → numbers file (read here in the browser) →
- * columns → what was kept and removed → message with a name placeholder and a live preview →
+ * The campaign builder, all on one page: name → numbers file (read here in the browser) and/or
+ * typed numbers → columns → what was kept and removed → message with a name placeholder and a live preview →
  * optional attachment (straight to Vercel Blob) → a test send → save as a draft or save and start.
  */
 export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blobReady: boolean }) {
@@ -90,6 +97,11 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
   const [name, setName] = useState("");
   const [sheet, setSheet] = useState<SheetState>({ kind: "idle" });
   const [cols, setCols] = useState<{ phone: number | null; name: number | null }>({ phone: null, name: null });
+  const [typedText, setTypedText] = useState("");
+  const [typed, setTyped] = useState("");
+  // Numbers from abroad are read by libphonenumber-js, loaded only once there are numbers to read.
+  const [intl, setIntl] = useState<{ parse: InternationalParser } | null>(null);
+  const [intlFailed, setIntlFailed] = useState(false);
   const [message, setMessage] = useState("");
   const [media, setMedia] = useState<Media | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
@@ -100,10 +112,32 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
   const [saving, startSave] = useTransition();
   const [testing, startTest] = useTransition();
 
+  // The counter follows the typed box a moment after typing stops, not on every key.
+  useEffect(() => {
+    const timer = setTimeout(() => setTyped(typedText), TYPED_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [typedText]);
+
+  const ensureIntl = useCallback(async (): Promise<InternationalParser | null> => {
+    try {
+      const parse = await loadInternational();
+      setIntl((cur) => cur ?? { parse });
+      setIntlFailed(false);
+      return parse;
+    } catch {
+      setIntlFailed(true);
+      return null;
+    }
+  }, []);
+
   const built = useMemo(() => {
-    if (sheet.kind !== "ready" || cols.phone === null) return null;
-    return buildRecipients(sheet.table, { phone: cols.phone, name: cols.name });
-  }, [sheet, cols]);
+    const file =
+      sheet.kind === "ready" && cols.phone !== null
+        ? { table: sheet.table, cols: { phone: cols.phone, name: cols.name } }
+        : null;
+    if ((!file && !typed.trim()) || !intl) return null;
+    return combineRecipients(file, typed, intl.parse);
+  }, [sheet, cols, typed, intl]);
   const recipients = built?.recipients ?? [];
   const uploading = progress !== null;
 
@@ -112,12 +146,20 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
     if (!file) return;
     setSheet({ kind: "reading" });
     try {
-      const table = await readSheet({ name: file.name, bytes: await file.arrayBuffer() });
-      setCols(guessColumns(table.headers, table.rows));
+      const [table, parse] = await Promise.all([
+        readSheet({ name: file.name, bytes: await file.arrayBuffer() }),
+        ensureIntl(),
+      ]);
+      setCols(guessColumns(table.headers, table.rows, parse));
       setSheet({ kind: "ready", table });
     } catch (err) {
       setSheet({ kind: "error", code: err instanceof SheetError ? err.code : "failed" });
     }
+  };
+
+  const onTyped = (value: string) => {
+    setTypedText(value);
+    if (value.trim() && !intl) void ensureIntl();
   };
 
   const insertName = () => {
@@ -188,7 +230,13 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
   const headerLabel = (h: string, i: number) => h.trim() || interpolate(c.column, { n: formatNumber(i + 1, locale) });
   const describe = (result: ActionResult<unknown> | null, field: string, hint?: string) =>
     [hasFieldError(result, field) ? fieldErrorId(field) : null, hint ?? null].filter(Boolean).join(" ") || undefined;
-  const canSave = recipients.length > 0 && message.trim().length > 0 && name.trim().length > 0 && !uploading;
+  const canSave =
+    recipients.length > 0 &&
+    !built?.tooMany &&
+    typed === typedText &&
+    message.trim().length > 0 &&
+    name.trim().length > 0 &&
+    !uploading;
 
   return (
     <div className="flex flex-col gap-6">
@@ -273,7 +321,36 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
           </div>
         )}
 
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={`${uid}-typed`}>{c.typed}</Label>
+          <Textarea
+            id={`${uid}-typed`}
+            dir="auto"
+            value={typedText}
+            onChange={(e) => onTyped(e.target.value)}
+            maxLength={TYPED_MAX}
+            rows={5}
+            placeholder={c.typedPlaceholder}
+            autoComplete="off"
+            spellCheck={false}
+            aria-describedby={`${uid}-typed-hint`}
+          />
+          <p id={`${uid}-typed-hint`} className="text-xs text-muted-foreground">
+            {interpolate(c.typedHint, { max: formatNumber(MAX_RECIPIENTS, locale) })}
+          </p>
+        </div>
+
+        {intlFailed && (
+          <p role="alert" className="text-sm text-destructive">
+            {c.numbersLoadFailed}
+          </p>
+        )}
         {built && <SheetSummary valid={built.recipients.length} skipped={built.skipped} />}
+        {built?.tooMany && (
+          <p role="alert" className="text-sm text-destructive">
+            {interpolate(c.tooManyTotal, { max: formatNumber(MAX_RECIPIENTS, locale) })}
+          </p>
+        )}
       </section>
 
       <section className="flex flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
@@ -373,7 +450,10 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
   );
 }
 
-/** «٨٥٠ رقم صالح، ١٢ اتشالوا», with the removed rows (row, value, reason) behind a toggle. */
+/**
+ * «٨٥٠ رقم صالح، ١٢ اتشالوا», with the removed rows (row, value, reason) behind a toggle. A typed
+ * line shows as its line number, marked typed.
+ */
 export function SheetSummary({ valid, skipped }: { valid: number; skipped: SkippedRow[] }) {
   const { t, locale } = useI18n();
   const c = t.campaigns;
@@ -395,8 +475,10 @@ export function SheetSummary({ valid, skipped }: { valid: number; skipped: Skipp
             </thead>
             <tbody>
               {skipped.slice(0, SKIPPED_SHOWN).map((s) => (
-                <tr key={s.row}>
-                  <td className="pe-3 tabular-nums">{formatNumber(s.row, locale)}</td>
+                <tr key={`${s.typed ? "typed" : "file"}-${s.row}`}>
+                  <td className="pe-3 tabular-nums">
+                    {s.typed ? interpolate(c.typedLine, { n: formatNumber(s.row, locale) }) : formatNumber(s.row, locale)}
+                  </td>
                   <td className="pe-3">
                     <bdi>{s.value}</bdi>
                   </td>

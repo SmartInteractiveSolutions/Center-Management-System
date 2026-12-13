@@ -22,7 +22,8 @@ import {
   type MediaKind,
 } from "@/lib/campaigns/media";
 import { MESSAGE_MAX, personalize } from "@/lib/campaigns/message";
-import { MAX_RECIPIENTS, toCampaignMobile } from "@/lib/campaigns/recipients";
+import { parseInternational } from "@/lib/campaigns/international";
+import { MAX_RECIPIENTS, checkCampaignMobile, toCampaignMobile } from "@/lib/campaigns/recipients";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { can, requirePermission } from "@/lib/permissions";
 import { recordActivity } from "../activity";
@@ -132,7 +133,8 @@ const testSchema = z.object({ message: messageField, media: mediaField });
 
 /**
  * The recipients again, on the server: whatever the browser sent is cleaned with the same
- * rules, de-duplicated, and names cut to 80 characters. Bad numbers are dropped.
+ * rules (Egyptian as 01XXXXXXXXX, numbers from abroad with their code as +E.164),
+ * de-duplicated, and names cut to 80 characters. Bad numbers are dropped.
  */
 function cleanRecipients(raw: unknown): { mobile: string; name: string | null }[] {
   if (!Array.isArray(raw) || raw.length === 0) throw new ValidationError("noRecipients");
@@ -145,7 +147,7 @@ function cleanRecipients(raw: unknown): { mobile: string; name: string | null }[
   for (const item of raw) {
     if (typeof item !== "object" || item === null) continue;
     const { mobile: rawMobile, name: rawName } = item as { mobile?: unknown; name?: unknown };
-    const mobile = toCampaignMobile(rawMobile);
+    const mobile = toCampaignMobile(rawMobile, parseInternational);
     if (!mobile || seen.has(mobile)) continue;
     seen.add(mobile);
     const name =
@@ -501,7 +503,8 @@ async function sendsInLastMinute(db: Db, centerId: string): Promise<number> {
 }
 
 /**
- * Sends the message once to `mobile` through the branch's WhatsApp, personalized with the name
+ * Sends the message once to `mobile` (the campaign formats: Egyptian, or with its country code)
+ * through the branch's WhatsApp, personalized with the name
  * «تجربة». A refused send reads `whatsAppSendFailed` with Hypersender's message; a branch that
  * already sent its messages-per-minute in the last minute reads `tooManyTests`. Needs add.
  */
@@ -521,8 +524,17 @@ export async function sendTestMessage(
     { message: input.message, media: input.media ?? null },
     { maxLengths: { message: MESSAGE_MAX } },
   );
-  const mobile = toCampaignMobile(input.mobile);
-  if (!mobile) throw new ValidationError("invalid", { mobile: { code: "invalidPhone" } });
+  const checked = checkCampaignMobile(input.mobile, parseInternational);
+  if (!checked.ok) {
+    const code =
+      checked.reason === "noCountryCode"
+        ? "needsCountryCode"
+        : checked.reason === "badInternational"
+          ? "invalidInternationalPhone"
+          : "invalidPhone";
+    throw new ValidationError("invalid", { mobile: { code } });
+  }
+  const mobile = checked.mobile;
 
   const sender = await loadSender(db, centerId, deps);
   if (!sender) throw new ValidationError("whatsAppNotConnected");

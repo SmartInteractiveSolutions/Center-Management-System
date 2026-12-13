@@ -52,10 +52,14 @@ export type HypersenderOptions = {
   timeoutMs?: number;
 };
 
-/** The WhatsApp chat of an Egyptian mobile: `01012345678` → `201012345678@c.us`. */
+/**
+ * The WhatsApp chat of a campaign number: an Egyptian mobile `01012345678` → `201012345678@c.us`;
+ * a number from abroad in E.164 `+966501234567` → `966501234567@c.us` (never `+20`).
+ */
 export function chatIdFor(mobile: string): string {
-  if (!/^01[0125]\d{8}$/.test(mobile)) throw new Error("chatIdFor: not an Egyptian mobile in 01XXXXXXXXX form");
-  return `20${mobile.slice(1)}@c.us`;
+  if (/^01[0125]\d{8}$/.test(mobile)) return `20${mobile.slice(1)}@c.us`;
+  if (/^\+[1-9]\d{6,14}$/.test(mobile) && !mobile.startsWith("+20")) return `${mobile.slice(1)}@c.us`;
+  throw new Error("chatIdFor: not 01XXXXXXXXX or a +E.164 number from outside Egypt");
 }
 
 /** A reply's status and parsed body; `body` is undefined when it couldn't be read. */

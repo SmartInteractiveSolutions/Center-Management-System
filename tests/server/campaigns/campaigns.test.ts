@@ -168,6 +168,42 @@ describe("createCampaign", () => {
     expect(Array.from(rs.find((r) => r.mobile === "01512345678")!.name!)).toHaveLength(80);
   });
 
+  it("keeps numbers from other countries written with + or 00, as +E.164; +20 / 0020 stay Egyptian", async () => {
+    const { id } = await make({
+      recipients: [
+        { mobile: "+966 50 123 4567", name: "Sara" },
+        { mobile: "00971501234567", name: null },
+        { mobile: "+966501234567", name: "dup" }, // the same number again
+        { mobile: "0020 101 234 5678", name: "Ali" },
+        { mobile: "+201012345678", name: "dup" },
+        { mobile: "966501234567", name: "no code" },
+        { mobile: "+9665012", name: "too short" },
+      ],
+    });
+    const rs = await fx.db
+      .select({ mobile: campaignRecipients.mobile, name: campaignRecipients.name, position: campaignRecipients.position })
+      .from(campaignRecipients)
+      .where(eq(campaignRecipients.campaignId, id))
+      .orderBy(campaignRecipients.position);
+    expect(rs).toEqual([
+      { mobile: "+966501234567", name: "Sara", position: 0 },
+      { mobile: "+971501234567", name: null, position: 1 },
+      { mobile: "01012345678", name: "Ali", position: 2 },
+    ]);
+  });
+
+  it("the database keeps campaign_recipients.mobile to 01XXXXXXXXX or +E.164 that isn't +20", async () => {
+    const { id } = await make();
+    const insert = (mobile: string, position: number) =>
+      fx.db.insert(campaignRecipients).values({ campaignId: id, centerId: fx.miamiId, mobile, position });
+    await insert("01512345678", 10);
+    await insert("+966501234567", 11);
+    await insert("+12025550123", 12);
+    for (const [i, bad] of ["+201012345678", "+20", "966501234567", "+0966501234567", "+12345", "+1234567890123456", "abc", "0101234567", ""].entries()) {
+      await expect(insert(bad, 20 + i), bad).rejects.toThrow();
+    }
+  });
+
   it("refuses no valid numbers (noRecipients) and more than 5,000 (tooManyRecipients)", async () => {
     expect(await codeOf(make({ recipients: [] }))).toBe("noRecipients");
     expect(await codeOf(make({ recipients: [{ mobile: "0223456789" }] }))).toBe("noRecipients");
@@ -513,6 +549,30 @@ describe("sendTestMessage", () => {
     expect(log).toHaveLength(1);
     expect(log[0]).toMatchObject({ action: "campaign.test", entity: "campaign" });
     expect(JSON.stringify(log[0].details)).not.toContain(TOKEN);
+  });
+
+  it("sends to a number from another country written with its code", async () => {
+    const { fn, calls } = ok();
+    await sendTestMessage(
+      fx.db,
+      manager,
+      miami,
+      { centerId: fx.miamiId, mobile: "00966 50 123 4567", message: "Hi", media: null },
+      { fetch: fn },
+    );
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({ chatId: "966501234567@c.us", text: "Hi" });
+  });
+
+  it("a foreign number without its code asks for the code; a bad one with a code is invalid there", async () => {
+    const { fn, calls } = ok();
+    const fieldOf = (mobile: string) =>
+      sendTestMessage(fx.db, manager, miami, { centerId: fx.miamiId, mobile, message: "Hi", media: null }, { fetch: fn }).then(
+        () => null,
+        (e: unknown) => (e as ValidationError).fieldErrors,
+      );
+    expect(await fieldOf("966501234567")).toEqual({ mobile: { code: "needsCountryCode" } });
+    expect(await fieldOf("+9665012")).toEqual({ mobile: { code: "invalidInternationalPhone" } });
+    expect(calls).toHaveLength(0);
   });
 
   it("sends the attachment with the message as its caption", async () => {

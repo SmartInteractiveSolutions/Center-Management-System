@@ -260,6 +260,23 @@ describe("runWorkerBatch: sending", () => {
     expect(await leaseOf(fx.miamiId)).toBeNull();
   });
 
+  it("sends to a number from another country at its own chat id (+966… → 966…@c.us)", async () => {
+    const id = await makeCampaign({
+      recipients: [
+        { mobile: "+966501234567", name: "Sara" },
+        { mobile: mobile(1), name: null },
+      ],
+    });
+    const c = clock();
+    const f = fakeSender(c);
+    await run(c, f.sender);
+    expect(f.calls.map((x) => [x.chatId, x.text])).toEqual([
+      ["966501234567@c.us", "أهلاً Sara، عندنا عرض"],
+      [chat(mobile(1)), "أهلاً، عندنا عرض"],
+    ]);
+    expect((await recipient(id, "+966501234567")).status).toBe("queued");
+  });
+
   it("sends in upload order (position), not by number or id", async () => {
     const id = await makeCampaign({
       recipients: [

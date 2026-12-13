@@ -235,4 +235,12 @@ describe("hypersender client", () => {
     expect(() => chatIdFor("0225551234")).toThrow();
     expect(() => chatIdFor("+201012345678")).toThrow();
   });
+
+  it("chatIdFor turns an international +E.164 number into its chat id, and refuses anything else", () => {
+    expect(chatIdFor("+966501234567")).toBe("966501234567@c.us");
+    expect(chatIdFor("+971501234567")).toBe("971501234567@c.us");
+    for (const bad of ["966501234567", "+0966501234567", "+1234", "+9665012345678901", "+96650-123", "", "01012345678 "]) {
+      expect(() => chatIdFor(bad), bad).toThrow();
+    }
+  });
 });

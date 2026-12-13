@@ -92,6 +92,13 @@
       "when": 1797182651076,
       "tag": "0012_campaign_pause_reason",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797188367265,
+      "tag": "0013_campaign_international_numbers",
+      "breakpoints": true
     }
   ]
 }

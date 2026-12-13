@@ -12,28 +12,64 @@ const ARABIC_THE_NAME = String.fromCharCode(0x0627, 0x0644) + ARABIC_NAME;
 const NAME_HEADER = new RegExp(`(?<![\\p{L}\\p{N}])(?:name|${ARABIC_THE_NAME}|${ARABIC_NAME})(?![\\p{L}\\p{N}])`, "iu");
 
 /**
- * An Egyptian mobile as `01XXXXXXXXX` from whatever a spreadsheet made of it, or null.
- * Handles lost leading zeros, a missing `+`, `+20` / `0020`, separators, Arabic digits,
- * numbers stored as numbers and Excel's scientific text (`1.012345678E9`).
+ * Reads a number written with its country code (`+9665…`, digits only) as E.164 when it is a
+ * valid mobile there, or null. The real one is `parseInternational` (libphonenumber-js): the
+ * server imports it, the browser gets it from `loadInternational()`.
  */
-export function toCampaignMobile(raw: unknown): string | null {
+export type InternationalParser = (candidate: string) => string | null;
+
+/** Why a value isn't a campaign number. */
+export type MobileProblem = "notMobile" | "noCountryCode" | "badInternational";
+export type MobileCheck = { ok: true; mobile: string } | { ok: false; reason: MobileProblem };
+
+const refuse = (reason: MobileProblem): MobileCheck => ({ ok: false, reason });
+const E164 = /^\+[1-9]\d{6,14}$/;
+
+let loadingInternational: Promise<InternationalParser> | null = null;
+
+/**
+ * The international parser, loaded once with a dynamic import (its metadata stays out of the
+ * builder's first load). A failed load is tried again on the next call.
+ */
+export function loadInternational(): Promise<InternationalParser> {
+  loadingInternational ??= import("./international").then(
+    (m) => m.parseInternational,
+    (err: unknown) => {
+      loadingInternational = null;
+      throw err;
+    },
+  );
+  return loadingInternational;
+}
+
+/**
+ * A campaign number from whatever a spreadsheet or a person made of it:
+ * - Egyptian, as `01XXXXXXXXX`: handles lost leading zeros, a missing `+`, `+20` / `0020`,
+ *   separators, Arabic digits, numbers stored as numbers and Excel's scientific text
+ *   (`1.012345678E9`). Only mobiles; `+20` / `0020` always go this way.
+ * - Written with `+` or `00` and another country code: read by `intl` for that country, as
+ *   E.164 (`+9665…`), when it is a valid mobile there (`badInternational` otherwise, and
+ *   always without `intl`).
+ * - Digits that aren't Egyptian and carry no code: `noCountryCode`. Anything else: `notMobile`.
+ */
+export function checkCampaignMobile(raw: unknown, intl?: InternationalParser | null): MobileCheck {
   let s: string;
   if (typeof raw === "number") {
-    if (!Number.isFinite(raw) || raw < 0) return null;
+    if (!Number.isFinite(raw) || raw < 0) return refuse("notMobile");
     s = Number.isInteger(raw) ? String(Math.round(raw)) : "";
-    if (!s) return null;
+    if (!s) return refuse("notMobile");
   } else if (typeof raw === "string") {
     s = toWesternDigits(raw).trim();
   } else {
-    return null;
+    return refuse("notMobile");
   }
-  if (!s) return null;
+  if (!s) return refuse("notMobile");
 
   const sci = /^(\d)(?:\.(\d+))?e\+?(\d+)$/i.exec(s);
   if (sci) {
     // Only when the mantissa carries every digit: "1.01E+09" has lost digits and is refused.
     const digits = sci[1] + (sci[2] ?? "");
-    if (digits.length !== Number(sci[3]) + 1) return null;
+    if (digits.length !== Number(sci[3]) + 1) return refuse("notMobile");
     s = digits;
   } else if (/^\d+\.0+$/.test(s)) {
     s = s.replace(/\.0+$/, "");
@@ -43,21 +79,44 @@ export function toCampaignMobile(raw: unknown): string | null {
   if (s.includes(".")) {
     // A dot only separates digit groups of 3-4 digits ("010.1234.5678"); anything else is a decimal.
     const groups = s.split(".");
-    if (!groups.every((g, i) => (i === 0 ? /^\+?\d{2,4}$/ : /^\d{3,4}$/).test(g))) return null;
+    if (!groups.every((g, i) => (i === 0 ? /^\+?\d{2,4}$/ : /^\d{3,4}$/).test(g))) return refuse("notMobile");
     s = groups.join("");
   }
   if (s.startsWith("+20")) s = `0${s.slice(3)}`;
   else if (s.startsWith("0020")) s = `0${s.slice(4)}`;
+  else if (s.startsWith("+") || s.startsWith("00")) return international(s.slice(s.startsWith("+") ? 1 : 2), intl);
   else if (/^20\d{10}$/.test(s)) s = `0${s.slice(2)}`;
   else if (/^1\d{9}$/.test(s)) s = `0${s}`;
 
-  return normalizeEgyptianMobile(s);
+  const egyptian = normalizeEgyptianMobile(s);
+  if (egyptian) return { ok: true, mobile: egyptian };
+  // Digits that don't start with Egypt's 0: most likely a number from abroad without its code.
+  return refuse(/^[1-9]\d{7,14}$/.test(s) ? "noCountryCode" : "notMobile");
+}
+
+function international(digits: string, intl: InternationalParser | null | undefined): MobileCheck {
+  if (!/^\d+$/.test(digits)) return refuse("notMobile");
+  if (!intl || !/^[1-9]\d{6,14}$/.test(digits)) return refuse("badInternational");
+  const e164 = intl(`+${digits}`);
+  // Never `+20`: Egyptian numbers are only ever stored as 01XXXXXXXXX.
+  if (!e164 || !E164.test(e164) || e164.startsWith("+20")) return refuse("badInternational");
+  return { ok: true, mobile: e164 };
+}
+
+/** `checkCampaignMobile` as the number or null. */
+export function toCampaignMobile(raw: unknown, intl?: InternationalParser | null): string | null {
+  const r = checkCampaignMobile(raw, intl);
+  return r.ok ? r.mobile : null;
 }
 
 export type SheetTable = { headers: string[]; rows: string[][] };
 
 /** The phone column is the one where most cells are mobiles; the name column is found by its header. */
-export function guessColumns(headers: string[], rows: string[][]): { phone: number | null; name: number | null } {
+export function guessColumns(
+  headers: string[],
+  rows: string[][],
+  intl?: InternationalParser | null,
+): { phone: number | null; name: number | null } {
   let phone: number | null = null;
   let best = 0;
   for (let c = 0; c < headers.length; c++) {
@@ -67,7 +126,7 @@ export function guessColumns(headers: string[], rows: string[][]): { phone: numb
       const v = (row[c] ?? "").trim();
       if (!v) continue;
       filled++;
-      if (toCampaignMobile(v)) passing++;
+      if (toCampaignMobile(v, intl)) passing++;
     }
     if (passing > best && passing * 2 >= filled) {
       best = passing;
@@ -78,35 +137,142 @@ export function guessColumns(headers: string[], rows: string[][]): { phone: numb
   return { phone, name: nameIdx === -1 ? null : nameIdx };
 }
 
-export type SkippedRow = { row: number; value: string; reason: "notMobile" | "duplicate" | "empty" };
+/**
+ * A row left out, with why. `row` is the Excel row of a file (header = 1), or the line of the
+ * typed box (from 1) when `typed` is set.
+ */
+export type SkippedRow = {
+  row: number;
+  value: string;
+  reason: MobileProblem | "duplicate" | "empty";
+  typed?: true;
+};
 
-/** Cleans, de-duplicates and names the recipients. Row numbers are as Excel shows them (header = 1). */
+export type Recipient = { mobile: string; name: string | null };
+
+/** The recipients kept (first one of each number wins), the rows left out, and whether the kept ones pass the cap. */
+export type BuiltRecipients = { recipients: Recipient[]; skipped: SkippedRow[]; tooMany: boolean };
+
+type Candidate = {
+  row: number;
+  value: string;
+  typed?: true;
+  check: MobileCheck | { ok: false; reason: "empty" };
+  name: string;
+};
+
+const cutName = (name: string) => Array.from(name.trim()).slice(0, NAME_MAX).join("").trim();
+
+function fileCandidates(
+  table: SheetTable,
+  cols: { phone: number; name: number | null },
+  intl: InternationalParser | null | undefined,
+): Candidate[] {
+  return table.rows.map((row, i) => {
+    const value = (row[cols.phone] ?? "").trim();
+    return {
+      row: i + 2,
+      value,
+      check: value ? checkCampaignMobile(value, intl) : { ok: false, reason: "empty" },
+      name: cols.name === null ? "" : (row[cols.name] ?? ""),
+    };
+  });
+}
+
+const DIGIT = "0-9\\u0660-\\u0669\\u06f0-\\u06f9";
+/** A number as typed: an optional `(` / `+`, then digits with spaces, dashes, dots or brackets between them. */
+const NUMBER_RUN = new RegExp(`\\(?\\+?\\(?[${DIGIT}](?:[${DIGIT} \\u00a0().\\-]*[${DIGIT}])?`, "g");
+const DIGITS = new RegExp(`[${DIGIT}]`, "g");
+/** Separators around a typed name: spaces, commas (the Arabic one too), dashes, colons, semicolons, bars. */
+const NAME_EDGES = /^[\s,\u060c;\u061b:|\-\u2013\u2014]+|[\s,\u060c;\u061b:|\-\u2013\u2014]+$/g;
+
+/**
+ * One typed line as its number and name: the number is the longest run of digits; the name is
+ * what is next to it, before it if anything is, else after it. A tab separates cells (a row
+ * pasted from Excel): the name is the cell next to the number.
+ */
+export function splitTypedLine(line: string): { number: string; name: string } | null {
+  let best: RegExpExecArray | null = null;
+  let bestDigits = 0;
+  for (const m of line.matchAll(NUMBER_RUN)) {
+    const n = m[0].match(DIGITS)?.length ?? 0;
+    if (n > bestDigits) {
+      best = m;
+      bestDigits = n;
+    }
+  }
+  if (!best) return null;
+  const cells = (part: string) =>
+    part
+      .split("\t")
+      .map((c) => c.replace(NAME_EDGES, ""))
+      .filter(Boolean);
+  const before = cells(line.slice(0, best.index));
+  const after = cells(line.slice(best.index + best[0].length));
+  return { number: best[0], name: before.at(-1) ?? after[0] ?? "" };
+}
+
+function typedCandidates(text: string, intl: InternationalParser | null | undefined): Candidate[] {
+  const out: Candidate[] = [];
+  text.split(/\r\n|\r|\n/).forEach((raw, i) => {
+    const value = raw.trim();
+    if (!value) return;
+    const parts = splitTypedLine(value);
+    out.push({
+      row: i + 1,
+      value,
+      typed: true,
+      check: parts ? checkCampaignMobile(parts.number, intl) : { ok: false, reason: "notMobile" },
+      name: parts?.name ?? "",
+    });
+  });
+  return out;
+}
+
+/** Keeps the first of each number, in order, and says why every other row was left out. */
+function collect(candidates: Candidate[]): BuiltRecipients {
+  const recipients: Recipient[] = [];
+  const skipped: SkippedRow[] = [];
+  const seen = new Set<string>();
+  for (const c of candidates) {
+    const skip = (reason: SkippedRow["reason"]) =>
+      skipped.push(c.typed ? { row: c.row, value: c.value, reason, typed: true } : { row: c.row, value: c.value, reason });
+    if (!c.check.ok) {
+      skip(c.check.reason);
+      continue;
+    }
+    if (seen.has(c.check.mobile)) {
+      skip("duplicate");
+      continue;
+    }
+    seen.add(c.check.mobile);
+    recipients.push({ mobile: c.check.mobile, name: cutName(c.name) || null });
+  }
+  return { recipients, skipped, tooMany: recipients.length > MAX_RECIPIENTS };
+}
+
+/** Cleans, de-duplicates and names a file's recipients. Row numbers are as Excel shows them (header = 1). */
 export function buildRecipients(
   table: SheetTable,
   cols: { phone: number; name: number | null },
-): { recipients: { mobile: string; name: string | null }[]; skipped: SkippedRow[] } {
-  const recipients: { mobile: string; name: string | null }[] = [];
-  const skipped: SkippedRow[] = [];
-  const seen = new Set<string>();
-  table.rows.forEach((row, i) => {
-    const value = (row[cols.phone] ?? "").trim();
-    const rowNumber = i + 2;
-    if (!value) {
-      skipped.push({ row: rowNumber, value, reason: "empty" });
-      return;
-    }
-    const mobile = toCampaignMobile(value);
-    if (!mobile) {
-      skipped.push({ row: rowNumber, value, reason: "notMobile" });
-      return;
-    }
-    if (seen.has(mobile)) {
-      skipped.push({ row: rowNumber, value, reason: "duplicate" });
-      return;
-    }
-    seen.add(mobile);
-    const rawName = cols.name === null ? "" : Array.from((row[cols.name] ?? "").trim()).slice(0, NAME_MAX).join("").trim();
-    recipients.push({ mobile, name: rawName || null });
-  });
-  return { recipients, skipped };
+  intl?: InternationalParser | null,
+): BuiltRecipients {
+  return collect(fileCandidates(table, cols, intl));
+}
+
+/** The typed box's recipients: one a line, blank lines ignored; skipped lines carry their line number. */
+export function parseTypedNumbers(text: string, intl?: InternationalParser | null): BuiltRecipients {
+  return collect(typedCandidates(text, intl));
+}
+
+/**
+ * The file's recipients, then the typed ones. A number in both is kept once (the first one
+ * wins), and the cap counts them together.
+ */
+export function combineRecipients(
+  file: { table: SheetTable; cols: { phone: number; name: number | null } } | null,
+  typed: string,
+  intl?: InternationalParser | null,
+): BuiltRecipients {
+  return collect([...(file ? fileCandidates(file.table, file.cols, intl) : []), ...typedCandidates(typed, intl)]);
 }

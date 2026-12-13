@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { buildRecipients, guessColumns, toCampaignMobile } from "@/lib/campaigns/recipients";
+import {
+  MAX_RECIPIENTS,
+  buildRecipients,
+  checkCampaignMobile,
+  combineRecipients,
+  guessColumns,
+  parseTypedNumbers,
+  toCampaignMobile,
+} from "@/lib/campaigns/recipients";
+import { parseInternational } from "@/lib/campaigns/international";
 
 describe("toCampaignMobile", () => {
   it.each<[unknown, string | null]>([
@@ -97,5 +106,195 @@ describe("buildRecipients", () => {
   it("gives null names without a name column", () => {
     const { recipients } = buildRecipients({ headers: ["p"], rows: [["01012345678"]] }, { phone: 0, name: null });
     expect(recipients).toEqual([{ mobile: "01012345678", name: null }]);
+  });
+});
+
+describe("numbers from other countries", () => {
+  // The server's parser, imported normally; the browser loads the same one with a dynamic import.
+  const intl = parseInternational;
+
+  it.each<[string, string]>([
+    ["+966 50 123 4567", "+966501234567"],
+    ["00971501234567", "+971501234567"],
+    ["+971-50-123-4567", "+971501234567"],
+    ["(+44) 7911 123456", "+447911123456"],
+    ["٠٠٩٦٦٥٠١٢٣٤٥٦٧", "+966501234567"],
+  ])("%j with its country code -> %j", (raw, expected) => {
+    expect(checkCampaignMobile(raw, intl)).toEqual({ ok: true, mobile: expected });
+    expect(toCampaignMobile(raw, intl)).toBe(expected);
+  });
+
+  it.each<[string, string]>([
+    ["+20 101 234 5678", "01012345678"],
+    ["00201012345678", "01012345678"],
+    ["0020 101-234-5678", "01012345678"],
+    ["201012345678", "01012345678"],
+    ["1012345678", "01012345678"],
+  ])("Egyptian codes stay Egyptian: %j -> %j, never +20", (raw, expected) => {
+    expect(toCampaignMobile(raw, intl)).toBe(expected);
+  });
+
+  it("a +20 / 0020 number that isn't an Egyptian mobile is refused as Egyptian, never kept as +20", () => {
+    expect(checkCampaignMobile("+20225551234", intl)).toEqual({ ok: false, reason: "notMobile" });
+    expect(checkCampaignMobile("0020225551234", intl)).toEqual({ ok: false, reason: "notMobile" });
+  });
+
+  it.each(["966501234567", "971501234567", "447911123456", "12025550123"])(
+    "%j without + or 00 asks for the country code",
+    (raw) => {
+      expect(checkCampaignMobile(raw, intl)).toEqual({ ok: false, reason: "noCountryCode" });
+      expect(toCampaignMobile(raw, intl)).toBeNull();
+    },
+  );
+
+  it.each(["+9665012345", "+96650123456789", "00966 50 12", "+447700900123", "+1234"])(
+    "%j with a code but the wrong length or range is not a valid number there",
+    (raw) => {
+      expect(checkCampaignMobile(raw, intl)).toEqual({ ok: false, reason: "badInternational" });
+    },
+  );
+
+  it("Egyptian landlines and junk are still not a mobile", () => {
+    for (const raw of ["0223456789", "035500161", "not a number", "", "+", "+abc"]) {
+      expect(checkCampaignMobile(raw, intl).ok, raw).toBe(false);
+    }
+    expect(checkCampaignMobile("0223456789", intl)).toEqual({ ok: false, reason: "notMobile" });
+    expect(checkCampaignMobile("not a number", intl)).toEqual({ ok: false, reason: "notMobile" });
+  });
+
+  it("without the parser a foreign number is refused, never let through", () => {
+    expect(toCampaignMobile("+966501234567")).toBeNull();
+    expect(toCampaignMobile("01012345678")).toBe("01012345678");
+  });
+
+  it("guessColumns counts international numbers as phones", () => {
+    const rows = [
+      ["Ali", "+966501234567"],
+      ["Sara", "00971501234567"],
+      ["Omar", "01012345678"],
+    ];
+    expect(guessColumns(["name", "phone"], rows, intl)).toEqual({ phone: 1, name: 0 });
+  });
+
+  it("the file's rows keep international numbers and name the new reasons", () => {
+    const { recipients, skipped } = buildRecipients(
+      {
+        headers: ["name", "phone"],
+        rows: [
+          ["Ali", "+966 50 123 4567"],
+          ["Sara", "966501234567"],
+          ["Omar", "+9665012"],
+        ],
+      },
+      { phone: 1, name: 0 },
+      intl,
+    );
+    expect(recipients).toEqual([{ mobile: "+966501234567", name: "Ali" }]);
+    expect(skipped).toEqual([
+      { row: 3, value: "966501234567", reason: "noCountryCode" },
+      { row: 4, value: "+9665012", reason: "badInternational" },
+    ]);
+  });
+});
+
+describe("typed numbers", () => {
+  const intl = parseInternational;
+  const comma = String.fromCharCode(0x060c);
+  const ahmed = String.fromCharCode(0x0623, 0x062d, 0x0645, 0x062f);
+
+  it("reads one recipient a line, the name before or after the number, any separator", () => {
+    const text = [
+      `01012345678 ${ahmed}`,
+      `${ahmed}${comma} +201112345678`,
+      "+966 50 123 4567",
+      "Sara, 01212345678",
+      "Omar - 01512345678",
+      "01012345670-Mona Ali",
+      "Nour\t01112345670",
+    ].join("\n");
+    const { recipients, skipped } = parseTypedNumbers(text, intl);
+    expect(skipped).toEqual([]);
+    expect(recipients).toEqual([
+      { mobile: "01012345678", name: ahmed },
+      { mobile: "01112345678", name: ahmed },
+      { mobile: "+966501234567", name: null },
+      { mobile: "01212345678", name: "Sara" },
+      { mobile: "01512345678", name: "Omar" },
+      { mobile: "01012345670", name: "Mona Ali" },
+      { mobile: "01112345670", name: "Nour" },
+    ]);
+  });
+
+  it("a row pasted from Excel: tabs separate the cells; the name is the cell next to the number", () => {
+    const { recipients } = parseTypedNumbers("1\tNour Hassan\t010 1234 5678\tGrade 3\nMona\t+971501234567", intl);
+    expect(recipients).toEqual([
+      { mobile: "01012345678", name: "Nour Hassan" },
+      { mobile: "+971501234567", name: "Mona" },
+    ]);
+  });
+
+  it("ignores blank lines; skipped lines carry their line number and are marked typed", () => {
+    const text = "\n01012345678\n   \n966501234567 Ali\nSara\n01012345678 again\r\n+9665012\n";
+    const { recipients, skipped } = parseTypedNumbers(text, intl);
+    expect(recipients).toEqual([{ mobile: "01012345678", name: null }]);
+    expect(skipped).toEqual([
+      { row: 4, value: "966501234567 Ali", reason: "noCountryCode", typed: true },
+      { row: 5, value: "Sara", reason: "notMobile", typed: true },
+      { row: 6, value: "01012345678 again", reason: "duplicate", typed: true },
+      { row: 7, value: "+9665012", reason: "badInternational", typed: true },
+    ]);
+    expect(parseTypedNumbers("  \n\n", intl)).toEqual({ recipients: [], skipped: [], tooMany: false });
+  });
+
+  it("cuts typed names to 80 characters", () => {
+    const { recipients } = parseTypedNumbers(`01012345678 ${"x".repeat(100)}`, intl);
+    expect(recipients[0].name).toBe("x".repeat(80));
+  });
+});
+
+describe("combineRecipients", () => {
+  const intl = parseInternational;
+  const table = {
+    headers: ["name", "phone"],
+    rows: [
+      ["Ali", "01012345678"],
+      ["Sara", "+966501234567"],
+    ],
+  };
+
+  it("adds the typed numbers after the file's; a duplicate across both is dropped, the file's wins", () => {
+    const { recipients, skipped, tooMany } = combineRecipients(
+      { table, cols: { phone: 1, name: 0 } },
+      "+20 101 234 5678 Other\n00966 50 123 4567\n01112345678 Mona",
+      intl,
+    );
+    expect(recipients).toEqual([
+      { mobile: "01012345678", name: "Ali" },
+      { mobile: "+966501234567", name: "Sara" },
+      { mobile: "01112345678", name: "Mona" },
+    ]);
+    expect(skipped).toEqual([
+      { row: 1, value: "+20 101 234 5678 Other", reason: "duplicate", typed: true },
+      { row: 2, value: "00966 50 123 4567", reason: "duplicate", typed: true },
+    ]);
+    expect(tooMany).toBe(false);
+  });
+
+  it("either part may be missing", () => {
+    expect(combineRecipients(null, "01012345678", intl).recipients).toEqual([{ mobile: "01012345678", name: null }]);
+    expect(combineRecipients({ table, cols: { phone: 1, name: null } }, "", intl).recipients).toHaveLength(2);
+    expect(combineRecipients(null, "", intl)).toEqual({ recipients: [], skipped: [], tooMany: false });
+  });
+
+  it("the 5,000 cap covers the file and the typed numbers together", () => {
+    const rows = Array.from({ length: MAX_RECIPIENTS - 1 }, (_, i) => [`010${String(i).padStart(8, "0")}`]);
+    const file = { table: { headers: ["phone"], rows }, cols: { phone: 0, name: null } };
+    expect(combineRecipients(file, "01112345678", intl)).toMatchObject({ tooMany: false });
+    expect(combineRecipients(file, "01112345678", intl).recipients).toHaveLength(MAX_RECIPIENTS);
+    const over = combineRecipients(file, "01112345678\n01212345678", intl);
+    expect(over.recipients).toHaveLength(MAX_RECIPIENTS + 1);
+    expect(over.tooMany).toBe(true);
+    // A duplicate of a file number doesn't count toward the cap.
+    expect(combineRecipients(file, "01112345678\n01000000000", intl).tooMany).toBe(false);
   });
 });
