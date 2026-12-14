@@ -22,7 +22,7 @@ import { formatError } from "@/i18n/format-error";
 import { useI18n } from "@/i18n/I18nProvider";
 import { interpolate } from "@/i18n/interpolate";
 import { localName } from "@/i18n/local-name";
-import { playTone, type ToneKind } from "@/lib/attendance/sounds";
+import { playTone, unlockOnGesture, type ToneKind } from "@/lib/attendance/sounds";
 import type { ErrorPayload } from "@/lib/errors";
 import type { Register, RegisterCounts, RegisterRow } from "@/server/attendance/board";
 import type { ScanResult } from "@/server/attendance/marks";
@@ -98,6 +98,42 @@ export function withRow(reg: Register, row: RegisterRow): Register {
     ? reg.rows.map((r) => (r.studentId === row.studentId ? row : r))
     : [...reg.rows, row].sort(byName);
   return { ...reg, rows, counts: countRows(rows) };
+}
+
+/** Roles whose own keys (typeahead, Space to pick) belong to them, and the containers of such items. */
+const KEEPS_KEYS = new Set(["menuitem", "menuitemcheckbox", "menuitemradio", "option", "menu", "menubar", "listbox"]);
+const FIELD_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
+
+type FocusedLike = Pick<Element, "tagName" | "getAttribute"> & {
+  isContentEditable?: boolean;
+  parentElement: FocusedLike | null;
+};
+
+/**
+ * Whether a keydown on the take screen should move focus to the scan field (so a desk scan
+ * typed while a button has focus lands in the field). Only single characters other than Space,
+ * with no Ctrl, Cmd or Alt: Space presses the focused button, and Enter and other named keys
+ * keep their meaning. Never while a dialog is open, in a field, on a menu item or option, inside
+ * an open menu or listbox, or on the trigger of an open menu (its typeahead).
+ */
+export function sendsKeyToScan(
+  e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey">,
+  focused: Element | null,
+  dialogOpen: boolean,
+): boolean {
+  if (e.key.length !== 1 || e.key === " " || e.ctrlKey || e.metaKey || e.altKey) return false;
+  if (dialogOpen) return false;
+  const el = focused as FocusedLike | null;
+  if (!el) return true;
+  if (FIELD_TAGS.has(el.tagName.toUpperCase()) || el.isContentEditable) return false;
+  if (el.getAttribute("aria-expanded") === "true" && (el.getAttribute("aria-haspopup") ?? "false") !== "false") {
+    return false;
+  }
+  for (let node: FocusedLike | null = el; node; node = node.parentElement) {
+    const role = node.getAttribute("role");
+    if (role && KEEPS_KEYS.has(role)) return false;
+  }
+  return true;
 }
 
 function readMuted(): boolean {
@@ -443,28 +479,23 @@ export function TakeScreen({
 
   // The desk scanner types into whatever has focus. After a click (a row's button, the mute
   // toggle) the next card's keys are sent back to the scan field, so its Enter never presses
-  // the button. Never while a dialog (the camera, the close confirm) is open.
+  // the button (see `sendsKeyToScan` for when they are not).
   const scanBox = useRef<HTMLDivElement>(null);
   const refocus = () => scanBox.current?.querySelector("input")?.focus();
   useEffect(() => {
     if (!canScan) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey) return;
-      const el = document.activeElement;
-      if (
-        el instanceof HTMLInputElement ||
-        el instanceof HTMLTextAreaElement ||
-        el instanceof HTMLSelectElement ||
-        (el instanceof HTMLElement && el.isContentEditable)
-      ) {
-        return;
-      }
-      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      const dialogOpen = document.querySelector('[role="dialog"], [role="alertdialog"]') !== null;
+      if (!sendsKeyToScan(e, document.activeElement, dialogOpen)) return;
       scanBox.current?.querySelector("input")?.focus();
     };
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
   }, [canScan]);
+
+  // Safari starts Web Audio only inside a gesture: unlock it on the screen's first key or
+  // click, not when the scan's answer comes back.
+  useEffect(() => unlockOnGesture(document), []);
 
   useEffect(() => {
     if (closed) return;

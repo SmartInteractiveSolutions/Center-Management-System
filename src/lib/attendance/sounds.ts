@@ -8,7 +8,11 @@ type AudioContextCtor = new () => AudioContext;
 
 let context: AudioContext | null = null;
 
-/** The page's one audio context, made on first use (after a scan, so after a user gesture). */
+/**
+ * The page's one audio context, made on first use and resumed if suspended. Safari starts it
+ * only inside a user gesture, so the take screen calls `unlockAudio` from its first keydown or
+ * pointerdown (`unlockOnGesture`); a tone after a scan's round trip is no longer in the gesture.
+ */
 function audio(): AudioContext | null {
   if (typeof window === "undefined") return null;
   if (!context) {
@@ -19,6 +23,32 @@ function audio(): AudioContext | null {
   }
   if (context.state === "suspended") void context.resume().catch(() => undefined);
   return context;
+}
+
+/** Creates or resumes the audio context; call it inside a user gesture. Never throws. */
+export function unlockAudio(): void {
+  try {
+    audio();
+  } catch {
+    // Sound is a nicety.
+  }
+}
+
+const GESTURES = ["keydown", "pointerdown"] as const;
+
+/**
+ * Unlocks audio on every keydown and pointerdown on `target` (capture phase), synchronously in
+ * the event, so Safari counts it as the gesture. A running context is left alone; one Safari
+ * suspended again is resumed by the next gesture. Returns the function that stops listening.
+ */
+export function unlockOnGesture(target: EventTarget): () => void {
+  const onGesture = () => unlockAudio();
+  // The options object, not `true`: Node's EventTarget ignores a boolean on remove.
+  const options = { capture: true };
+  for (const type of GESTURES) target.addEventListener(type, onGesture, options);
+  return () => {
+    for (const type of GESTURES) target.removeEventListener(type, onGesture, options);
+  };
 }
 
 /** One tone from `at` (seconds, context time), sliding from `from` to `to` Hz. */

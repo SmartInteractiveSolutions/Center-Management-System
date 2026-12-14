@@ -3,12 +3,14 @@
 import Link from "next/link";
 import { Fragment, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { fill } from "@/i18n/fill";
+import { StudentAttendanceTab } from "@/components/attendance/StudentAttendanceTab";
 import { Badge } from "@/components/ui/badge";
 import { localizePath } from "@/i18n/config";
 import { formatDate } from "@/i18n/format";
 import { useI18n } from "@/i18n/I18nProvider";
 import { localName } from "@/i18n/local-name";
 import { cn } from "@/lib/utils";
+import type { StudentAttendance } from "@/server/attendance/history";
 import type { BranchGroupOption, HistoryEntry, LevelOption, StudentDetail } from "@/server/students/student-reads";
 import { CardsAndLogins } from "./CardsAndLogins";
 import { HeaderActions } from "./HeaderActions";
@@ -16,8 +18,9 @@ import { HistoryTab } from "./HistoryTab";
 import { StudentEnrollments } from "./StudentEnrollments";
 
 // The student profile (spec §8.2): the header (name, ID, level, status, «تعديل» and a ⋯ menu),
-// then the tabs: البيانات, المجموعات, الكارت والدخول, السجل, and المدفوعات, الحضور and
-// الدرجات, which are disabled and marked «قريباً» until their stages are built.
+// then the tabs: البيانات, المجموعات, الكارت والدخول, السجل, الحضور (with `attendance.view`,
+// spec 2026-12-14-attendance-design §5.3), and المدفوعات and الدرجات, which are disabled and
+// marked «قريباً» until their stages are built.
 
 /** What the actor may do here; the services check again. */
 export type ProfilePermissions = {
@@ -205,11 +208,13 @@ function DetailsTab({
 
 /**
  * The whole profile. `options` (the student's branch's levels and groups) is null without
- * `students.edit`; `showBranch` names the branch in "All branches".
+ * `students.edit`; `attendance` is null (no «الحضور» tab) without `attendance.view`;
+ * `showBranch` names the branch in "All branches".
  */
 export function StudentProfile({
   student,
   history,
+  attendance = null,
   options,
   permissions,
   showBranch,
@@ -217,6 +222,8 @@ export function StudentProfile({
 }: {
   student: StudentDetail;
   history: HistoryEntry[];
+  /** The student's attendance history; null (or left out) without `attendance.view`. */
+  attendance?: StudentAttendance | null;
   options: { levels: LevelOption[]; groups: BranchGroupOption[] } | null;
   permissions: ProfilePermissions;
   showBranch: boolean;
@@ -308,8 +315,10 @@ export function StudentProfile({
             ),
           },
           { key: "history", label: s.tabHistory, panel: <HistoryTab history={history} /> },
+          ...(attendance
+            ? [{ key: "attendance", label: s.tabAttendance, panel: <StudentAttendanceTab history={attendance} /> }]
+            : []),
           { key: "payments", label: s.tabPayments, soon: true },
-          { key: "attendance", label: s.tabAttendance, soon: true },
           { key: "grades", label: s.tabGrades, soon: true },
         ]}
       />

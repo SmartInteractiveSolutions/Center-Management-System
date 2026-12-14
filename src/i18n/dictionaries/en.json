@@ -457,6 +457,8 @@
       "tabsLabel": "Group sections",
       "detailsTab": "Details",
       "rosterTab": "Students",
+      "sessionsTab": "Sessions",
+      "takeAttendance": "Take attendance",
       "rosterTitle": "Students in this group",
       "rosterEmpty": "No students in this group yet.",
       "occupancy": "{enrolled} students, room for {capacity}",
@@ -485,7 +487,7 @@
       "endTitle": "Take this student out of the group?",
       "endBody": "{name}'s place in this group ends today, or on its first day if it hasn't started yet.",
       "stoppedNoAdd": "This group is stopped, so it can't take new students.",
-      "soon": "Attendance and exams — soon"
+      "soon": "Exams — soon"
     },
     "roles": {
       "developer": "Developer",
@@ -1221,7 +1223,18 @@
       "reopen": "Reopen the session",
       "reopened": "The session is open again.",
       "staleOpen": "This session is from an earlier day and still open. It closes on its own tonight, or close it now.",
-      "autoRefresh": "The register updates by itself."
+      "autoRefresh": "The register updates by itself.",
+      "history": {
+        "title": "Attendance record",
+        "empty": "No attendance recorded for this student yet.",
+        "countsLabel": "Attendance totals",
+        "guest": "Guest",
+        "sessionsTitle": "The group's sessions",
+        "sessionsEmpty": "This group has no sessions yet.",
+        "open": "Open",
+        "closed": "Closed",
+        "openRegister": "Open the register of {date}"
+      }
     }
   },
   "cardArtwork": {

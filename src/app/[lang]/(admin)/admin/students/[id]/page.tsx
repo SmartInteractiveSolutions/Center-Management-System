@@ -9,6 +9,7 @@ import { DEFAULT_LOCALE, isLocale, localizePath } from "@/i18n/config";
 import { currentLocale } from "@/i18n/current-locale";
 import { getDictionary } from "@/i18n/get-dictionary";
 import { can } from "@/lib/permissions";
+import { studentAttendance } from "@/server/attendance/history";
 import { guardPage, loadOrNull } from "@/server/guard";
 import { studentBranchOptions, studentHistory } from "@/server/students/student-reads";
 import { retiredCardCode } from "@/lib/retired-card";
@@ -23,8 +24,9 @@ export async function generateMetadata({ params }: Pick<Props, "params">): Promi
 }
 
 /**
- * The student profile (spec §8.2): header, tabs, the lost card and the logins. The shell is
- * static; the id is read under Suspense (see layout).
+ * The student profile (spec §8.2): header, tabs, the lost card and the logins; with
+ * `attendance.view`, the «الحضور» tab. The shell is static; the id is read under Suspense
+ * (see layout), so no attendance table is read at build time.
  */
 export default function StudentPage({ params, searchParams }: Pick<Props, "params" | "searchParams">) {
   return (
@@ -46,8 +48,9 @@ async function Student({ params, searchParams }: Pick<Props, "params" | "searchP
   if (!student) return <AdminNotFound />;
 
   const canEdit = can(actor, "students.edit");
-  const [history, options, locale] = await Promise.all([
+  const [history, attendance, options, locale] = await Promise.all([
     studentHistory(db, actor, scope, student.id),
+    can(actor, "attendance.view") ? studentAttendance(db, actor, scope, student.id) : null,
     canEdit ? studentBranchOptions(db, actor, scope, student.centerId) : null,
     currentLocale(),
   ]);
@@ -67,6 +70,7 @@ async function Student({ params, searchParams }: Pick<Props, "params" | "searchP
       <StudentProfile
         student={student}
         history={history}
+        attendance={attendance}
         options={options}
         permissions={{
           edit: canEdit,

@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 type Tab = { key: string; label: string; panel: ReactNode };
 
 /**
- * The group page's tabs (details, students). Every panel stays mounted, so a form keeps
+ * The group page's tabs (details, students, sessions). Every panel stays mounted, so a form keeps
  * what was typed when switching; arrow keys, Home and End move between tabs.
  */
 export function GroupTabs({ label, tabs }: { label: string; tabs: Tab[] }) {

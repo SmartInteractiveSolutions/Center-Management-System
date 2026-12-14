@@ -19,7 +19,7 @@ const h = vi.hoisted(() => ({
 vi.mock("server-only", () => ({}));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }) }));
-vi.mock("@/lib/attendance/sounds", () => ({ playTone: vi.fn() }));
+vi.mock("@/lib/attendance/sounds", () => ({ playTone: vi.fn(), unlockOnGesture: vi.fn(() => () => undefined) }));
 vi.mock("@/app/[lang]/(admin)/admin/attendance/actions", () => ({
   openSessionAction: vi.fn(),
   scanAction: vi.fn(),
@@ -88,7 +88,7 @@ vi.mock("@/components/forms/ConfirmDialog", async () => {
 });
 
 import * as actions from "@/app/[lang]/(admin)/admin/attendance/actions";
-import { MUTED_KEY, ScanBanner, TakeScreen } from "@/components/attendance/TakeScreen";
+import { MUTED_KEY, ScanBanner, TakeScreen, sendsKeyToScan } from "@/components/attendance/TakeScreen";
 import { playTone } from "@/lib/attendance/sounds";
 
 const SESSION = "11111111-1111-4111-8111-111111111111";
@@ -236,6 +236,69 @@ describe("ScanBanner", () => {
     const html = banner({ kind: "closed" });
     expect(html).toMatch(/data-tone="refused"/);
     expect(html).toContain(a.banner.closed);
+  });
+});
+
+describe("sendsKeyToScan", () => {
+  // A stand-in for the focused element: its tag, its attributes and its parent.
+  type Fake = {
+    tagName: string;
+    isContentEditable: boolean;
+    getAttribute: (n: string) => string | null;
+    parentElement: Fake | null;
+  };
+  const el = (tag: string, attrs: Record<string, string> = {}, parent: Fake | null = null): Fake => ({
+    tagName: tag.toUpperCase(),
+    isContentEditable: attrs.contenteditable === "true",
+    getAttribute: (n) => attrs[n] ?? null,
+    parentElement: parent,
+  });
+  const key = (k: string, mods: Partial<Record<"ctrlKey" | "metaKey" | "altKey", boolean>> = {}) => ({
+    key: k,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    ...mods,
+  });
+  const send = (k: ReturnType<typeof key>, focused: Fake | null, dialogOpen = false) =>
+    sendsKeyToScan(k, focused as unknown as Element | null, dialogOpen);
+  const btn = el("button", {}, el("div"));
+
+  it("sends a card's characters from a button (after a click) or from nowhere", () => {
+    expect(send(key("M"), btn)).toBe(true);
+    expect(send(key("1"), btn)).toBe(true);
+    expect(send(key("-"), null)).toBe(true);
+  });
+
+  it("never the Space key: it presses the focused button", () => {
+    expect(send(key(" "), btn)).toBe(false);
+  });
+
+  it("leaves Enter and other named keys alone, as before", () => {
+    expect(send(key("Enter"), btn)).toBe(false);
+    expect(send(key("Tab"), btn)).toBe(false);
+  });
+
+  it("never with a modifier, in a field, or while a dialog is open", () => {
+    expect(send(key("c", { ctrlKey: true }), btn)).toBe(false);
+    expect(send(key("M"), el("input"))).toBe(false);
+    expect(send(key("M"), el("textarea"))).toBe(false);
+    expect(send(key("M"), el("select"))).toBe(false);
+    expect(send(key("M"), el("div", { contenteditable: "true" }))).toBe(false);
+    expect(send(key("M"), btn, true)).toBe(false);
+  });
+
+  it("never from a menu item or an option, or from inside an open menu or listbox", () => {
+    for (const role of ["menuitem", "menuitemcheckbox", "menuitemradio", "option"]) {
+      expect(send(key("M"), el("div", { role })), role).toBe(false);
+    }
+    const menu = el("div", { role: "menu" });
+    expect(send(key("M"), el("span", {}, el("div", {}, menu)))).toBe(false);
+    const listbox = el("ul", { role: "listbox" });
+    expect(send(key("M"), el("li", {}, listbox))).toBe(false);
+    // The trigger of an open menu (typeahead goes to the menu).
+    expect(send(key("M"), el("button", { "aria-haspopup": "menu", "aria-expanded": "true" }))).toBe(false);
+    expect(send(key("M"), el("button", { "aria-haspopup": "menu", "aria-expanded": "false" }))).toBe(true);
   });
 });
 

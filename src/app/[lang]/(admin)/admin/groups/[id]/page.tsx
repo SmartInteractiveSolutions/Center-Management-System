@@ -3,6 +3,7 @@ import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { Suspense } from "react";
 import { AdminNotFound } from "@/components/AdminNotFound";
+import { GroupSessionsTab, TakeAttendanceButton } from "@/components/attendance/GroupSessionsTab";
 import { CapacityBadge } from "@/components/groups/CapacityBadge";
 import { GroupRoster } from "@/components/groups/GroupRoster";
 import { GroupStatusButton } from "@/components/groups/GroupStatusButton";
@@ -19,6 +20,7 @@ import { interpolate } from "@/i18n/interpolate";
 import { localName } from "@/i18n/local-name";
 import { formatMoneyPiasters } from "@/lib/money";
 import { can } from "@/lib/permissions";
+import { groupSessions } from "@/server/attendance/history";
 import { guardPage, loadOrNull, parseId } from "@/server/guard";
 import { getGroup } from "@/server/setup/groups";
 import { groupOccupancy, groupRoster } from "@/server/students/enrollments";
@@ -33,7 +35,9 @@ export async function generateMetadata({ params }: Pick<Props, "params">): Promi
 
 /**
  * One group with its pauses and how full its room is; with `students.view`, a «الطلاب» tab
- * holds the roster. The shell is static; the id is read under Suspense (see layout).
+ * holds the roster; with `attendance.view`, a «الحصص» tab lists its sessions; with
+ * `attendance.add`, «خد الغياب» opens today's session. The shell is static; the id is read
+ * under Suspense (see layout), so no attendance table is read at build time.
  */
 export default function GroupPage({ params }: Pick<Props, "params">) {
   return (
@@ -57,10 +61,13 @@ async function Group({ params }: Pick<Props, "params">) {
   const s = (await getDictionary(locale)).client.groups;
   const canEdit = can(actor, "groups.edit");
   const canSeeStudents = can(actor, "students.view");
+  // «خد الغياب» opens today's session: an active group, in a one-branch scope (writes need one).
+  const canTake = can(actor, "attendance.add") && group.active && scope.kind === "one";
   const title = localName(group.subject, locale);
-  const [occupancyMap, roster] = await Promise.all([
+  const [occupancyMap, roster, sessions] = await Promise.all([
     groupOccupancy(db, scope, [group.id]),
     canSeeStudents ? groupRoster(db, actor, scope, group.id) : null,
+    can(actor, "attendance.view") ? groupSessions(db, actor, scope, group.id) : null,
   ]);
   const occupancy = occupancyMap.get(group.id) ?? { enrolled: 0, capacity: group.room.capacity };
 
@@ -71,6 +78,7 @@ async function Group({ params }: Pick<Props, "params">) {
       </h1>
       <Badge variant={group.active ? "default" : "secondary"}>{group.active ? s.active : s.inactive}</Badge>
       {group.showOnWebsite && <Badge variant="secondary">{s.onWebsite}</Badge>}
+      {canTake && <TakeAttendanceButton groupId={group.id} />}
     </div>
   );
 
@@ -131,6 +139,29 @@ async function Group({ params }: Pick<Props, "params">) {
     </>
   );
 
+  const tabs = [
+    { key: "details", label: s.detailsTab, panel: details },
+    ...(roster
+      ? [
+          {
+            key: "students",
+            label: s.rosterTab,
+            panel: (
+              <GroupRoster
+                groupId={group.id}
+                groupFee={group.monthlyFee}
+                groupActive={group.active}
+                rows={roster}
+                occupancy={occupancy}
+                canEdit={can(actor, "students.edit")}
+              />
+            ),
+          },
+        ]
+      : []),
+    ...(sessions ? [{ key: "sessions", label: s.sessionsTab, panel: <GroupSessionsTab sessions={sessions} /> }] : []),
+  ];
+
   return (
     <>
       <Link
@@ -143,30 +174,7 @@ async function Group({ params }: Pick<Props, "params">) {
 
       {header}
 
-      {roster ? (
-        <GroupTabs
-          label={s.tabsLabel}
-          tabs={[
-            { key: "details", label: s.detailsTab, panel: details },
-            {
-              key: "students",
-              label: s.rosterTab,
-              panel: (
-                <GroupRoster
-                  groupId={group.id}
-                  groupFee={group.monthlyFee}
-                  groupActive={group.active}
-                  rows={roster}
-                  occupancy={occupancy}
-                  canEdit={can(actor, "students.edit")}
-                />
-              ),
-            },
-          ]}
-        />
-      ) : (
-        details
-      )}
+      {tabs.length > 1 ? <GroupTabs label={s.tabsLabel} tabs={tabs} /> : details}
     </>
   );
 }
