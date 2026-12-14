@@ -24,10 +24,6 @@ const PER_MINUTE_DEFAULT = 10;
 
 type Field = "instanceId" | "token" | "perMinute";
 
-/**
- * A branch's «واتساب» settings: instance ID, token (write-only: never filled in, blank keeps
- * the saved one), messages a minute; save, test the saved connection, disconnect.
- */
 export function WhatsAppConnectionForm({
   centerId,
   connection,
@@ -38,19 +34,24 @@ export function WhatsAppConnectionForm({
   const { t, locale } = useI18n();
   const w = t.branches.whatsapp;
   const uid = useId();
-  // Controlled, so a failed save keeps what was typed. The token always starts empty, and
-  // empties again once saved.
   const [instanceId, setInstanceId] = useState(connection?.instanceId ?? "");
   const [token, setToken] = useState("");
-  const [perMinute, setPerMinute] = useState(String(connection?.perMinute ?? PER_MINUTE_DEFAULT));
-  const [state, formAction] = useActionState<ActionResult<unknown> | null, FormData>(async (prev, form) => {
+  const [perMinute, setPerMinute] = useState(
+    String(connection?.perMinute ?? PER_MINUTE_DEFAULT),
+  );
+  const [state, formAction] = useActionState<
+    ActionResult<unknown> | null,
+    FormData
+  >(async (prev, form) => {
     const res = await saveWhatsAppConnectionAction(centerId, prev, form);
     if (res.ok) setToken("");
     return res;
   }, null);
   useResultToast(state);
 
-  const [disconnectResult, setDisconnectResult] = useState<ActionResult | null>(null);
+  const [disconnectResult, setDisconnectResult] = useState<ActionResult | null>(
+    null,
+  );
   useResultToast(disconnectResult, w.disconnected);
   const [pending, start] = useTransition();
 
@@ -72,15 +73,22 @@ export function WhatsAppConnectionForm({
       }
     });
 
-  const invalid = (name: Field) => !!state && !state.ok && !!state.fieldErrors?.[name];
+  const invalid = (name: Field) =>
+    !!state && !state.ok && !!state.fieldErrors?.[name];
   const describe = (name: Field, hint: boolean) =>
-    [invalid(name) ? fieldErrorId(name) : null, hint ? `${uid}-${name}-hint` : null].filter(Boolean).join(" ") ||
-    undefined;
+    [
+      invalid(name) ? fieldErrorId(name) : null,
+      hint ? `${uid}-${name}-hint` : null,
+    ]
+      .filter(Boolean)
+      .join(" ") || undefined;
 
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant={connection ? "default" : "secondary"}>{connection ? w.connected : w.notConnected}</Badge>
+        <Badge variant={connection ? "default" : "secondary"}>
+          {connection ? w.connected : w.notConnected}
+        </Badge>
         <p className="text-sm text-muted-foreground">{w.intro}</p>
       </div>
       <form action={formAction} className="grid gap-4">
@@ -100,7 +108,10 @@ export function WhatsAppConnectionForm({
             autoComplete="off"
             spellCheck={false}
           />
-          <p id={`${uid}-instanceId-hint`} className="text-xs text-muted-foreground">
+          <p
+            id={`${uid}-instanceId-hint`}
+            className="text-xs text-muted-foreground"
+          >
             {w.instanceIdHint}
           </p>
           <FieldError result={state} name="instanceId" />
@@ -147,7 +158,10 @@ export function WhatsAppConnectionForm({
             aria-invalid={invalid("perMinute") || undefined}
             aria-describedby={describe("perMinute", true)}
           />
-          <p id={`${uid}-perMinute-hint`} className="text-xs text-muted-foreground">
+          <p
+            id={`${uid}-perMinute-hint`}
+            className="text-xs text-muted-foreground"
+          >
             {w.perMinuteHint}
           </p>
           <FieldError result={state} name="perMinute" />
@@ -156,7 +170,12 @@ export function WhatsAppConnectionForm({
           <SubmitButton>{w.save}</SubmitButton>
           {connection && (
             <>
-              <Button type="button" variant="outline" disabled={pending} onClick={test}>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pending}
+                onClick={test}
+              >
                 {w.test}
               </Button>
               <ConfirmDialog
