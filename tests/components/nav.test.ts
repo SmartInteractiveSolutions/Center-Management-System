@@ -19,9 +19,10 @@ const keys = (groups: ReturnType<typeof visibleNav>) =>
   groups.flatMap((g) => g.items.map((i) => i.key));
 
 describe("visibleNav with the real NAV_GROUPS", () => {
-  it("developer and owner see all 20 items; exactly the twelve built ones plus the dashboard have soon: false", () => {
+  it("developer and owner see all 20 items; exactly the thirteen built ones plus the dashboard have soon: false", () => {
     const built = [
       "dashboard",
+      "attendance",
       "students",
       "parents",
       "teachers",
@@ -39,7 +40,7 @@ describe("visibleNav with the real NAV_GROUPS", () => {
       const items = visibleNav(holder(role)).flatMap((g) => g.items);
       expect(items).toHaveLength(20);
       for (const i of items) expect(i.soon, i.key).toBe(!built.includes(i.key));
-      expect(items.filter((i) => !i.soon)).toHaveLength(13);
+      expect(items.filter((i) => !i.soon)).toHaveLength(14);
     }
   });
 
@@ -80,6 +81,7 @@ describe("visibleNav with the real NAV_GROUPS", () => {
       const i = items.find((x) => x.key === k)!;
       return [i.href, i.icon, i.built];
     };
+    expect(pick("attendance")).toEqual(["/admin/attendance", "ClipboardCheck", true]);
     expect(pick("students")).toEqual(["/admin/students", "GraduationCap", true]);
     expect(pick("parents")).toEqual(["/admin/parents", "Users", true]);
     expect(pick("teachers")).toEqual(["/admin/teachers", "UserRoundPen", true]);
@@ -94,9 +96,10 @@ describe("visibleNav with the real NAV_GROUPS", () => {
     expect(pick("settings")).toEqual(["/admin/settings", "Settings", true]);
   });
 
-  it("a manager sees dashboard, students, parents, teachers, staff, groups, rooms, campaigns, permission sets, cards, new term and settings, and not branches", () => {
+  it("a manager sees dashboard, attendance, students, parents, teachers, staff, groups, rooms, campaigns, permission sets, cards, new term and settings, and not branches", () => {
     expect(keys(visibleNav(holder("manager")))).toEqual([
       "dashboard",
+      "attendance",
       "students",
       "parents",
       "teachers",
@@ -118,7 +121,13 @@ describe("visibleNav with the real NAV_GROUPS", () => {
   it("staff with attendance.add don't see groups, rooms, teachers, settings or staff", () => {
     const k = keys(visibleNav(holder("staff", ["attendance.add"])));
     for (const x of ["groups", "rooms", "teachers", "settings", "staff"]) expect(k).not.toContain(x);
-    expect(k).toEqual(["dashboard"]);
+    expect(k).toEqual(["dashboard", "attendance"]);
+  });
+
+  it("attendance shows for attendance.add or attendance.view, not for attendance.edit alone", () => {
+    expect(keys(visibleNav(holder("staff", ["attendance.view"])))).toEqual(["dashboard", "attendance"]);
+    expect(keys(visibleNav(holder("staff", ["attendance.add"])))).toEqual(["dashboard", "attendance"]);
+    expect(keys(visibleNav(holder("staff", ["attendance.edit"])))).toEqual(["dashboard"]);
   });
 
   it("student and parent see nothing", () => {
@@ -171,6 +180,7 @@ describe("visibleNav with every item built", () => {
   it("the daily, finance and log items follow their new cells", () => {
     const cases: [Permission, string[]][] = [
       ["attendance.add", ["attendance"]],
+      ["attendance.view", ["attendance"]],
       ["payments.add", ["collectPayment"]],
       ["groups.view", ["todaySchedule", "groups"]],
       ["payments.view", ["payments"]],
@@ -203,11 +213,11 @@ describe("visibleNav with every item built", () => {
 describe("isSoonHref", () => {
   it("is true for non-built pages", () => {
     expect(isSoonHref("/admin/payments")).toBe(true);
-    expect(isSoonHref("/admin/attendance")).toBe(true);
   });
   it("is false for built and unknown pages, with exact matching", () => {
     expect(isSoonHref("/admin/account/password")).toBe(false);
     expect(isSoonHref("/admin/rooms")).toBe(false);
+    expect(isSoonHref("/admin/attendance")).toBe(false);
     expect(isSoonHref("/admin")).toBe(false);
     expect(isSoonHref("/admin/nope")).toBe(false);
     expect(isSoonHref("/admin/rooms/x")).toBe(false);

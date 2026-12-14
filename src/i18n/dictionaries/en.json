@@ -22,7 +22,8 @@
       "parents": "Parents",
       "newTerm": "New term",
       "siteLinks": "Saqr Center links",
-      "campaigns": "Campaigns"
+      "campaigns": "Campaigns",
+      "attendance": "Attendance"
     },
     "descriptions": {
       "home": "Saqr Educational Center: great teachers, clear schedules, and a branch near you.",
@@ -1147,6 +1148,80 @@
       "pageOf": "Page {page} of {pages}",
       "prev": "Previous",
       "next": "Next"
+    },
+    "attendance": {
+      "title": "Attendance",
+      "intro": "Pick a group, start the session and scan the students' cards.",
+      "chooseBranch": "Choose a branch at the top to take attendance.",
+      "chooseBranchSession": "Choose this session's branch at the top to mark it.",
+      "onNow": "On now",
+      "today": "Today's groups",
+      "todayEmpty": "No groups meet today.",
+      "others": "Other groups",
+      "othersHint": "Groups that don't meet today, for a make-up session.",
+      "start": "Start the session",
+      "continue": "Continue the session",
+      "view": "View the register",
+      "notStarted": "Not started",
+      "stateOpen": "Open · {present} of {roster} present",
+      "stateClosed": "Closed · {present} present · {absent} absent",
+      "paused": "Paused this month",
+      "room": "Room",
+      "back": "Back to attendance",
+      "scanLabel": "Scan a card",
+      "scanHint": "Use the desk scanner, or type the code and press Enter.",
+      "counts": {
+        "present": "Present",
+        "late": "Late",
+        "guests": "Guests",
+        "notYet": "Not here yet",
+        "absent": "Absent"
+      },
+      "mute": "Mute sounds",
+      "unmute": "Turn sounds on",
+      "banner": {
+        "present": "{name} · present",
+        "late": "{name} · late ({time})",
+        "guest": "{name} · added as a guest",
+        "guestLate": "{name} · added as a late guest ({time})",
+        "already": "{name} is already marked {status} at {time}",
+        "notInGroup": "{name} isn't in this group",
+        "closed": "This session is closed; nothing can be marked.",
+        "owner": "This card belongs to {name}",
+        "currentCode": "Current card: {code}"
+      },
+      "addGuest": "Add as a guest",
+      "refused": {
+        "invalid": "That's not a card code",
+        "otherBranch": "This card isn't this branch's",
+        "unknown": "This code isn't registered",
+        "blank": "This card is new and isn't registered to anyone yet",
+        "lost": "This card was cancelled because it was lost",
+        "term": "This card was cancelled in the end-of-term clean-up",
+        "deleted": "This student was deleted",
+        "inactive": "This student is inactive"
+      },
+      "status": {
+        "present": "Present",
+        "late": "Late",
+        "excused": "Excused",
+        "absent": "Absent"
+      },
+      "presentList": "Present",
+      "notYet": "Not here yet",
+      "absentList": "Absent and excused",
+      "guests": "Guests",
+      "emptyList": "No one here.",
+      "close": "Close the session",
+      "closeTitle": "Close the session?",
+      "closeBody": "Everyone not here yet will be marked absent: {count} students.",
+      "closedToast": "Session closed · {count} marked absent",
+      "closedNote": "This session is closed.",
+      "closedAuto": "Closed automatically",
+      "reopen": "Reopen the session",
+      "reopened": "The session is open again.",
+      "staleOpen": "This session is from an earlier day and still open. It closes on its own tonight, or close it now.",
+      "autoRefresh": "The register updates by itself."
     }
   },
   "cardArtwork": {
