@@ -99,6 +99,13 @@
       "when": 1797190150078,
       "tag": "0013_campaign_numbers_and_attachments",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797206072621,
+      "tag": "0014_attendance",
+      "breakpoints": true
     }
   ]
 }
