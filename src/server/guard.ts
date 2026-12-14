@@ -64,9 +64,12 @@ export async function runAction<T>(fn: () => Promise<T>): Promise<ActionResult<T
 }
 
 /**
- * Like `runAction` for read-only actions (lookups, data for the browser): the same error
- * mapping, but it never revalidates, so a desk scan doesn't re-render the admin page.
- * Every later action that only reads should use this.
+ * Like `runAction` but it never revalidates: the same error mapping, no re-render of the
+ * admin page. Use it for read-only actions (lookups, data for the browser), and for writes
+ * whose screen keeps its own state and must not re-render, such as the attendance take
+ * screen's scan, guest and mark actions (`scanAction`, `addGuestAction`, `setMarkAction`):
+ * re-rendering the page on every scan would slow the desk down. Every later action that only
+ * reads should use this.
  */
 export async function runQuery<T>(fn: () => Promise<T>): Promise<ActionResult<T>> {
   try {

@@ -154,16 +154,29 @@ describe.each(["ar", "en"] as const)("StudentProfile (%s)", (locale) => {
   it("StudentProfile shows the soon tabs disabled, IDs in <bdi>, and hides actions without permission", () => {
     const html = render(locale);
     const tabList = tabs(html);
+    // No attendance history passed (no attendance.view): no «الحضور» tab.
     expect(tabList.map(([label]) => label.replace(/<[^>]+>/g, ""))).toEqual([
       t.tabDetails,
       t.tabGroups,
       t.tabCard,
       t.tabHistory,
       `${t.tabPayments}${t.soon}`,
-      `${t.tabAttendance}${t.soon}`,
       `${t.tabGrades}${t.soon}`,
     ]);
-    expect(tabList.map(([, disabled]) => disabled)).toEqual([false, false, false, false, true, true, true]);
+    expect(tabList.map(([, disabled]) => disabled)).toEqual([false, false, false, false, true, true]);
+    const withAttendance = tabs(
+      render(locale, { attendance: { rows: [], counts: { present: 0, late: 0, absent: 0, excused: 0 } } }),
+    );
+    expect(withAttendance.map(([label]) => label.replace(/<[^>]+>/g, ""))).toEqual([
+      t.tabDetails,
+      t.tabGroups,
+      t.tabCard,
+      t.tabHistory,
+      t.tabAttendance,
+      `${t.tabPayments}${t.soon}`,
+      `${t.tabGrades}${t.soon}`,
+    ]);
+    expect(withAttendance.map(([, disabled]) => disabled)).toEqual([false, false, false, false, false, true, true]);
 
     // User data in <bdi>: the name, the IDs (the header's, a sibling's, the cards'), the username.
     expect(html).toContain("<bdi>يوسف أحمد علي</bdi>");

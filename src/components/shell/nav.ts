@@ -74,7 +74,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
   {
     key: "daily",
     items: [
-      { key: "attendance", href: "/admin/attendance", icon: "ClipboardCheck", anyOf: ["attendance.add"], built: false },
+      { key: "attendance", href: "/admin/attendance", icon: "ClipboardCheck", anyOf: ["attendance.add", "attendance.view"], built: true },
       { key: "collectPayment", href: "/admin/payments/collect", icon: "Wallet", anyOf: ["payments.add"], built: false },
       { key: "todaySchedule", href: "/admin/schedule", icon: "CalendarClock", anyOf: ["groups.view"], built: false },
     ],

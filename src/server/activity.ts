@@ -78,7 +78,13 @@ export type ActivityAction =
   | "campaign.autoPause"
   | "campaign.cancel"
   | "campaign.delete"
-  | "campaign.test";
+  | "campaign.test"
+  | "attendance.open"
+  | "attendance.close"
+  | "attendance.reopen"
+  | "attendance.autoClose"
+  | "attendance.guest"
+  | "attendance.change";
 
 export type ActivityEntry = {
   actor: Actor | null;
