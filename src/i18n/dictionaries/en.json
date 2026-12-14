@@ -198,7 +198,8 @@
       "whatsAppSendFailed": "WhatsApp refused the message: {message}",
       "tooManyTests": "This branch has sent its messages for this minute. Wait a minute and try again.",
       "tooManyAttachments": "A campaign takes up to {max} attachments.",
-      "mediaInvalid": "The attachment isn't accepted. Upload it again."
+      "mediaInvalid": "The attachment isn't accepted. Upload it again.",
+      "reopenPastDay": "This session is from an earlier day, so it can't be reopened."
     },
     "forms": {
       "saving": "Saving…",
