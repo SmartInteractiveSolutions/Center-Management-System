@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, isNull, lt, lte, or } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, lt, lte, or } from "drizzle-orm";
 import { attendance, classSessions, enrollments, groups, students } from "@/db/schema";
 import type { Db, Executor } from "@/db/types";
 import { cairoDate } from "@/lib/cairo-today";
@@ -20,10 +20,11 @@ export type RosterStudent = { studentId: string; name: string; code: string };
 type LockedSession = { id: string; centerId: string; groupId: string; date: string; closedAt: Date | null };
 
 /**
- * Who is expected in a group's session on `date` (§5.2): enrolment open on that date
- * (`start_date <= date`, `end_date` null or `>= date`), student active, not deleted, not hidden
- * by a clean-up. One row per student (an enrolment ended and reopened the same day counts
- * once), by name then code. No permission check: callers check and pass their branch.
+ * Who is expected in a group's session on `date` (§5.2, §5.7): enrolment open on that date
+ * (`start_date <= date`, `end_date` null or `> date`), student active, not deleted, not hidden
+ * by a clean-up. The end date is exclusive: ending sets it to today, and an enrolment ended
+ * today drops off today's roster (§5.7). One row per student (an enrolment ended today and
+ * reopened today counts once), by name then code. No permission check: callers check and pass their branch.
  */
 export async function sessionRoster(
   ex: Executor,
@@ -41,7 +42,7 @@ export async function sessionRoster(
         eq(enrollments.groupId, groupId),
         eq(enrollments.centerId, centerId),
         lte(enrollments.startDate, date),
-        or(isNull(enrollments.endDate), gte(enrollments.endDate, date)),
+        or(isNull(enrollments.endDate), gt(enrollments.endDate, date)),
         eq(students.status, "active"),
         visibleStudent(),
       ),

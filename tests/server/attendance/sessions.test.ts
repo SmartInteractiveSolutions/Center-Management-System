@@ -140,7 +140,7 @@ async function rawSession(groupId: string, date: string, center: "miami" | "seou
 }
 
 describe("sessionRoster", () => {
-  it("lists students whose enrolment is open on the date, active, not deleted, not hidden; once each, by name", async () => {
+  it("lists students whose enrolment is open on the date (end date exclusive), active, not deleted, not hidden; once each, by name", async () => {
     const group = await makeGroup(fx, "miami");
     const make = (name: string) => makeStudent(fx, "miami", { name });
     const endedYesterday = await make("ر انتهى امبارح");
@@ -167,7 +167,12 @@ describe("sessionRoster", () => {
     expect(roster).toEqual([
       { studentId: plain.id, name: "أ عادي", code: plain.code },
       { studentId: reopened.id, name: "ب اتقفل واتفتح", code: reopened.code },
-      { studentId: endsToday.id, name: "ت ينتهي النهارده", code: endsToday.code },
+    ]);
+    // An enrolment ended today (§5.7) is off today's roster but on yesterday's; one ended yesterday is off both.
+    expect((await sessionRoster(fx.db, fx.miamiId, group.id, YESTERDAY)).map((r) => r.studentId)).toEqual([
+      plain.id,
+      reopened.id,
+      endsToday.id,
     ]);
     // Another branch id finds nothing.
     expect(await sessionRoster(fx.db, fx.seoufId, group.id, TODAY)).toEqual([]);
