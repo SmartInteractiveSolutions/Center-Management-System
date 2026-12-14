@@ -1416,5 +1416,8 @@
     "phone": "Phone",
     "phone2": "Second phone",
     "children": "Number of children"
+  },
+  "payments": {
+    "neverRanReason": "The enrolment was cancelled before it started"
   }
 }

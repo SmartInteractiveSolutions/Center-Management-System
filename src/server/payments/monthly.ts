@@ -1,6 +1,7 @@
 import { and, asc, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { centers, charges, enrollments, students } from "@/db/schema";
 import type { Db, Executor } from "@/db/types";
+import ar from "@/i18n/dictionaries/ar.json";
 import { cairoDate } from "@/lib/cairo-today";
 import { periodBounds, periodDueDate, periodOf } from "@/lib/payments/period";
 import { recordActivity } from "../activity";
@@ -11,8 +12,11 @@ import { applyCredit, paidOf } from "./ledger";
 // pays it at once. The amount is a snapshot: later changes to fees, pauses or states never
 // edit an existing charge. Automatic creation is not logged (the rules reproduce it).
 
-/** The reason written on a fee forgiven because its enrolment never ran. */
-export const NEVER_RAN_REASON = "الاشتراك اتلغى قبل ما يبدأ";
+/**
+ * The reason written on a fee forgiven because its enrolment never ran. Stored as data, like a
+ * typed reason, in Arabic (the centre's language), from the Arabic dictionary.
+ */
+export const NEVER_RAN_REASON: string = ar.payments.neverRanReason;
 
 /**
  * Creates `period`'s fee for every eligible enrolment (narrowed to a branch, a student or an
