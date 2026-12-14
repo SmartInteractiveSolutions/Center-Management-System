@@ -106,6 +106,13 @@
       "when": 1797206072621,
       "tag": "0014_attendance",
       "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797279591163,
+      "tag": "0015_payments",
+      "breakpoints": true
     }
   ]
 }
