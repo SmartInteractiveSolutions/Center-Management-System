@@ -201,7 +201,14 @@
       "tooManyAttachments": "A campaign takes up to {max} attachments.",
       "mediaInvalid": "The attachment isn't accepted. Upload it again.",
       "reopenPastDay": "This session is from an earlier day, so it can't be reopened.",
-      "sessionClosed": "This session is closed or from an earlier day, so it can't be marked."
+      "sessionClosed": "This session is closed or from an earlier day, so it can't be marked.",
+      "chargeNotOpen": "A fee you picked was just paid or changed. Refresh the list and pick again.",
+      "alreadyVoided": "This receipt is already cancelled.",
+      "refunded": "Part of this money was already refunded, so this receipt can't be cancelled.",
+      "alreadyWaived": "This fee is already forgiven.",
+      "nothingLeft": "This fee is fully paid; there's nothing left to forgive.",
+      "belowPaid": "The new amount can't be less than what's already paid.",
+      "overCredit": "The amount is more than the student's credit."
     },
     "forms": {
       "saving": "Saving…",
