@@ -4514,6 +4514,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "on_receipt": {
+          "name": "on_receipt",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -4523,6 +4530,21 @@
         }
       },
       "indexes": {
+        "payment_allocations_payment_idx": {
+          "name": "payment_allocations_payment_idx",
+          "columns": [
+            {
+              "expression": "payment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "payment_allocations_charge_idx": {
           "name": "payment_allocations_charge_idx",
           "columns": [
@@ -4600,16 +4622,7 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "payment_allocations_payment_charge_unique": {
-          "name": "payment_allocations_payment_charge_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "payment_id",
-            "charge_id"
-          ]
-        }
-      },
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
         "payment_allocations_amount_check": {

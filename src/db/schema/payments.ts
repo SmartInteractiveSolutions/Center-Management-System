@@ -199,7 +199,11 @@ export const payments = pgTable(
   ],
 );
 
-/** How a payment's money was applied to fees. Never updated or deleted by the app. */
+/**
+ * How a payment's money was applied to fees. Never updated or deleted by the app: credit
+ * applied later adds new rows, so one payment can pay one fee in several rows. `on_receipt`
+ * marks the rows written when the payment was taken (what the receipt prints).
+ */
 export const paymentAllocations = pgTable(
   "payment_allocations",
   {
@@ -208,6 +212,7 @@ export const paymentAllocations = pgTable(
     paymentId: uuid("payment_id").notNull(),
     chargeId: uuid("charge_id").notNull(),
     amount: integer("amount").notNull(),
+    onReceipt: boolean("on_receipt").notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
@@ -221,8 +226,8 @@ export const paymentAllocations = pgTable(
       foreignColumns: [charges.id, charges.centerId],
       name: "payment_allocations_charge_fk",
     }).onDelete("cascade"),
-    unique("payment_allocations_payment_charge_unique").on(t.paymentId, t.chargeId),
     check("payment_allocations_amount_check", sql`${t.amount} > 0`),
+    index("payment_allocations_payment_idx").on(t.paymentId),
     index("payment_allocations_charge_idx").on(t.chargeId),
     index("payment_allocations_center_idx").on(t.centerId),
   ],

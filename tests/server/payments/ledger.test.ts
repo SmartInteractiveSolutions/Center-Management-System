@@ -207,14 +207,24 @@ describe("applyCredit (§5.3)", () => {
     expect(await fx.db.transaction((tx) => applyCredit(tx, s.centerId, s.id))).toBe(0);
   });
 
-  it("tops up an existing allocation of the same payment and charge instead of a second row", async () => {
+  it("never updates an allocation row: a payment that already paid part of a fee gets a new row, off the receipt", async () => {
     const s = await studentWithEnrolment();
     const dec = await charge(s, { amount: 6000 });
     const p = await payment(s, 5000);
-    await allocate(s, p.id, dec.id, 2000);
+    await fx.db
+      .insert(paymentAllocations)
+      .values({ centerId: s.centerId, paymentId: p.id, chargeId: dec.id, amount: 2000, onReceipt: true });
 
     expect(await fx.db.transaction((tx) => applyCredit(tx, s.centerId, s.id))).toBe(3000);
-    expect(await allocationsOf(dec.id)).toEqual([{ paymentId: p.id, amount: 5000 }]);
+    const rows = await fx.db
+      .select({ amount: paymentAllocations.amount, onReceipt: paymentAllocations.onReceipt })
+      .from(paymentAllocations)
+      .where(eq(paymentAllocations.chargeId, dec.id))
+      .orderBy(desc(paymentAllocations.amount));
+    expect(rows).toEqual([
+      { amount: 3000, onReceipt: false },
+      { amount: 2000, onReceipt: true },
+    ]);
     expect(await readLedger(fx.db, s.centerId, s.id, TODAY)).toMatchObject({ credit: 0, owes: 1000 });
   });
 

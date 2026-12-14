@@ -30,8 +30,8 @@ CREATE TABLE "payment_allocations" (
 	"payment_id" uuid NOT NULL,
 	"charge_id" uuid NOT NULL,
 	"amount" integer NOT NULL,
+	"on_receipt" boolean DEFAULT false NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "payment_allocations_payment_charge_unique" UNIQUE("payment_id","charge_id"),
 	CONSTRAINT "payment_allocations_amount_check" CHECK ("payment_allocations"."amount" > 0)
 );
 --> statement-breakpoint
@@ -130,6 +130,7 @@ ALTER TABLE "refunds" ADD CONSTRAINT "refunds_refunded_by_user_id_fk" FOREIGN KE
 ALTER TABLE "refunds" ADD CONSTRAINT "refunds_student_fk" FOREIGN KEY ("student_id","center_id") REFERENCES "public"."students"("id","center_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "charges_student_idx" ON "charges" USING btree ("student_id");--> statement-breakpoint
 CREATE INDEX "charges_center_due_idx" ON "charges" USING btree ("center_id","due_date");--> statement-breakpoint
+CREATE INDEX "payment_allocations_payment_idx" ON "payment_allocations" USING btree ("payment_id");--> statement-breakpoint
 CREATE INDEX "payment_allocations_charge_idx" ON "payment_allocations" USING btree ("charge_id");--> statement-breakpoint
 CREATE INDEX "payment_allocations_center_idx" ON "payment_allocations" USING btree ("center_id");--> statement-breakpoint
 CREATE INDEX "payment_requirement_students_student_idx" ON "payment_requirement_students" USING btree ("student_id");--> statement-breakpoint

@@ -253,7 +253,7 @@ describe("payments schema", () => {
       .where(eq(charges.id, c.id));
   });
 
-  it("refuses an allocation of 0 and allows an allocation of the rest", async () => {
+  it("allows several allocation rows of one payment to one charge (rows are never updated)", async () => {
     const g = await makeGroup(fx, "miami");
     const s = await makeStudent(fx, "miami");
     const e = await enrol(s.id, g.id);
@@ -261,13 +261,28 @@ describe("payments schema", () => {
     const p = await payment(s.id, 1);
     await fx.db
       .insert(paymentAllocations)
+      .values({ centerId: fx.miamiId, paymentId: p.id, chargeId: c.id, amount: 100, onReceipt: true });
+    await fx.db
+      .insert(paymentAllocations)
       .values({ centerId: fx.miamiId, paymentId: p.id, chargeId: c.id, amount: 100 });
-    const dup = await failure(
-      fx.db
-        .insert(paymentAllocations)
-        .values({ centerId: fx.miamiId, paymentId: p.id, chargeId: c.id, amount: 100 }),
-    );
-    expect(dup?.constraint).toBe("payment_allocations_payment_charge_unique");
+    const rows = await fx.db.select().from(paymentAllocations).where(eq(paymentAllocations.paymentId, p.id));
+    expect(rows.map((r) => [r.amount, r.onReceipt]).sort()).toEqual([
+      [100, false],
+      [100, true],
+    ]);
+  });
+
+  it("an allocation is not on the receipt unless said so", async () => {
+    const g = await makeGroup(fx, "miami");
+    const s = await makeStudent(fx, "miami");
+    const e = await enrol(s.id, g.id);
+    const c = await monthly(s.id, e.id);
+    const p = await payment(s.id, 901);
+    const [row] = await fx.db
+      .insert(paymentAllocations)
+      .values({ centerId: fx.miamiId, paymentId: p.id, chargeId: c.id, amount: 100 })
+      .returning();
+    expect(row.onReceipt).toBe(false);
   });
 
   it("numbers receipts per center", async () => {

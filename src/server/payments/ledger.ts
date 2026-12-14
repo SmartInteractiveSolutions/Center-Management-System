@@ -246,8 +246,9 @@ export async function owesByStudent(
  * oldest created), taking money from their non-voided payments that still have unallocated
  * money, oldest payment first, and never more than `credit` in total, so refunded money is
  * never spent again. The caller holds the student's lock (`lockStudent`) in the same
- * transaction. A payment that already paid part of a charge tops that allocation row up (the
- * pair is unique). Returns the amount allocated.
+ * transaction. Allocation rows are only ever inserted (never updated), with `on_receipt`
+ * false: a payment that already paid part of a charge gets a second row for it, and the
+ * receipt, which prints only its `on_receipt` rows, never changes. Returns the amount allocated.
  */
 export async function applyCredit(ex: Executor, centerId: string, studentId: string): Promise<number> {
   const s = param(studentId);
@@ -285,7 +286,7 @@ export async function applyCredit(ex: Executor, centerId: string, studentId: str
     .where(and(eq(payments.studentId, studentId), eq(payments.centerId, centerId), isNull(payments.voidedAt)))
     .orderBy(asc(payments.receivedAt), asc(payments.receiptNo));
 
-  const rows: { centerId: string; paymentId: string; chargeId: string; amount: number }[] = [];
+  const rows: { centerId: string; paymentId: string; chargeId: string; amount: number; onReceipt: boolean }[] = [];
   let si = 0;
   for (const charge of open) {
     let need = Math.min(charge.remaining, budget);
@@ -296,7 +297,7 @@ export async function applyCredit(ex: Executor, centerId: string, studentId: str
         continue;
       }
       const take = Math.min(need, src.free);
-      rows.push({ centerId, paymentId: src.id, chargeId: charge.id, amount: take });
+      rows.push({ centerId, paymentId: src.id, chargeId: charge.id, amount: take, onReceipt: false });
       src.free -= take;
       need -= take;
       budget -= take;
@@ -305,13 +306,6 @@ export async function applyCredit(ex: Executor, centerId: string, studentId: str
   }
   if (rows.length === 0) return 0;
 
-  // Each (payment, charge) pair appears once above, so one statement can't conflict with itself.
-  await ex
-    .insert(paymentAllocations)
-    .values(rows)
-    .onConflictDoUpdate({
-      target: [paymentAllocations.paymentId, paymentAllocations.chargeId],
-      set: { amount: sql`${paymentAllocations.amount} + excluded.amount` },
-    });
+  await ex.insert(paymentAllocations).values(rows);
   return rows.reduce((sum, r) => sum + r.amount, 0);
 }

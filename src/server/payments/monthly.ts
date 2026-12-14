@@ -4,7 +4,7 @@ import type { Db, Executor } from "@/db/types";
 import { cairoDate } from "@/lib/cairo-today";
 import { periodBounds, periodDueDate, periodOf } from "@/lib/payments/period";
 import { recordActivity } from "../activity";
-import { applyCredit, lockStudent, paidOf } from "./ledger";
+import { applyCredit, paidOf } from "./ledger";
 
 // Monthly fees (spec 2026-12-14-payments-design §5.4). A charge is created per eligible
 // enrolment and month, idempotently (unique enrolment + period), and the student's credit
@@ -16,14 +16,20 @@ export const NEVER_RAN_REASON = "الاشتراك اتلغى قبل ما يبد�
 
 /**
  * Creates `period`'s fee for every eligible enrolment (narrowed to a branch, a student or an
- * enrolment when given) in one `INSERT … SELECT … ON CONFLICT DO NOTHING`, then, for each
- * student charged, locks the student and applies their credit. Eligible when all hold:
+ * enrolment when given) and pays it from the student's credit. Run it in a transaction:
+ * 1. Locks, `FOR UPDATE` in id order, every student with an enrolment that could qualify
+ *    (it overlaps the month and isn't empty), so every money write below is under the
+ *    student's lock, as everywhere else. A caller already holding the lock keeps it.
+ * 2. One `INSERT … SELECT … ON CONFLICT DO NOTHING` for the locked students only. It is a new
+ *    statement, so (READ COMMITTED) it sees what desks committed while it waited for locks.
+ * 3. Applies credit for each student charged.
+ * Eligible when all hold:
  * - the enrolment overlaps the month: starts on or before its last day, and has no end or
  *   ends after its 1st (the end date is exclusive);
+ * - it isn't empty: an enrolment ended on its start date never ran and is never charged;
  * - its fee (the override, else the group's) is above 0;
  * - the student is active, not deleted and not hidden by a clean-up;
  * - the group is active and not paused for the month.
- * Run it in a transaction; a caller that already holds the student's lock keeps it.
  */
 export async function ensureMonthlyCharges(
   ex: Executor,
@@ -35,43 +41,58 @@ export async function ensureMonthlyCharges(
   if (opts.centerId !== undefined) filters.push(sql` AND e.center_id = ${opts.centerId}::uuid`);
   if (opts.studentId !== undefined) filters.push(sql` AND e.student_id = ${opts.studentId}::uuid`);
   if (opts.enrollmentId !== undefined) filters.push(sql` AND e.id = ${opts.enrollmentId}::uuid`);
-
-  const result = await ex.execute(sql`
-    INSERT INTO ${charges} (center_id, student_id, kind, enrollment_id, period, amount, due_date)
-    SELECT e.center_id, e.student_id, 'monthly', e.id, ${opts.period}::text,
-      COALESCE(e.monthly_fee_override, g.monthly_fee), ${due}::date
-    FROM ${enrollments} e
-    JOIN groups g ON g.id = e.group_id AND g.center_id = e.center_id
-    JOIN ${students} s ON s.id = e.student_id AND s.center_id = e.center_id
-    WHERE e.start_date <= ${last}::date
+  const overlaps = sql`e.start_date <= ${last}::date
       AND (e.end_date IS NULL OR e.end_date > ${first}::date)
-      AND COALESCE(e.monthly_fee_override, g.monthly_fee) > 0
-      AND s.status = 'active' AND s.deleted_at IS NULL AND s.cleanup_id IS NULL
-      AND g.active
-      AND NOT EXISTS (
-        SELECT 1 FROM group_pauses gp
-        WHERE gp.group_id = g.id AND gp.center_id = g.center_id
-          AND ${opts.period}::text BETWEEN gp.from_month AND gp.to_month
-      )${sql.join(filters)}
-    ON CONFLICT (enrollment_id, period) DO NOTHING
-    RETURNING student_id, center_id
-  `);
-  // Both drivers (Neon, PGlite) answer a raw statement with `{ rows }`.
-  const created = (result as unknown as { rows: { student_id: string; center_id: string }[] }).rows;
+      AND (e.end_date IS NULL OR e.end_date > e.start_date)${sql.join(filters)}`;
 
-  // One lock per student, in a fixed order, so two runs can't deadlock on each other.
+  // Both drivers (Neon, PGlite) answer a raw statement with `{ rows }`.
+  const locked = (
+    (await ex.execute(sql`
+      SELECT s.id FROM ${students} s
+      WHERE EXISTS (
+        SELECT 1 FROM ${enrollments} e
+        WHERE e.student_id = s.id AND e.center_id = s.center_id AND ${overlaps}
+      )
+      ORDER BY s.id
+      FOR UPDATE
+    `)) as unknown as { rows: { id: string }[] }
+  ).rows.map((r) => r.id);
+  if (locked.length === 0) return { created: 0 };
+
+  const created = (
+    (await ex.execute(sql`
+      INSERT INTO ${charges} (center_id, student_id, kind, enrollment_id, period, amount, due_date)
+      SELECT e.center_id, e.student_id, 'monthly', e.id, ${opts.period}::text,
+        COALESCE(e.monthly_fee_override, g.monthly_fee), ${due}::date
+      FROM ${enrollments} e
+      JOIN groups g ON g.id = e.group_id AND g.center_id = e.center_id
+      JOIN ${students} s ON s.id = e.student_id AND s.center_id = e.center_id
+      WHERE ${overlaps}
+        AND e.student_id = ANY(${`{${locked.join(",")}}`}::uuid[])
+        AND COALESCE(e.monthly_fee_override, g.monthly_fee) > 0
+        AND s.status = 'active' AND s.deleted_at IS NULL AND s.cleanup_id IS NULL
+        AND g.active
+        AND NOT EXISTS (
+          SELECT 1 FROM group_pauses gp
+          WHERE gp.group_id = g.id AND gp.center_id = g.center_id
+            AND ${opts.period}::text BETWEEN gp.from_month AND gp.to_month
+        )
+      ON CONFLICT (enrollment_id, period) DO NOTHING
+      RETURNING student_id, center_id
+    `)) as unknown as { rows: { student_id: string; center_id: string }[] }
+  ).rows;
+
+  // Every student charged is already locked (step 1): apply their credit.
   const charged = new Map<string, { studentId: string; centerId: string }>();
   for (const r of created) charged.set(`${r.center_id}:${r.student_id}`, { studentId: r.student_id, centerId: r.center_id });
-  const ordered = [...charged.values()].sort((a, b) => (a.studentId < b.studentId ? -1 : a.studentId > b.studentId ? 1 : 0));
-  for (const { studentId, centerId } of ordered) {
-    await lockStudent(ex, centerId, studentId);
+  for (const { studentId, centerId } of charged.values()) {
     await applyCredit(ex, centerId, studentId);
   }
   return { created: created.length };
 }
 
 /**
- * The daily job: the current Cairo month's fees for every branch not being deleted, one
+ * The daily job: the current Cairo month's fees for every active branch not being deleted, one
  * transaction per branch, so one branch's failure doesn't undo another's. Missed days heal
  * themselves (the next run creates what is missing); earlier months are never created.
  * A failing branch doesn't stop the others; the first failure is rethrown at the end.
@@ -81,7 +102,7 @@ export async function runMonthlyCharges(db: Db, now: Date = new Date()): Promise
   const branches = await db
     .select({ id: centers.id })
     .from(centers)
-    .where(isNull(centers.deletedAt))
+    .where(and(isNull(centers.deletedAt), eq(centers.active, true)))
     .orderBy(asc(centers.id));
   let created = 0;
   let failure: unknown = null;

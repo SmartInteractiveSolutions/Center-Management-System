@@ -2,6 +2,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   activityLog,
+  centers,
   charges,
   enrollments,
   groupPauses,
@@ -201,6 +202,11 @@ describe("ensureMonthlyCharges eligibility (period 2026-12)", () => {
     expect(await ensure({ period: PERIOD, studentId: s.studentId })).toEqual({ created: 0 });
   });
 
+  it("an empty enrolment (ended on its start date) is never charged, even for the month it starts in", async () => {
+    const s = await setup({ start: "2026-12-10", end: "2026-12-10" });
+    expect(await ensure({ period: PERIOD, studentId: s.studentId })).toEqual({ created: 0 });
+  });
+
   it("a second run creates nothing; filters keep to their branch, student and enrolment", async () => {
     const s = await setup();
     const other = await setup();
@@ -365,6 +371,31 @@ describe("enrolment hooks", () => {
   });
 });
 
+describe("future enrolments that never ran", () => {
+  it("enrolled on 2026-12-14 from 2027-01-15 and ended with no date (end = start): January is never charged", async () => {
+    const group = await makeGroup(fx, "miami");
+    const s = await makeStudent(fx, "miami");
+    const { id } = await enrollStudent(fx.db, editor, miami, s.id, { groupId: group.id, startDate: "2027-01-15" }, NOW);
+    await endEnrollment(fx.db, editor, miami, id, {}, NOW);
+    const [e] = await fx.db.select().from(enrollments).where(eq(enrollments.id, id));
+    expect([e.startDate, e.endDate]).toEqual(["2027-01-15", "2027-01-15"]);
+    expect(await ensure({ period: "2027-01", studentId: s.id })).toEqual({ created: 0 });
+    expect(await chargesOf(s.id)).toEqual([]);
+  });
+
+  it("a deactivated-then-reactivated student's future enrolment, ended on its start date, is never charged", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    const group = await makeGroup(fx, "miami");
+    const s = await makeStudent(fx, "miami");
+    await enrollStudent(fx.db, editor, miami, s.id, { groupId: group.id, startDate: "2027-01-15" }, NOW);
+    await setStudentActive(fx.db, editor, miami, s.id, false);
+    await setStudentActive(fx.db, editor, miami, s.id, true);
+    expect(await ensure({ period: "2027-01", studentId: s.id })).toEqual({ created: 0 });
+    expect(await chargesOf(s.id)).toEqual([]);
+  });
+});
+
 describe("runMonthlyCharges", () => {
   it("charges every branch for the current Cairo month, and a second run creates nothing", async () => {
     const m = await setup({ start: "2026-12-01" });
@@ -375,5 +406,20 @@ describe("runMonthlyCharges", () => {
     expect((await chargesOf(m.studentId)).map((c) => c.period)).toEqual(["2027-01"]);
     expect((await chargesOf(sf.studentId)).map((c) => c.period)).toEqual(["2027-01"]);
     expect(await runMonthlyCharges(fx.db, new Date("2027-01-01T10:00:00Z"))).toEqual({ created: 0 });
+  });
+
+  it("skips inactive branches", async () => {
+    const m = await setup({ start: "2026-12-01" });
+    const sf = await setup({ start: "2026-12-01", branch: "seouf" });
+    await fx.db.update(centers).set({ active: false }).where(eq(centers.id, fx.seoufId));
+    try {
+      await runMonthlyCharges(fx.db, new Date("2027-02-01T10:00:00Z"));
+      expect((await chargesOf(m.studentId)).map((c) => c.period)).toEqual(["2027-02"]);
+      expect(await chargesOf(sf.studentId)).toEqual([]);
+    } finally {
+      await fx.db.update(centers).set({ active: true }).where(eq(centers.id, fx.seoufId));
+    }
+    await runMonthlyCharges(fx.db, new Date("2027-02-01T10:00:00Z"));
+    expect((await chargesOf(sf.studentId)).map((c) => c.period)).toEqual(["2027-02"]);
   });
 });
