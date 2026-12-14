@@ -336,11 +336,14 @@ export async function readScannedCode(ex: Executor, centerId: string, raw: unkno
  */
 export async function lookupCard(db: Db, actor: Actor, scope: CenterScope, raw: unknown): Promise<CardLookup> {
   if (!canAny(actor, ["students.view", "students.add"])) throw new ForbiddenError();
-  return readCard(db, requireWriteCenter(scope), raw);
+  return readCardInBranch(db, requireWriteCenter(scope), raw);
 }
 
-/** `lookupCard`'s reading of `raw` in the branch `centerId`, with no permission or scope check. */
-async function readCard(db: Db, centerId: string, raw: unknown): Promise<CardLookup> {
+/**
+ * `lookupCard`'s reading of `raw` in the branch `centerId`, with no permission or scope check:
+ * callers check and pass their own branch (attendance scans read inside their transaction).
+ */
+export async function readCardInBranch(db: Executor, centerId: string, raw: unknown): Promise<CardLookup> {
   const scanned = await readScannedCode(db, centerId, raw);
   if (scanned.kind !== "ours") return scanned;
   const { code } = scanned;
@@ -441,7 +444,7 @@ export async function lookupCardForStudent(
 ): Promise<CardLookup> {
   requirePermission(actor, "students.edit");
   const s = await studentWithCard(db, scope, studentId, false);
-  return readCard(db, s.centerId, raw);
+  return readCardInBranch(db, s.centerId, raw);
 }
 
 /**

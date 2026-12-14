@@ -17,7 +17,7 @@ import { visibleStudent } from "../students/visible";
 export type RosterStudent = { studentId: string; name: string; code: string };
 
 /** The session row a write locks: the columns closing needs. */
-type LockedSession = { id: string; centerId: string; groupId: string; date: string; closedAt: Date | null };
+export type LockedSession = { id: string; centerId: string; groupId: string; date: string; closedAt: Date | null };
 
 /**
  * Who is expected in a group's session on `date` (§5.2, §5.7): enrolment open on that date
@@ -101,7 +101,7 @@ export async function openSession(
 }
 
 /** The branch's session, locked `FOR UPDATE`; missing, malformed or another branch's is not found. */
-async function lockSession(ex: Executor, centerId: string, sessionId: string): Promise<LockedSession> {
+export async function lockSession(ex: Executor, centerId: string, sessionId: string): Promise<LockedSession> {
   if (!isUuid(sessionId)) throw new NotFoundError();
   const s = await findLockedSession(ex, centerId, sessionId);
   if (!s) throw new NotFoundError();

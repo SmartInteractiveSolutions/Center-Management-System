@@ -82,7 +82,9 @@ export type ActivityAction =
   | "attendance.open"
   | "attendance.close"
   | "attendance.reopen"
-  | "attendance.autoClose";
+  | "attendance.autoClose"
+  | "attendance.guest"
+  | "attendance.change";
 
 export type ActivityEntry = {
   actor: Actor | null;
