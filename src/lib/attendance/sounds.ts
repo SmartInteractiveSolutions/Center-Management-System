@@ -34,11 +34,13 @@ export function unlockAudio(): void {
   }
 }
 
-const GESTURES = ["keydown", "pointerdown"] as const;
+// A touch `pointerdown` is not a user activation in WebKit: a touch-only iPad unlocks on the
+// `pointerup` / `touchend` that ends the tap.
+const GESTURES = ["keydown", "pointerdown", "pointerup", "touchend"] as const;
 
 /**
- * Unlocks audio on every keydown and pointerdown on `target` (capture phase), synchronously in
- * the event, so Safari counts it as the gesture. A running context is left alone; one Safari
+ * Unlocks audio on every keydown, pointerdown, pointerup and touchend on `target` (capture
+ * phase), synchronously in the event, so Safari counts it as the gesture. A running context is left alone; one Safari
  * suspended again is resumed by the next gesture. Returns the function that stops listening.
  */
 export function unlockOnGesture(target: EventTarget): () => void {

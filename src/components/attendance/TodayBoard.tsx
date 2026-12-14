@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
-import { openSessionAction } from "@/app/[lang]/(admin)/admin/attendance/actions";
 import { Button } from "@/components/ui/button";
 import { localizePath } from "@/i18n/config";
 import { formatNumber, formatTime } from "@/i18n/format";
@@ -13,6 +12,7 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { interpolate } from "@/i18n/interpolate";
 import { localName } from "@/i18n/local-name";
 import type { BoardGroup, TodayBoard as TodayBoardData } from "@/server/attendance/board";
+import { openSessionAndGo } from "./open-session";
 
 // The attendance home (spec 2026-12-14-attendance-design §5.3): the group on now at the top,
 // today's groups by start time, and the rest folded under «مجموعات تانية» for make-up classes.
@@ -98,21 +98,12 @@ export function TodayBoard({ board, canAdd }: { board: TodayBoardData; canAdd: b
   const router = useRouter();
   const [opening, setOpening] = useState<string | null>(null);
 
-  const open = async (groupId: string) => {
-    setOpening(groupId);
-    try {
-      const res = await openSessionAction(groupId);
-      if (!res.ok) {
-        toast.error(formatError(t.errors, locale, res.error));
-        setOpening(null);
-        return;
-      }
-      router.push(localizePath(locale, sessionPath(res.data.sessionId)));
-    } catch {
-      toast.error(formatError(t.errors, locale, { code: "unknown" }));
-      setOpening(null);
-    }
-  };
+  const open = (groupId: string) =>
+    openSessionAndGo(groupId, {
+      setOpening,
+      go: (sessionId) => router.push(localizePath(locale, sessionPath(sessionId))),
+      fail: (error) => toast.error(formatError(t.errors, locale, error)),
+    });
 
   const card = (g: BoardGroup, highlight = false) => (
     <GroupCard

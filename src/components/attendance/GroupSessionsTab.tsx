@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
-import { openSessionAction } from "@/app/[lang]/(admin)/admin/attendance/actions";
 import { Button } from "@/components/ui/button";
 import type { AttendanceStatus } from "@/db/schema";
 import { localizePath } from "@/i18n/config";
@@ -13,6 +12,7 @@ import { formatError } from "@/i18n/format-error";
 import { useI18n } from "@/i18n/I18nProvider";
 import { interpolate } from "@/i18n/interpolate";
 import type { GroupSessionRow } from "@/server/attendance/history";
+import { openSessionAndGo } from "./open-session";
 import { dayOf, sessionPath, STATUS_CLASS } from "./StudentAttendanceTab";
 
 // The group page's «الحصص» tab (spec 2026-12-14-attendance-design §5.3): the group's sessions,
@@ -89,21 +89,12 @@ export function TakeAttendanceButton({ groupId }: { groupId: string }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
 
-  const open = async () => {
-    setBusy(true);
-    try {
-      const res = await openSessionAction(groupId);
-      if (!res.ok) {
-        toast.error(formatError(t.errors, locale, res.error));
-        setBusy(false);
-        return;
-      }
-      router.push(localizePath(locale, sessionPath(res.data.sessionId)));
-    } catch {
-      toast.error(formatError(t.errors, locale, { code: "unknown" }));
-      setBusy(false);
-    }
-  };
+  const open = () =>
+    openSessionAndGo(groupId, {
+      setOpening: (id) => setBusy(id !== null),
+      go: (sessionId) => router.push(localizePath(locale, sessionPath(sessionId))),
+      fail: (error) => toast.error(formatError(t.errors, locale, error)),
+    });
 
   return (
     <Button type="button" disabled={busy} aria-busy={busy} onClick={() => void open()}>

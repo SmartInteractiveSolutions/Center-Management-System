@@ -1,7 +1,7 @@
 "use client";
 
 import { CheckIcon, ClockIcon, InfoIcon, TriangleAlertIcon, UserPlusIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { toast } from "sonner";
 import {
   addGuestAction,
@@ -134,6 +134,27 @@ export function sendsKeyToScan(
     if (role && KEEPS_KEYS.has(role)) return false;
   }
   return true;
+}
+
+type VisibilityTarget = EventTarget & { readonly visibilityState: DocumentVisibilityState };
+
+/**
+ * Calls `refresh` now and every `ms` while `doc` is visible, and at once when it becomes visible
+ * again. Refreshing on start matters with Cache Components: a take screen that <Activity> shows
+ * again re-runs its effects, and should not wait `ms` for the other desks' scans. Returns the
+ * function that stops polling.
+ */
+export function pollWhileVisible(refresh: () => void, doc: VisibilityTarget, ms: number = POLL_MS): () => void {
+  const tick = () => {
+    if (doc.visibilityState === "visible") refresh();
+  };
+  tick();
+  const timer = setInterval(tick, ms);
+  doc.addEventListener("visibilitychange", tick);
+  return () => {
+    clearInterval(timer);
+    doc.removeEventListener("visibilitychange", tick);
+  };
 }
 
 function readMuted(): boolean {
@@ -499,17 +520,12 @@ export function TakeScreen({
 
   useEffect(() => {
     if (closed) return;
-    // Polls only while the tab is in front; coming back to it refreshes at once.
-    const tick = () => {
-      if (document.visibilityState === "visible") void refresh();
-    };
-    const timer = setInterval(tick, POLL_MS);
-    document.addEventListener("visibilitychange", tick);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
-    };
+    return pollWhileVisible(() => void refresh(), document);
   }, [closed, refresh]);
+
+  // Next keeps this page mounted (hidden by <Activity>) after the desk leaves it. A banner from
+  // then would read as a fresh scan on coming back: clear it when the screen is hidden.
+  useLayoutEffect(() => () => setBanner(null), []);
 
   const fail = (error: ErrorPayload) => {
     toast.error(formatError(t.errors, locale, error));

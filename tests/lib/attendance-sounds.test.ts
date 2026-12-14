@@ -54,6 +54,18 @@ describe("unlockOnGesture", () => {
     expect(made[0].resume).toHaveBeenCalledTimes(1);
   });
 
+  it("a touch-only iPad unlocks on pointerup or touchend (a touch pointerdown is no activation in WebKit)", async () => {
+    for (const type of ["pointerup", "touchend"]) {
+      made.length = 0;
+      const { unlockOnGesture } = await load();
+      const target = new EventTarget();
+      unlockOnGesture(target);
+      target.dispatchEvent(new Event(type));
+      expect(made, type).toHaveLength(1);
+      expect(made[0].resume, type).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it("keeps one context; a running one is not resumed again; a suspended one is", async () => {
     const { unlockOnGesture } = await load();
     const target = new EventTarget();
@@ -72,7 +84,7 @@ describe("unlockOnGesture", () => {
     const target = new EventTarget();
     const stop = unlockOnGesture(target);
     stop();
-    target.dispatchEvent(new Event("pointerdown"));
+    for (const type of ["keydown", "pointerdown", "pointerup", "touchend"]) target.dispatchEvent(new Event(type));
     expect(made).toHaveLength(0);
   });
 

@@ -1,6 +1,6 @@
 import { createElement, type ComponentProps, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ar from "@/i18n/dictionaries/ar.json";
 import en from "@/i18n/dictionaries/en.json";
 import { I18nProvider } from "@/i18n/I18nProvider";
@@ -88,7 +88,7 @@ vi.mock("@/components/forms/ConfirmDialog", async () => {
 });
 
 import * as actions from "@/app/[lang]/(admin)/admin/attendance/actions";
-import { MUTED_KEY, ScanBanner, TakeScreen, sendsKeyToScan } from "@/components/attendance/TakeScreen";
+import { MUTED_KEY, POLL_MS, ScanBanner, TakeScreen, pollWhileVisible, sendsKeyToScan } from "@/components/attendance/TakeScreen";
 import { playTone } from "@/lib/attendance/sounds";
 
 const SESSION = "11111111-1111-4111-8111-111111111111";
@@ -236,6 +236,43 @@ describe("ScanBanner", () => {
     const html = banner({ kind: "closed" });
     expect(html).toMatch(/data-tone="refused"/);
     expect(html).toContain(a.banner.closed);
+  });
+});
+
+describe("pollWhileVisible", () => {
+  // A document stand-in: an event target with a visibility state.
+  const fakeDoc = (state: DocumentVisibilityState) =>
+    Object.assign(new EventTarget(), { visibilityState: state }) as EventTarget & { visibilityState: DocumentVisibilityState };
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("refreshes at once when it starts (a page Activity shows again), then every POLL_MS", () => {
+    vi.useFakeTimers();
+    const refresh = vi.fn();
+    const stop = pollWhileVisible(refresh, fakeDoc("visible"));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(POLL_MS);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    stop();
+    vi.advanceTimersByTime(POLL_MS * 3);
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("not while the tab is in the background; coming back refreshes at once", () => {
+    vi.useFakeTimers();
+    const refresh = vi.fn();
+    const doc = fakeDoc("hidden");
+    const stop = pollWhileVisible(refresh, doc);
+    vi.advanceTimersByTime(POLL_MS * 2);
+    expect(refresh).not.toHaveBeenCalled();
+    doc.visibilityState = "visible";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    stop();
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 });
 
