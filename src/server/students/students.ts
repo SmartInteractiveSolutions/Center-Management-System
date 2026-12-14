@@ -3,10 +3,12 @@ import { enrollments, groups, levels, parents, studentCards, students } from "@/
 import type { Db, Executor } from "@/db/types";
 import { cairoDate } from "@/lib/cairo-today";
 import { NotFoundError } from "@/lib/errors";
+import { periodOf } from "@/lib/payments/period";
 import { requirePermission } from "@/lib/permissions";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
 import { pgErrorInfo, translateDbError } from "../db-errors";
+import { ensureMonthlyCharges, forgiveNeverRan } from "../payments/monthly";
 import { assertInScope, centerFilter, isUuid, requireWriteCenter, type CenterScope } from "../scope";
 import { cardError, readScannedCode } from "./cards";
 import { liftDeletedParentBan, syncStudentLoginBan } from "./login-bans";
@@ -78,12 +80,21 @@ async function lockStudent(ex: Executor, scope: CenterScope, id: string) {
  * Ends the student's open enrolments today (Cairo); one that starts later ends on its own
  * start date, never before it. Ended enrolments are never touched.
  */
-async function endOpenEnrollments(ex: Executor, s: { id: string; centerId: string }): Promise<void> {
+async function endOpenEnrollments(
+  ex: Executor,
+  s: { id: string; centerId: string },
+  actor: Actor,
+): Promise<void> {
   const today = cairoDate(new Date());
-  await ex
+  const ended = await ex
     .update(enrollments)
     .set({ endDate: sql`greatest(${enrollments.startDate}, ${today}::date)` })
-    .where(and(eq(enrollments.studentId, s.id), eq(enrollments.centerId, s.centerId), isNull(enrollments.endDate)));
+    .where(and(eq(enrollments.studentId, s.id), eq(enrollments.centerId, s.centerId), isNull(enrollments.endDate)))
+    .returning({ id: enrollments.id, startDate: enrollments.startDate, endDate: enrollments.endDate });
+  // One that never ran (ended on its start date) has its unpaid fees forgiven (payments §5.4).
+  for (const e of ended) {
+    if (e.endDate === e.startDate) await forgiveNeverRan(ex, s.centerId, e.id, actor.userId);
+  }
 }
 
 // ---- Writes ----
@@ -160,6 +171,8 @@ export async function registerStudent(
             createdBy: actor.userId,
           })),
         );
+        // This month's fees, if eligible (payments §5.4); the new student row is ours alone.
+        await ensureMonthlyCharges(tx, { period: periodOf(startDate), centerId, studentId: student.id });
       }
 
       await recordActivity(tx, {
@@ -243,7 +256,7 @@ export async function setStudentActive(
       .update(students)
       .set({ status })
       .where(and(eq(students.id, s.id), eq(students.centerId, s.centerId)));
-    if (!active) await endOpenEnrollments(tx, s);
+    if (!active) await endOpenEnrollments(tx, s, actor);
     await syncStudentLoginBan(tx, { userId: s.userId, status, deleted: s.deletedAt !== null });
     await recordActivity(tx, {
       actor,
@@ -270,7 +283,7 @@ export async function deleteStudent(db: Db, actor: Actor, scope: CenterScope, id
       .update(students)
       .set({ deletedAt: sql`now()` })
       .where(and(eq(students.id, s.id), eq(students.centerId, s.centerId)));
-    await endOpenEnrollments(tx, s);
+    await endOpenEnrollments(tx, s, actor);
     await syncStudentLoginBan(tx, { userId: s.userId, status: s.status, deleted: true });
     await recordActivity(tx, {
       actor,

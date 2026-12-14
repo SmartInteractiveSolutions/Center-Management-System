@@ -2,6 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "crons": [
     { "path": "/api/cron/purge-branches", "schedule": "0 3 * * *" },
-    { "path": "/api/cron/close-sessions", "schedule": "0 22 * * *" }
+    { "path": "/api/cron/close-sessions", "schedule": "0 22 * * *" },
+    { "path": "/api/cron/monthly-charges", "schedule": "30 22 * * *" }
   ]
 }

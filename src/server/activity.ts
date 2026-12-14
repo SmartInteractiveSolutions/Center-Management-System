@@ -84,10 +84,22 @@ export type ActivityAction =
   | "attendance.reopen"
   | "attendance.autoClose"
   | "attendance.guest"
-  | "attendance.change";
+  | "attendance.change"
+  | "charge.autoWaive"
+  | "charge.waive"
+  | "charge.adjust"
+  | "payment.collect"
+  | "payment.void"
+  | "payment.refund"
+  | "requirement.create"
+  | "requirement.update"
+  | "requirement.delete"
+  | "requirement.optIn"
+  | "requirement.optOut";
 
 export type ActivityEntry = {
-  actor: Actor | null;
+  /** Only the user id is written; automatic jobs pass null. */
+  actor: Pick<Actor, "userId"> | null;
   centerId: string | null;
   action: ActivityAction;
   entity: string;
