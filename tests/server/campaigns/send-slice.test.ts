@@ -53,20 +53,20 @@ afterEach(() => vi.useRealTimers());
 describe("runSendSlice", () => {
   it("runs one batch for the branch within the 38 s budget, and says when nothing is left", async () => {
     const r = await run({ result: batch() });
-    expect(r.result).toEqual({ end: "done", worked: true });
+    expect(r.result).toEqual({ end: "done", sent: 3 });
     expect(h.runWorkerBatch).toHaveBeenCalledExactlyOnceWith(db, CENTER, { budgetMs: 38_000 });
   });
 
   it("with more to send, runs the next batch itself 4 s later", async () => {
     const r = await run({ result: batch({ more: true }), ms: 20_000 }, { result: batch() });
     expect(r.starts).toEqual([0, 24_000]);
-    expect(r.result.end).toBe("done");
+    expect(r.result).toEqual({ end: "done", sent: 6 });
   });
 
   it("stops after about 3 minutes, whatever each batch takes, with more to send", async () => {
     const full = await run({ result: batch({ more: true }), ms: 38_000 });
     expect(full.starts).toEqual([0, 42_000, 84_000, 126_000]);
-    expect(full.result).toEqual({ end: "more", worked: true });
+    expect(full.result).toEqual({ end: "more", sent: 12 });
     for (const ms of [0, 7_000, 23_000, 41_000, 48_000]) {
       const r = await run({ result: batch({ more: true }), ms });
       // A step is sure of 240 s on Vercel; the slice must end well inside that.
@@ -79,7 +79,7 @@ describe("runSendSlice", () => {
     expect((await run({ result: batch({ more: true, backoff: true }) })).result.end).toBe("backoff");
     expect((await run({ result: batch({ more: true, onlyQueued: true }) })).result.end).toBe("waiting");
     const busy = await run({ result: batch({ more: true, leased: false, sent: 0 }) });
-    expect(busy.result).toEqual({ end: "busy", worked: false });
+    expect(busy.result).toEqual({ end: "busy", sent: 0 });
     expect(busy.starts).toEqual([0]);
   });
 
@@ -98,10 +98,10 @@ describe("runSendSlice", () => {
 
   it("a batch that throws is logged and ends the slice, never thrown on", async () => {
     const first = await run({ result: new Error("boom") });
-    expect(first.result).toEqual({ end: "failed", worked: false });
+    expect(first.result).toEqual({ end: "failed", sent: 0 });
     expect(h.logServerError).toHaveBeenCalledTimes(1);
     const later = await run({ result: batch({ more: true }) }, { result: new Error("boom") });
-    expect(later.result).toEqual({ end: "failed", worked: true });
+    expect(later.result).toEqual({ end: "failed", sent: 3 });
     expect(later.starts).toHaveLength(2);
   });
 });

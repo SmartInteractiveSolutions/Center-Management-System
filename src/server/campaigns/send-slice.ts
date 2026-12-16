@@ -20,23 +20,23 @@ const BATCH_SLACK_MS = 10_000;
  */
 export async function runSendSlice(db: Db, centerId: string): Promise<Slice> {
   const startedAt = Date.now();
-  let worked = false;
+  let sent = 0;
   try {
     for (;;) {
       const r = await runWorkerBatch(db, centerId, { budgetMs: BATCH_BUDGET_MS });
-      if (!r.leased) return { end: r.more ? "busy" : "done", worked };
-      worked = true;
+      if (!r.leased) return { end: r.more ? "busy" : "done", sent };
+      sent += r.sent;
       // A campaign that just finished no longer needs its files.
       await purgeFinishedMedia(db, centerId);
-      if (!r.more) return { end: "done", worked };
-      if (r.backoff) return { end: "backoff", worked };
-      if (r.onlyQueued) return { end: "waiting", worked };
+      if (!r.more) return { end: "done", sent };
+      if (r.backoff) return { end: "backoff", sent };
+      if (r.onlyQueued) return { end: "waiting", sent };
       const nextEnd = Date.now() - startedAt + NEXT_BATCH_PAUSE_MS + BATCH_BUDGET_MS + BATCH_SLACK_MS;
-      if (nextEnd > SLICE_LIMIT_MS) return { end: "more", worked };
+      if (nextEnd > SLICE_LIMIT_MS) return { end: "more", sent };
       await new Promise((resolve) => setTimeout(resolve, NEXT_BATCH_PAUSE_MS));
     }
   } catch (err) {
     logServerError("campaign worker", err);
-    return { end: "failed", worked };
+    return { end: "failed", sent };
   }
 }

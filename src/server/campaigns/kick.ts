@@ -19,10 +19,14 @@ export type KickMode = "start" | "nudge" | "replace";
 
 const MAX_TRIES = 3;
 
+/**
+ * Whether the branch has a run that got going. One still `pending` may have lost its first
+ * message; a refused `start` sends that again, so it is left to `start`.
+ */
 async function hasRun(token: string): Promise<boolean> {
   try {
-    await getHookByToken(token);
-    return true;
+    const { runId } = await getHookByToken(token);
+    return (await getRun(runId).status) !== "pending";
   } catch (err) {
     if (HookNotFoundError.is(err)) return false;
     throw err;
@@ -43,7 +47,11 @@ async function kickBranch(centerId: string, mode: KickMode): Promise<void> {
     }
     if (mode === "nudge") return;
     if (mode === "replace") {
-      if (owner) await getRun(owner).cancel({ cancelReason: "replaced by the nightly job" });
+      try {
+        if (owner) await getRun(owner).cancel({ cancelReason: "replaced by the nightly job" });
+      } catch {
+        // It ended by itself meanwhile; if not, the next start is refused again.
+      }
       continue;
     }
     try {

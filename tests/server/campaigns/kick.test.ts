@@ -179,9 +179,20 @@ describe("kickWorker", () => {
 
     it("does nothing while the branch has a run: it only looks, so it records no event", async () => {
       h.getHookByToken.mockResolvedValue({ runId: "wrun_owner" });
+      h.getRun.mockReturnValue({ status: Promise.resolve("running") });
       await kickWorker(fx.miamiId, "nudge", deps());
+      expect(h.getRun).toHaveBeenCalledWith("wrun_owner");
       expect(h.start).not.toHaveBeenCalled();
       expect(h.resumeHook).not.toHaveBeenCalled();
+    });
+
+    it("calls start for a run that never got going: the refused start sends its first message again", async () => {
+      h.getHookByToken.mockResolvedValue({ runId: "wrun_owner" });
+      h.getRun.mockReturnValue({ status: Promise.resolve("pending") });
+      h.start.mockRejectedValue(conflict(fx.miamiId));
+      await kickWorker(fx.miamiId, "nudge", deps());
+      expect(h.start).toHaveBeenCalledTimes(1);
+      expect(errors).not.toHaveBeenCalled();
     });
 
     it("starts one when the branch has none, and leaves one that came first alone", async () => {
@@ -204,6 +215,14 @@ describe("kickWorker", () => {
       expect(h.cancel).toHaveBeenCalledTimes(1);
       expect(h.start).toHaveBeenCalledTimes(2);
       expect(h.resumeHook).not.toHaveBeenCalled();
+      expect(errors).not.toHaveBeenCalled();
+    });
+
+    it("a run that ended by itself before it could be ended is no problem", async () => {
+      h.start.mockRejectedValueOnce(conflict(fx.miamiId, "wrun_old"));
+      h.cancel.mockRejectedValueOnce(new Error("run is already completed"));
+      await kickWorker(undefined, "replace", deps());
+      expect(h.start).toHaveBeenCalledTimes(2);
       expect(errors).not.toHaveBeenCalled();
     });
 

@@ -6,7 +6,7 @@ import { HookConflictError } from "workflow/errors";
 const h = vi.hoisted(() => ({
   log: [] as string[],
   slices: [] as unknown[],
-  unsent: [] as boolean[],
+  unsent: [] as (boolean | Error)[],
   /** Called with each sleep's length; `"hang"` leaves it sleeping (something else must wake it). */
   onSleep: (() => undefined) as (ms: number) => "hang" | undefined,
   wakes: [] as unknown[],
@@ -29,7 +29,9 @@ vi.mock("@/server/campaigns/send-slice", () => ({
 vi.mock("@/server/campaigns/worker", () => ({
   hasUnsentWork: async () => {
     h.log.push("check");
-    return h.unsent.shift() ?? false;
+    const next = h.unsent.shift() ?? false;
+    if (next instanceof Error) throw next;
+    return next;
   },
 }));
 vi.mock("workflow", () => ({
@@ -54,7 +56,7 @@ vi.mock("workflow/api", () => ({ start: h.start }));
 import { sendCampaigns, senderToken } from "@/workflows/send-campaigns";
 
 const CENTER = "6f1c2b3a-4d5e-4f60-8a7b-1c2d3e4f5a6b";
-const slice = (end: string, worked = true) => ({ end, worked });
+const slice = (end: string, sent = 0) => ({ end, sent });
 /** What `resumeHook` does: the payload goes to whoever waits, or is kept for the next one. */
 const wake = () => {
   const w = h.waiting;
@@ -92,10 +94,10 @@ describe("sendCampaigns", () => {
   });
 
   it("pauses by the rules: a backoff, then results, with the waits counted across slices", async () => {
-    h.slices = [slice("backoff"), ...Array(21).fill(slice("waiting")), slice("done")];
+    h.slices = [slice("backoff", 2), ...Array(20).fill(slice("waiting")), slice("done")];
     await sendCampaigns(CENTER);
     const sleeps = h.log.filter((l) => l.startsWith("sleep"));
-    expect(sleeps).toEqual([...Array(21).fill("sleep 30"), "sleep 300"]);
+    expect(sleeps).toEqual([...Array(20).fill("sleep 30"), "sleep 300"]);
   });
 
   it("a campaign started during a long wait is sent at once, and the waits start short again", async () => {
@@ -170,12 +172,21 @@ describe("sendCampaigns", () => {
     await expect(sendCampaigns(CENTER)).resolves.toBeUndefined();
   });
 
-  it("stops after 3 failing slices in a row, without starting another run", async () => {
-    h.slices = Array(3).fill(slice("failed", false));
-    h.unsent = [true];
+  it("an outage never ends the run: it keeps trying, with longer pauses, until the work is done", async () => {
+    h.slices = [...Array(25).fill(slice("failed")), slice("more", 5), slice("done")];
     await sendCampaigns(CENTER);
-    expect(h.log).toEqual([`slice ${CENTER}`, "sleep 5", `slice ${CENTER}`, "sleep 5", `slice ${CENTER}`]);
-    expect(h.start).not.toHaveBeenCalled();
+    const sleeps = h.log.filter((l) => l.startsWith("sleep"));
+    expect(sleeps.slice(0, 3)).toEqual(["sleep 5", "sleep 5", "sleep 30"]);
+    expect(sleeps.slice(-2)).toEqual(["sleep 300", "sleep 4"]);
+  });
+
+  it("when the last look or the new run's start fails, tries again after 5 min instead of losing the campaign", async () => {
+    h.slices = [slice("done")];
+    h.unsent = [new Error("database down"), true, true];
+    h.start.mockRejectedValueOnce(new Error("service down"));
+    await sendCampaigns(CENTER);
+    expect(h.log.slice(-6)).toEqual(["release", "check", "sleep 300", "check", "sleep 300", "check"]);
+    expect(h.start).toHaveBeenCalledTimes(2);
   });
 
   it("a step that was lost for good (its function died on every try) counts as a failure", async () => {

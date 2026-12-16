@@ -18,53 +18,45 @@ export type SliceEnd =
   /** A batch threw (already logged). */
   | "failed";
 
-/** `worked`: at least one batch held the branch and finished. */
-export type Slice = { end: SliceEnd; worked: boolean };
+/** `sent`: the messages handed to WhatsApp in the slice. */
+export type Slice = { end: SliceEnd; sent: number };
 
-/** Failing slices in a row, and looks in a row that had only results to wait for. */
-export type Counters = { failures: number; waits: number };
-
-export const FRESH: Counters = { failures: 0, waits: 0 };
-
-export type Move = { pauseMs: number; counters: Counters } | { stop: "done" | "failing" };
+/** The pause before the next slice, and how many pauses there were since a message was sent. */
+export type Move = { pauseMs: number; quiet: number };
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 export const NEXT_BATCH_PAUSE_MS = 4 * SECOND;
 const LONG_PAUSE_MS = 30 * SECOND;
 const FAILURE_PAUSE_MS = 5 * SECOND;
-const MAX_FAILURES = 3;
+/** This many failures in a row are tried again quickly: a lost connection is often gone by then. */
+const QUICK_FAILURES = 2;
 
 /**
- * The pause before look number `waits` (from 1): 30 s for the first 10 minutes, 5 min for the
- * next hour, then 15 min. It never gives up here: a message with no result is failed by the
- * worker after 24 h, and that ends the run.
+ * 30 s for the first 10 minutes, 5 min for the next hour, then 15 min. Sleeping costs no
+ * function time, so waiting for results and outages never end a run. A message with no result
+ * is failed by the worker after 24 h, and that ends the wait.
  */
-function waitingPause(waits: number): number {
-  if (waits <= 20) return LONG_PAUSE_MS;
-  if (waits <= 32) return 5 * MINUTE;
+function growingPause(quiet: number): number {
+  if (quiet <= 20) return LONG_PAUSE_MS;
+  if (quiet <= 32) return 5 * MINUTE;
   return 15 * MINUTE;
 }
 
-/** What the run does after a slice: pause and go again, or stop. */
-export function nextMove(slice: Slice, counters: Counters): Move {
+/** What the run does after a slice: pause and go again, or stop (null). */
+export function nextMove(slice: Slice, quiet: number): Move | null {
+  const more = slice.sent > 0 ? 1 : quiet + 1;
   switch (slice.end) {
     case "done":
-      return { stop: "done" };
+      return null;
     case "more":
-      return { pauseMs: NEXT_BATCH_PAUSE_MS, counters: FRESH };
-    case "backoff":
-      return { pauseMs: LONG_PAUSE_MS, counters: FRESH };
+      return { pauseMs: NEXT_BATCH_PAUSE_MS, quiet: 0 };
     case "busy":
-      return { pauseMs: LONG_PAUSE_MS, counters };
-    case "waiting": {
-      const waits = counters.waits + 1;
-      return { pauseMs: waitingPause(waits), counters: { failures: 0, waits } };
-    }
-    case "failed": {
-      const failures = (slice.worked ? 0 : counters.failures) + 1;
-      if (failures >= MAX_FAILURES) return { stop: "failing" };
-      return { pauseMs: FAILURE_PAUSE_MS, counters: { failures, waits: 0 } };
-    }
+      return { pauseMs: LONG_PAUSE_MS, quiet };
+    case "waiting":
+    case "backoff":
+      return { pauseMs: growingPause(more), quiet: more };
+    case "failed":
+      return { pauseMs: more <= QUICK_FAILURES ? FAILURE_PAUSE_MS : growingPause(more), quiet: more };
   }
 }
