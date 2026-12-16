@@ -26,7 +26,8 @@
       "attendance": "Attendance",
       "payments": "Payments",
       "collectPayment": "Collect payment",
-      "receipt": "Receipt"
+      "receipt": "Receipt",
+      "requirements": "Payment requirements"
     },
     "descriptions": {
       "home": "Saqr Educational Center: great teachers, clear schedules, and a branch near you.",
@@ -211,7 +212,14 @@
       "alreadyWaived": "This fee is already forgiven.",
       "nothingLeft": "This fee is fully paid; there's nothing left to forgive.",
       "belowPaid": "The new amount can't be less than what's already paid.",
-      "overCredit": "The amount is more than the student's credit."
+      "overCredit": "The amount is more than the student's credit.",
+      "targetKind": "Who this is for (a group, a level or students) can't change once it's made. Make a new one.",
+      "optionalFixed": "It can't change between required and optional once it's made. Make a new one.",
+      "hasPayments": "Money was recorded on this, even if the receipt was cancelled, so it can't be removed. Forgive what is left instead.",
+      "notOptional": "This is required from everyone, not optional.",
+      "notInTarget": "This isn't for this student.",
+      "studentsInactive": "These students are inactive: {names}. Remove them and save again.",
+      "tooManyStudents": "One requirement takes up to {max} students."
     },
     "forms": {
       "saving": "Saving…",
@@ -1316,12 +1324,21 @@
         "creditNow": "Their credit",
         "newStudent": "New student",
         "unsure": "We couldn't confirm the payment, and it may have been saved: check the receipts before saving again.",
-        "scanAgain": "A card was scanned while the payment was saving, so it wasn't read. Scan it again once saving is done.",
+        "scanAgain": "A card was scanned while something was saving, so it wasn't read. Scan it again once saving is done.",
         "balancesFailed": "We couldn't read the student's balance just now. Read it again before saving.",
         "balancesRetry": "Read it again",
         "leftSaved": "Receipt {no} saved: {name} paid {amount}",
         "leftProblem": "Payment from {name} ({amount}): {problem}",
-        "dismiss": "OK"
+        "dismiss": "OK",
+        "offers": {
+          "title": "Optional items",
+          "add": "Add",
+          "addOf": "Add {title}",
+          "added": "{title} charged to {name}",
+          "problem": "{title}: {problem}",
+          "unsure": "We couldn't confirm it was added, and it may have been: look for it under what's due before adding it again.",
+          "leftProblem": "Adding {title} to {name}: {problem}"
+        }
       },
       "list": {
         "from": "From",
@@ -1417,6 +1434,106 @@
           "amount": "Amount to give back, in pounds",
           "submit": "Give it back",
           "done": "Gave back {amount} from credit"
+        }
+      },
+      "requirements": {
+        "intro": "Books, handouts, trips and anything paid once.",
+        "chooseBranch": "Choose the branch at the top to add or change anything here.",
+        "empty": "No payment requirements yet.",
+        "back": "All payment requirements",
+        "required": "Required",
+        "optional": "Optional",
+        "target": {
+          "group": "Group {name}",
+          "level": "Level {name}",
+          "students": "Chosen students: {name}"
+        },
+        "col": {
+          "title": "Item",
+          "target": "For",
+          "amount": "Amount",
+          "due": "Due date",
+          "charged": "Charged",
+          "paid": "Paid",
+          "collected": "Collected",
+          "branch": "Branch"
+        },
+        "form": {
+          "add": "New requirement",
+          "addTitle": "New payment requirement",
+          "addBody": "A required one is charged to everyone it's for as soon as you save. An optional one charges nobody until you tick them.",
+          "edit": "Edit",
+          "editTitle": "Edit {title}",
+          "editBody": "A new amount applies only to those who haven't paid anything. Nobody already charged is removed.",
+          "title": "Name",
+          "titleHint": "Like: Revision book",
+          "amount": "Amount in pounds",
+          "due": "Due date",
+          "dueHint": "Anyone who joins up to this day is charged too.",
+          "type": "Type",
+          "for": "For",
+          "forGroup": "A group",
+          "forLevel": "A level",
+          "forStudents": "Students you choose",
+          "group": "Group",
+          "pickGroup": "Choose the group",
+          "stopped": "{name} (stopped)",
+          "level": "Level",
+          "pickLevel": "Choose the level",
+          "students": "Students",
+          "addStudents": "Add students",
+          "search": "Student name or ID",
+          "searchButton": "Search",
+          "noResults": "No student by that name.",
+          "addStudent": "Add {name}",
+          "alreadyIn": "Added",
+          "chosen": "Chosen ({count})",
+          "removeStudent": "Remove {name}",
+          "noSearch": "Choosing students by name needs access to view students.",
+          "create": "Create",
+          "save": "Save",
+          "created": "{title} created and charged to {count} students",
+          "createdOptional": "{title} created. Tick the students who want it.",
+          "saved": "{title} saved",
+          "unsure": "We couldn't confirm that {title} was saved, and it may have been: check the list before doing it again.",
+          "leftProblem": "{title}: {problem}"
+        },
+        "remove": {
+          "action": "Delete",
+          "title": "Delete this requirement?",
+          "body": "{title} will be deleted, and removed from the {count} students charged for it. This can't be undone.",
+          "confirm": "Delete",
+          "done": "{title} deleted",
+          "unsure": "We couldn't confirm the deletion, and it may have gone through: the list below was read again."
+        },
+        "students": {
+          "title": "Students",
+          "tickHint": "Tick a student to charge them; untick them while they haven't paid anything.",
+          "none": "No students here.",
+          "col": {
+            "tick": "Tick",
+            "student": "Student",
+            "state": "Status",
+            "amount": "Amount",
+            "paid": "Paid"
+          },
+          "tick": "Tick {name}",
+          "counts": "Counts",
+          "state": {
+            "paid": "Paid",
+            "partial": "Part paid",
+            "open": "Not paid",
+            "waived": "Forgiven",
+            "notTicked": "Not ticked"
+          },
+          "collected": "Collected",
+          "ticked": "{title} charged to {name}",
+          "unticked": "{title} removed from {name}",
+          "problem": "{name}: {problem}",
+          "unsure": "We couldn't confirm that was saved: the list was read again, so check it.",
+          "failed": "We couldn't read this just now. Read it again before changing anything.",
+          "retry": "Read it again",
+          "gone": "This isn't here any more; it may have been deleted."
         }
       }
     }

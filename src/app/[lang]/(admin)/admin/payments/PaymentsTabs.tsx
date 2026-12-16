@@ -3,12 +3,9 @@ import { localizePath, type Locale } from "@/i18n/config";
 import type { Dictionary } from "@/i18n/get-dictionary";
 import { cn } from "@/lib/utils";
 
-/** The requirements page («متطلبات الدفع», spec §5.8) isn't built yet; its tab shows once it is. */
-const REQUIREMENTS_BUILT = false;
-
 const TABS = [
-  { key: "receipts", href: "/admin/payments", built: true },
-  { key: "requirements", href: "/admin/payments/requirements", built: REQUIREMENTS_BUILT },
+  { key: "receipts", href: "/admin/payments" },
+  { key: "requirements", href: "/admin/payments/requirements" },
 ] as const;
 
 /** The «المدفوعات» page's sections, as links. */
@@ -23,7 +20,7 @@ export function PaymentsTabs({
 }) {
   return (
     <nav aria-label={t.label} className="flex gap-1 border-b border-border">
-      {TABS.filter((tab) => tab.built).map((tab) => (
+      {TABS.map((tab) => (
         <Link
           key={tab.key}
           href={localizePath(locale, tab.href)}

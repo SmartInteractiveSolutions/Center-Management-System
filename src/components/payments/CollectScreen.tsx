@@ -17,6 +17,7 @@ import {
   collectPaymentAction,
   findStudentForCollectAction,
 } from "@/app/[lang]/(admin)/admin/payments/actions";
+import { optInAction } from "@/app/[lang]/(admin)/admin/payments/requirements/actions";
 import { searchStudentsAction } from "@/app/[lang]/(admin)/admin/search-actions";
 import { ScanField } from "@/components/scan/ScanField";
 import { createPanelKeys, sendsKeyToScan } from "@/components/scan/scan-keys";
@@ -39,8 +40,9 @@ import { parseScannedCode } from "@/lib/student-code";
 import type { Refusal } from "@/server/attendance/marks";
 import type { CollectContext } from "@/server/payments/collect";
 import type { ChargeRow } from "@/server/payments/ledger";
+import type { RequirementOffer } from "@/server/payments/requirements";
 import type { StudentSearchResult } from "@/server/students/search";
-import { chargeLabelText, dueDateText, receiptHref } from "./labels";
+import { amountInput, chargeLabelText, dueDateText, receiptHref } from "./labels";
 
 // «تحصيل الدفع» (spec 2026-12-14-payments-design §5.5): find the student, see what they owe,
 // take money, print the receipt. The state lives in a reducer, and the confirm line comes from
@@ -51,6 +53,8 @@ export type Chip = "owes" | "thisMonth" | "plus1" | "plus2";
 export type CollectDone = { paymentId: string; receiptNo: number; amount: number };
 /** `refreshed`: a ticked fee was closed meanwhile. `unsure`: the payment may be saved or not. */
 export type CollectNotice = "refreshed" | "unsure";
+/** «ضيف» didn't go through; `unsure`: the student may be ticked or not. */
+export type OfferProblem = { title: string; error: ErrorPayload | "unsure" };
 
 export type CollectState = {
   ctx: CollectContext | null;
@@ -64,7 +68,7 @@ export type CollectState = {
   stale: boolean;
   /** Reading them again failed. */
   balancesFailed: boolean;
-  /** A card was scanned while a payment was saving, and not read. */
+  /** A card was scanned while something was saving, and not read. */
   missedScan: boolean;
   /** `?student=` named a student who isn't in this branch. */
   missing: boolean;
@@ -73,11 +77,13 @@ export type CollectState = {
   refusal: Refusal | null;
   error: ErrorPayload | null;
   notice: CollectNotice | null;
+  /** Apart from `notice`, so it never hides that a payment may be saved. */
+  offerProblem: OfferProblem | null;
 };
 
 export type CollectAction =
   | { type: "loaded"; ctx: CollectContext }
-  /** The student shown read again: what was typed stays; ticks on closed fees go. */
+  /** The student shown read again: what was typed stays; ticks on closed fees go, and it says so. */
   | { type: "refreshed"; ctx: CollectContext }
   /** The student's balances are being read again, or couldn't be. */
   | { type: "rereading"; studentId: string }
@@ -92,6 +98,8 @@ export type CollectAction =
   | { type: "note"; text: string }
   | { type: "saveFailed"; error: ErrorPayload | null; notice: CollectNotice | null }
   | { type: "saved"; done: CollectDone }
+  /** «ضيف» was answered. */
+  | { type: "offerAnswered"; problem: OfferProblem | null }
   | { type: "missedScan" }
   | { type: "reset" }
   /** The page was left: the next visit starts over with the student its link opens. */
@@ -113,6 +121,7 @@ export function initialCollectState(ctx: CollectContext | null, missing = false)
     refusal: null,
     error: null,
     notice: null,
+    offerProblem: null,
   };
 }
 
@@ -120,12 +129,6 @@ export function initialCollectState(ctx: CollectContext | null, missing = false)
 function parseAmount(text: string): number | null {
   const p = parseMoneyToPiasters(text);
   return p !== null && p > 0 ? p : null;
-}
-
-/** Piasters as the amount field's text: `60`, `120.50`. */
-function amountInput(p: number): string {
-  const pounds = String(Math.floor(p / 100));
-  return p % 100 === 0 ? pounds : `${pounds}.${String(p % 100).padStart(2, "0")}`;
 }
 
 function chipAmount(chip: Chip, ctx: CollectContext, text: string): number {
@@ -149,7 +152,10 @@ export function collectReducer(s: CollectState, a: CollectAction): CollectState 
     case "refreshed": {
       if (s.ctx?.student.id !== a.ctx.student.id) return s;
       const open = new Set(openCharges(a.ctx).map((c) => c.id));
-      return { ...s, ctx: a.ctx, stale: false, balancesFailed: false, ticked: s.ticked.filter((id) => open.has(id)) };
+      const ticked = s.ticked.filter((id) => open.has(id));
+      // A save's own answer, when there is one, says more than that a tick went.
+      const notice = ticked.length < s.ticked.length && !s.error && !s.notice ? "refreshed" : s.notice;
+      return { ...s, ctx: a.ctx, stale: false, balancesFailed: false, ticked, notice };
     }
     case "rereading":
     case "balancesFailed":
@@ -179,6 +185,8 @@ export function collectReducer(s: CollectState, a: CollectAction): CollectState 
       return { ...s, error: a.error, notice: a.notice };
     case "saved":
       return { ...initialCollectState(s.ctx), done: a.done, stale: true, missedScan: s.missedScan };
+    case "offerAnswered":
+      return { ...s, offerProblem: a.problem };
     case "missedScan":
       return { ...s, missedScan: true };
     case "reset":
@@ -326,10 +334,12 @@ export function CollectScreen({
   const [s, dispatch] = useReducer(collectReducer, initialState ?? initialCollectState(initial, missing));
   const [finding, setFinding] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [adding, setAdding] = useState(false);
   // Look-ups, balance reads and saves replace each other: only the newest one's answer is shown,
   // however the replies arrive, and none is after the page was left.
   const [turns] = useState(createTurns);
-  // Set at once, unlike `saving`: a double click never sends the payment twice.
+  // Set at once, unlike `saving` and `adding`: a double click never sends the payment or «ضيف»
+  // twice, and the two never run together.
   const busy = useRef(false);
 
   const money = (p: number) => <bdi>{formatMoneyPiasters(p, locale)}</bdi>;
@@ -340,6 +350,8 @@ export function CollectScreen({
 
   const problemText = ({ error, notice }: Pick<CollectState, "error" | "notice">) =>
     notice ? c[notice] : error && formatError(t.errors, locale, error);
+  const offerProblemText = ({ error }: OfferProblem) =>
+    error === "unsure" ? c.offers.unsure : formatError(t.errors, locale, error);
 
   const find = async (look: () => Promise<CollectAction>) => {
     if (busy.current) {
@@ -420,14 +432,15 @@ export function CollectScreen({
   // While saving and on the receipt no scan field has the focus: a card's keys would be lost, and
   // its Enter would press «اطبع» again. They are read here as the next card instead.
   const scanned = useEffectEvent(onCode);
-  const listening = saving || done !== null;
+  const sending = saving || adding;
+  const listening = sending || done !== null;
   useEffect(() => {
     if (!listening) return;
     const keys = createPanelKeys((raw) => scanned(raw));
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
       const el = document.activeElement;
-      // The payment's own fields are read-only while it saves: what lands there is a scan.
+      // The payment's own fields are read-only meanwhile: what lands there is a scan.
       const focused = el instanceof HTMLInputElement && el.readOnly ? null : el;
       if (e.key === "Enter" || sendsKeyToScan(e, focused, false)) keys(e, e.timeStamp);
     };
@@ -484,6 +497,43 @@ export function CollectScreen({
     } finally {
       release();
     }
+  };
+
+  const amountBox = useRef<HTMLInputElement>(null);
+
+  /** «ضيف»: ticks the student, then reads their fees again, so the new one can be paid at once. */
+  const addOffer = async (offer: RequirementOffer) => {
+    if (busy.current || finding > 0 || !ctx || s.stale) return;
+    busy.current = true;
+    setAdding(true);
+    const { id, name } = ctx.student;
+    const current = turns.take();
+    // No answer and `unknown` are the same: the student may be ticked, so neither says "try again".
+    const res = await settledAction(() => optInAction(offer.requirementId, id));
+    const problem: OfferProblem | null = res.ok
+      ? null
+      : { title: offer.title, error: res.error.code === "unknown" ? "unsure" : res.error };
+    const shown = current();
+    const whose = { title: <bdi>{offer.title}</bdi>, name: <bdi>{name}</bdi> };
+    if (shown) dispatch({ type: "offerAnswered", problem });
+    if (!problem) {
+      toast.success(fill(c.offers.added, whose));
+    } else if (!shown) {
+      // The page was left meanwhile, so the answer is told wherever the cashier is now.
+      toast.error(
+        fill(c.offers.leftProblem, { ...whose, problem: offerProblemText(problem) }),
+        problem.error === "unsure"
+          ? { duration: Infinity, action: { label: c.dismiss, onClick: () => {} } }
+          : { duration: 20_000 },
+      );
+    }
+    // A card can be scanned again; until the fees are read nothing can be saved or added.
+    busy.current = false;
+    setAdding(false);
+    if (shownStudent.current !== id) return;
+    const fresh = await reread(id);
+    // The pressed button is gone: on to the amount, unless the cashier is already typing.
+    if (fresh && amountBox.current && !(document.activeElement instanceof HTMLInputElement)) amountBox.current.focus();
   };
 
   const confirmLine = () => {
@@ -676,6 +726,41 @@ export function CollectScreen({
             {notDue.length > 0 && (
               <ChargesTable title={c.notDue} rows={notDue} pick={s.pick} ticked={s.ticked} stale={s.stale} onTick={tick} />
             )}
+            {ctx.offers.length > 0 && (
+              <div className="flex flex-col gap-2">
+                <h3 className="font-bold">{c.offers.title}</h3>
+                <ul className="flex flex-col gap-1">
+                  {ctx.offers.map((o) => (
+                    <li
+                      key={o.requirementId}
+                      className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-muted/50 px-3 py-2 text-sm"
+                    >
+                      <bdi className="font-medium">{o.title}</bdi>
+                      <span className="font-bold">{balance(o.amount)}</span>
+                      <span className="me-auto text-muted-foreground">{dueDateText(o.dueDate, locale)}</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        aria-label={interpolate(c.offers.addOf, { title: o.title })}
+                        disabled={sending || finding > 0 || s.stale}
+                        onClick={() => void addOffer(o)}
+                      >
+                        {c.offers.add}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {s.offerProblem && (
+              <p
+                role="alert"
+                className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 font-medium text-destructive"
+              >
+                {fill(c.offers.problem, { title: <bdi>{s.offerProblem.title}</bdi>, problem: offerProblemText(s.offerProblem) })}
+              </p>
+            )}
           </section>
 
           <section className="flex flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
@@ -683,6 +768,7 @@ export function CollectScreen({
               <Label htmlFor={`${uid}-amount`}>{c.amount}</Label>
               <Input
                 id={`${uid}-amount`}
+                ref={amountBox}
                 autoFocus
                 dir="ltr"
                 inputMode="decimal"
@@ -690,7 +776,7 @@ export function CollectScreen({
                 maxLength={20}
                 className="h-11 text-start text-xl font-bold md:text-xl"
                 value={s.amountText}
-                readOnly={saving}
+                readOnly={sending}
                 aria-invalid={badAmount}
                 aria-describedby={`${uid}-amount-hint`}
                 onChange={(e) => dispatch({ type: "amount", text: e.target.value })}
@@ -741,7 +827,7 @@ export function CollectScreen({
                 maxLength={200}
                 autoComplete="off"
                 value={s.note}
-                readOnly={saving}
+                readOnly={sending}
                 onChange={(e) => dispatch({ type: "note", text: e.target.value })}
               />
             </div>
@@ -751,7 +837,7 @@ export function CollectScreen({
               type="button"
               size="lg"
               className="w-full sm:w-fit"
-              disabled={amount === null || saving || finding > 0 || s.stale}
+              disabled={amount === null || sending || finding > 0 || s.stale}
               aria-busy={saving}
               onKeyDown={(e) => {
                 if (e.repeat) e.preventDefault();

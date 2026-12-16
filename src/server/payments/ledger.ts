@@ -98,7 +98,7 @@ function owesOf(studentId: SQL, centerId: SQL, today: string): SQL {
 const param = (v: string) => sql`${v}::uuid`;
 const STUDENT_ROW = { id: sql.raw("students.id"), centerId: sql.raw("students.center_id") };
 
-function statusOf(waived: boolean, amount: number, paid: number): ChargeStatus {
+export function statusOf(waived: boolean, amount: number, paid: number): ChargeStatus {
   if (waived) return "waived";
   if (amount - paid <= 0) return "paid";
   return paid > 0 ? "partial" : "open";
@@ -264,6 +264,23 @@ export async function owesByStudent(
     .where(and(inArray(students.id, ids), eq(students.centerId, centerId)));
   for (const r of rows) if (r.owes > 0) result.set(r.id, r.owes);
   return result;
+}
+
+/** Which of `studentIds` (one branch's) have credit, in id order, in one query. */
+export async function studentsWithCredit(ex: Executor, centerId: string, studentIds: string[]): Promise<string[]> {
+  if (studentIds.length === 0) return [];
+  const rows = await ex
+    .select({ id: students.id })
+    .from(students)
+    .where(
+      and(
+        inArray(students.id, studentIds),
+        eq(students.centerId, centerId),
+        sql`${creditOf(STUDENT_ROW.id, STUDENT_ROW.centerId)} > 0`,
+      ),
+    )
+    .orderBy(asc(students.id));
+  return rows.map((r) => r.id);
 }
 
 /**

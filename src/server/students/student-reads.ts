@@ -383,8 +383,8 @@ export type GroupOption = { id: string; levelId: string; active: boolean; group:
 /** A group the profile's «+ مجموعة» offers, with its monthly fee in piasters (the fee field's hint). */
 export type BranchGroupOption = GroupOption & { monthlyFee: number };
 
-/** One branch's levels (in the branch's sort order) and groups (by level, then subject and time). */
-async function branchOptions(db: Db, centerId: string): Promise<{ levels: LevelOption[]; groups: BranchGroupOption[] }> {
+/** One branch's levels (in the branch's sort order) and groups (by level, then subject and time). No permission check. */
+export async function branchOptions(db: Db, centerId: string): Promise<{ levels: LevelOption[]; groups: BranchGroupOption[] }> {
   const [lv, gs] = await Promise.all([
     db
       .select({ id: levels.id, name: levels.name, nameEn: levels.nameEn })

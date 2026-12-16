@@ -49,6 +49,7 @@ vi.mock("@/app/[lang]/(admin)/admin/payments/actions", () => ({
   collectContextAction: vi.fn(),
   collectPaymentAction: vi.fn(),
 }));
+vi.mock("@/app/[lang]/(admin)/admin/payments/requirements/actions", () => ({ optInAction: vi.fn() }));
 vi.mock("@/app/[lang]/(admin)/admin/search-actions", () => ({ searchStudentsAction: vi.fn() }));
 vi.mock("@/components/scan/ScanField", async () => {
   const { createElement } = await import("react");
@@ -86,6 +87,7 @@ vi.mock("@/components/ui/button", async () => {
 
 import { toast } from "sonner";
 import * as actions from "@/app/[lang]/(admin)/admin/payments/actions";
+import { optInAction } from "@/app/[lang]/(admin)/admin/payments/requirements/actions";
 import { searchStudentsAction } from "@/app/[lang]/(admin)/admin/search-actions";
 import {
   CollectScreen,
@@ -125,7 +127,9 @@ const DEC = row({ id: "c-dec", period: "2026-12" });
 const NOV = row({ id: "c-nov", period: "2026-11", paid: 2000, remaining: 4000, status: "partial" });
 const JAN = row({ id: "c-jan", period: "2027-01", due: false });
 
-function context(over: { charges?: ChargeRow[]; owes?: number; credit?: number; monthlyFees?: number } = {}): CollectContext {
+function context(
+  over: { charges?: ChargeRow[]; owes?: number; credit?: number; monthlyFees?: number; offers?: CollectContext["offers"] } = {},
+): CollectContext {
   const charges = over.charges ?? [DEC];
   const dueNow = charges.filter((x) => x.due).reduce((s, x) => s + x.remaining, 0);
   return {
@@ -133,6 +137,7 @@ function context(over: { charges?: ChargeRow[]; owes?: number; credit?: number; 
     ledger: { charges, credit: over.credit ?? 0, dueNow, owes: over.owes ?? dueNow },
     monthlyFees: over.monthlyFees ?? 6000,
     thisMonthRemaining: charges.filter((x) => x.label.period === "2026-12").reduce((s, x) => s + x.remaining, 0),
+    offers: over.offers ?? [],
   };
 }
 
@@ -654,6 +659,191 @@ describe("a card scanned while saving", () => {
     expect(screen(s)).toContain(c.scanAgain);
     expect(collectReducer(s, { type: "loaded", ctx: context() }).missedScan).toBe(false);
     expect(toast.error).not.toHaveBeenCalled();
+  });
+});
+
+describe("«ضيف»: an optional requirement", () => {
+  const TRIP = { requirementId: "r-trip", title: "رحلة المتحف", amount: 25_000, dueDate: "2026-12-20" };
+  const BOOK = { requirementId: "r-book", title: "كتاب المراجعة", amount: 5000, dueDate: "2026-12-25" };
+  const add = (o: { title: string }) => c.offers.addOf.replace("{title}", o.title);
+  const tripCharge: ChargeRow = {
+    ...row({ id: "c-trip", period: "2026-12" }),
+    kind: "requirement",
+    label: { period: null, groupName: null, title: TRIP.title },
+    amount: 25_000,
+    remaining: 25_000,
+  };
+  const before = () => context({ charges: [NOV, DEC], offers: [TRIP, BOOK] });
+  const ticked = () => context({ charges: [NOV, DEC, tripCharge], offers: [BOOK] });
+  const typed = () =>
+    state({ ctx: before(), amountText: "250", pick: true, ticked: ["c-dec"], note: "أبوها" });
+  const click = async (o: { title: string }) => {
+    void h.clicks.get(add(o))!();
+    await flush();
+  };
+  const text = (html: string) => html.replace(/<[^>]+>/g, "");
+  const isDisabled = (html: string, label: string) => {
+    const tag = new RegExp(`<button[^>]*(aria-label="${label}")[^>]*>|<button[^>]*>(?=${label}</button>)`).exec(html);
+    return tag![0].includes('disabled=""');
+  };
+  /** Effects as the browser runs them, with no keys to listen to. */
+  const showPage = () => {
+    vi.stubGlobal("document", { addEventListener: vi.fn(), removeEventListener: vi.fn(), querySelector: vi.fn() });
+    return show();
+  };
+
+  it("lists what the student can be added to, with the amount; nothing without any", () => {
+    const html = screen(state({ ctx: before() }));
+    expect(html).toContain(c.offers.title);
+    for (const o of [TRIP, BOOK]) expect(html).toContain(o.title);
+    expect(html).toContain("250 ج.م");
+    expect(screen(state())).not.toContain(c.offers.title);
+  });
+
+  it("ticks the student once on a double click, then the new fee can be collected; what was chosen stays", async () => {
+    vi.mocked(optInAction).mockResolvedValue({ ok: true, data: undefined });
+    vi.mocked(actions.collectContextAction).mockResolvedValue({ ok: true, data: ticked() });
+    const from = typed();
+    screen(from);
+    const press = h.clicks.get(add(TRIP))!;
+    void press();
+    void press();
+    await flush();
+    expect(optInAction).toHaveBeenCalledExactlyOnceWith(TRIP.requirementId, STUDENT);
+    const s = after(from);
+    expect(s).toEqual({ ...from, ctx: ticked() });
+    const html = screen(s);
+    expect(html).toContain(TRIP.title);
+    expect(h.clicks.has(add(BOOK))).toBe(true);
+    expect(html.match(/type="checkbox"/g)).toHaveLength(3);
+  });
+
+  it("no payment can be saved while it is being added, nor anything added while one is saved", async () => {
+    vi.mocked(optInAction).mockReturnValue(new Promise(() => {}));
+    screen(typed());
+    await click(TRIP);
+    await h.clicks.get(c.save)!();
+    expect(actions.collectPaymentAction).not.toHaveBeenCalled();
+
+    h.clicks.clear();
+    vi.mocked(optInAction).mockClear();
+    vi.mocked(actions.collectPaymentAction).mockReturnValue(new Promise(() => {}));
+    screen(typed());
+    void h.clicks.get(c.save)!();
+    await click(TRIP);
+    expect(actions.collectPaymentAction).toHaveBeenCalledTimes(1);
+    expect(optInAction).not.toHaveBeenCalled();
+  });
+
+  it("a card scanned meanwhile asks to be scanned again", async () => {
+    vi.mocked(optInAction).mockReturnValue(new Promise(() => {}));
+    const from = typed();
+    screen(from);
+    await click(TRIP);
+    h.onCode!("M-000200");
+    expect(actions.findStudentForCollectAction).not.toHaveBeenCalled();
+    expect(after(from).missedScan).toBe(true);
+  });
+
+  it.each([
+    ["the call throws", () => vi.mocked(optInAction).mockRejectedValue(new Error("offline"))],
+    ["the server answers `unknown`", () => vi.mocked(optInAction).mockResolvedValue({ ok: false, error: { code: "unknown" } })],
+  ])("%s: it may be added, so it says to look for it and reads the fees again", async (_, fail) => {
+    fail();
+    vi.mocked(actions.collectContextAction).mockResolvedValue({ ok: true, data: ticked() });
+    const from = typed();
+    screen(from);
+    await click(TRIP);
+    const s = after(from);
+    expect(s.ctx).toEqual(ticked());
+    expect(s).toMatchObject({ amountText: "250", ticked: ["c-dec"], note: "أبوها" });
+    const html = screen(s);
+    expect(text(html)).toContain(`${TRIP.title}: ${c.offers.unsure}`);
+    expect(html).not.toContain(ar.client.errors.unknown);
+  });
+
+  it("when the fees can't be read after it, nothing can be added or saved", async () => {
+    vi.mocked(optInAction).mockRejectedValue(new Error("offline"));
+    vi.mocked(actions.collectContextAction).mockRejectedValue(new Error("offline"));
+    const from = typed();
+    screen(from);
+    await click(TRIP);
+    const s = after(from);
+    expect(s).toMatchObject({ stale: true, balancesFailed: true });
+    const html = screen(s);
+    expect(html).not.toContain("ج.م");
+    expect(isDisabled(html, add(TRIP))).toBe(true);
+    expect(isDisabled(html, c.save)).toBe(true);
+    vi.mocked(optInAction).mockClear();
+    await click(TRIP);
+    expect(optInAction).not.toHaveBeenCalled();
+  });
+
+  it("a refusal says why, by the requirement's name; the next one that works clears it", async () => {
+    vi.mocked(optInAction).mockResolvedValue({ ok: false, error: { code: "notInTarget" } });
+    vi.mocked(actions.collectContextAction).mockResolvedValue({ ok: true, data: before() });
+    const from = typed();
+    screen(from);
+    await click(TRIP);
+    const s = after(from);
+    expect(text(screen(s))).toContain(`${TRIP.title}: ${ar.client.errors.notInTarget}`);
+
+    h.dispatched.length = 0;
+    vi.mocked(optInAction).mockResolvedValue({ ok: true, data: undefined });
+    await click(TRIP);
+    expect(after(s).offerProblem).toBeNull();
+  });
+
+  it("never clears the warning that a payment may be saved", async () => {
+    vi.mocked(optInAction).mockResolvedValue({ ok: true, data: undefined });
+    vi.mocked(actions.collectContextAction).mockResolvedValue({ ok: true, data: context({ charges: [tripCharge] }) });
+    const from = { ...typed(), notice: "unsure" as const };
+    screen(from);
+    await click(TRIP);
+    expect(screen(after(from))).toContain(c.unsure);
+  });
+
+  it("a tick that goes because its fee was closed meanwhile is said", () => {
+    const s = collectReducer(typed(), { type: "refreshed", ctx: context({ charges: [NOV, tripCharge] }) });
+    expect(s).toMatchObject({ ticked: [], notice: "refreshed", amountText: "250" });
+    expect(screen(s)).toContain(c.refreshed);
+    // Nothing dropped, nothing said.
+    expect(collectReducer(typed(), { type: "refreshed", ctx: ticked() }).notice).toBeNull();
+  });
+
+  it("the page left meanwhile: a toast names the student and the requirement; nobody's fees are read", async () => {
+    let answer!: (r: { ok: false; error: { code: "unknown" } }) => void;
+    vi.mocked(optInAction).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const from = typed();
+    screen(from, { initial: null });
+    const leave = showPage();
+    await click(TRIP);
+    leave();
+    answer({ ok: false, error: { code: "unknown" } });
+    await flush();
+    const said = text(renderToStaticMarkup(createElement("p", null, vi.mocked(toast.error).mock.calls[0][0] as never)));
+    for (const part of ["سلمى أحمد", TRIP.title, c.offers.unsure]) expect(said).toContain(part);
+    expect(vi.mocked(toast.error).mock.calls[0][1]).toMatchObject({ duration: Infinity });
+    expect(actions.collectContextAction).not.toHaveBeenCalled();
+    expect(after(from)).toEqual(initialCollectState(null));
+  });
+
+  it("another student scanned right after: the first one's fees never replace theirs", async () => {
+    vi.mocked(optInAction).mockResolvedValue({ ok: true, data: undefined });
+    let fees!: (r: { ok: true; data: CollectContext }) => void;
+    const other = { ...context({ charges: [JAN] }), student: { ...context().student, id: "other", name: "عمر خالد" } };
+    vi.mocked(actions.collectContextAction)
+      .mockReturnValueOnce(new Promise((resolve) => (fees = resolve)))
+      .mockResolvedValue({ ok: true, data: other });
+    vi.mocked(actions.findStudentForCollectAction).mockResolvedValue({ ok: true, data: { kind: "found", studentId: "other" } });
+    const from = typed();
+    screen(from);
+    await click(TRIP);
+    h.onCode!("M-000200");
+    await flush();
+    fees({ ok: true, data: ticked() });
+    await flush();
+    expect(after(from)).toEqual(initialCollectState(other));
   });
 });
 

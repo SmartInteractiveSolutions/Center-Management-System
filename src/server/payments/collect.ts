@@ -16,6 +16,7 @@ import { groupParts, toGroupParts } from "../students/enrollments";
 import { parseInput } from "../validate";
 import { lockStudent, paidOf, readLedger, type StudentLedger } from "./ledger";
 import { ensureMonthlyCharges } from "./monthly";
+import { offersFor, type RequirementOffer } from "./requirements";
 
 // «تحصيل الدفع» (spec 2026-12-14-payments-design §5.5). Taking money is one transaction that
 // starts with the student's lock: the next receipt number, the payment, its allocations
@@ -54,6 +55,8 @@ export type CollectContext = {
   monthlyFees: number;
   /** Σ remaining of this period's monthly charges, piasters. */
   thisMonthRemaining: number;
+  /** Optional requirements for the student that they aren't ticked into («ضيف», §5.8). */
+  offers: RequirementOffer[];
 };
 
 /**
@@ -154,6 +157,7 @@ export async function collectContext(
       ledger,
       monthlyFees: open.reduce((sum, g) => sum + g.fee, 0),
       thisMonthRemaining,
+      offers: await offersFor(tx, centerId, studentId, today),
     };
   });
 }

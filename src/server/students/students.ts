@@ -9,6 +9,7 @@ import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
 import { pgErrorInfo, translateDbError } from "../db-errors";
 import { ensureMonthlyCharges, forgiveNeverRan } from "../payments/monthly";
+import { chargeRequirementsOnJoin, holdRequirements, holdRequirementsOf } from "../payments/requirements";
 import { assertInScope, centerFilter, isUuid, requireWriteCenter, type CenterScope } from "../scope";
 import { cardError, readScannedCode } from "./cards";
 import { liftDeletedParentBan, syncStudentLoginBan } from "./login-bans";
@@ -104,8 +105,9 @@ async function endOpenEnrollments(
  * card row is locked `FOR UPDATE` (two desks scanning one card queue up, and the second gets
  * `cardInUse`); the level, the groups (active, same branch) and a linked parent must be the
  * branch's (else not found); a new parent is created; the card goes active; each group gets
- * an enrolment starting today (Cairo). Records `student.register`, and `parent.create` for a
- * new parent.
+ * an enrolment starting today (Cairo). This month's fees, and the level's and the groups'
+ * one-off charges still due, are created at once (payments §5.4, §5.8). Records
+ * `student.register`, and `parent.create` for a new parent.
  */
 export async function registerStudent(
   db: Db,
@@ -118,6 +120,7 @@ export async function registerStudent(
   const { data, parent } = parseRegistration(input);
   try {
     return await db.transaction(async (tx) => {
+      await holdRequirements(tx, centerId);
       const scanned = await readScannedCode(tx, centerId, data.code);
       if (scanned.kind === "invalid") throw cardError("invalid");
       // Told by the letter alone: nothing about another branch's cards is read.
@@ -159,8 +162,8 @@ export async function registerStudent(
         .returning({ id: studentCards.id });
       if (!activated) throw cardError("cardInUse");
 
+      const startDate = cairoDate(new Date());
       if (data.groups.length > 0) {
-        const startDate = cairoDate(new Date());
         await tx.insert(enrollments).values(
           data.groups.map((g) => ({
             centerId,
@@ -173,6 +176,10 @@ export async function registerStudent(
         );
         // This month's fees, if eligible (payments §5.4); the new student row is ours alone.
         await ensureMonthlyCharges(tx, { period: periodOf(startDate), centerId, studentId: student.id });
+      }
+      await chargeRequirementsOnJoin(tx, centerId, student.id, startDate, { levelId: data.levelId });
+      for (const { groupId } of data.groups) {
+        await chargeRequirementsOnJoin(tx, centerId, student.id, startDate, { groupId });
       }
 
       await recordActivity(tx, {
@@ -193,6 +200,7 @@ export async function registerStudent(
 /**
  * Edits a student's details and parent link (`{ mode }`, as in registration). The ID is never
  * editable: a `code` in the input is ignored. A new parent is created under `students.edit`.
+ * Another level brings its one-off charges still due (payments §5.8).
  */
 export async function updateStudent(
   db: Db,
@@ -205,6 +213,7 @@ export async function updateStudent(
   const { data, parent } = parseStudentUpdate(input);
   try {
     await db.transaction(async (tx) => {
+      await holdRequirementsOf(tx, scope, id);
       const s = await lockStudent(tx, scope, id);
       await assertLevel(tx, s.centerId, data.levelId);
       const parentId = await resolveParentChoice(tx, actor, s.centerId, parent, s.parentId);
@@ -229,6 +238,9 @@ export async function updateStudent(
         entityId: s.id,
         details: { code: s.code, name: data.fullName },
       });
+      if (data.levelId !== s.levelId) {
+        await chargeRequirementsOnJoin(tx, s.centerId, s.id, cairoDate(new Date()), { levelId: data.levelId });
+      }
     });
   } catch (err) {
     return translateDbError(err, STUDENT_DB_ERRORS);

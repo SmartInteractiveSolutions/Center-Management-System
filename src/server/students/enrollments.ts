@@ -12,6 +12,7 @@ import type { Actor } from "../actor";
 import { translateDbError } from "../db-errors";
 import { lockStudent } from "../payments/ledger";
 import { ensureMonthlyCharges, forgiveNeverRan } from "../payments/monthly";
+import { chargeRequirementsOnJoin, holdRequirementsOf } from "../payments/requirements";
 import { hhmm } from "../setup/groups";
 import { assertInScope, centerFilter, isUuid, type CenterScope } from "../scope";
 import { parseInput } from "../validate";
@@ -227,7 +228,8 @@ export async function groupCenter(ex: Executor, scope: CenterScope, groupId: str
  * to today (Cairo); a second open enrolment in the same group is `alreadyEnrolled`.
  * Records `enrollment.create` on the student. If the enrolment is eligible for the current
  * Cairo month, that month's fee is created at once and paid from the student's credit
- * (payments spec §5.4), under the student lock already held.
+ * (payments spec §5.4), under the student lock already held; so are the group's one-off
+ * charges still due (§5.8).
  */
 export async function enrollStudent(
   db: Db,
@@ -243,6 +245,7 @@ export async function enrollStudent(
   const groupId = d.groupId;
   try {
     return await db.transaction(async (tx) => {
+      await holdRequirementsOf(tx, scope, studentId);
       const [s] = await tx
         .select({ id: students.id, centerId: students.centerId, code: students.code, status: students.status, deletedAt: students.deletedAt })
         .from(students)
@@ -299,6 +302,7 @@ export async function enrollStudent(
         studentId: s.id,
         enrollmentId: row.id,
       });
+      await chargeRequirementsOnJoin(tx, s.centerId, s.id, today, { groupId: g.id });
       return row;
     });
   } catch (err) {

@@ -1,6 +1,9 @@
 import { localizePath, type Locale } from "@/i18n/config";
 import { formatDate, formatTime } from "@/i18n/format";
+import type { ClientDictionary } from "@/i18n/get-dictionary";
+import { interpolate } from "@/i18n/interpolate";
 import type { ChargeLabel } from "@/server/payments/ledger";
+import type { RequirementRow } from "@/server/payments/requirements";
 
 // How a fee is named on the money screens and the receipt (spec 2026-12-14-payments-design
 // §5.5): a monthly fee by its month and group («ديسمبر 2026 · …»), a one-off by its title.
@@ -43,6 +46,20 @@ export function cairoDateTime(iso: string, locale: Locale): { date: string; time
 /** The receipt's print address, which opens the print dialog by itself. */
 export function receiptHref(locale: Locale, paymentId: string): string {
   return localizePath(locale, `/receipt/${paymentId}?print=1`);
+}
+
+/** Who a one-off charge is for: «مجموعة …», «مستوى …» or how many chosen students. */
+export function requirementTargetText(
+  t: ClientDictionary["payments"]["requirements"],
+  r: Pick<RequirementRow, "target" | "targetLabel">,
+): string {
+  return interpolate(t.target[r.target], { name: r.targetLabel });
+}
+
+/** Piasters as the text of an amount field: `60`, `120.50`. */
+export function amountInput(p: number): string {
+  const pounds = String(Math.floor(p / 100));
+  return p % 100 === 0 ? pounds : `${pounds}.${String(p % 100).padStart(2, "0")}`;
 }
 
 /** A `YYYY-MM-DD` due date as a Cairo date. */
