@@ -1,0 +1,101 @@
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { neonConfig, Pool, type PoolClient } from "@neondatabase/serverless";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import ws from "ws";
+import { RetryingPool } from "@/db/pool";
+
+const noWait = { retryDelaysMs: [0, 0] };
+
+describe("RetryingPool against a server that hangs up while connecting", () => {
+  let server: Server;
+  let upgrades = 0;
+
+  beforeEach(async () => {
+    upgrades = 0;
+    server = createServer();
+    server.on("upgrade", (_req, socket) => {
+      upgrades += 1;
+      socket.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    neonConfig.webSocketConstructor = ws;
+    neonConfig.useSecureWebSocket = false;
+    neonConfig.wsProxy = () => `127.0.0.1:${port}/v2`;
+  });
+
+  afterEach(async () => {
+    neonConfig.useSecureWebSocket = true;
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  it("tries three times, then reports the connection error", async () => {
+    const pool = new RetryingPool({ connectionString: "postgres://u:p@db.test/x" }, noWait);
+    await expect(pool.query("select 1")).rejects.toMatchObject({ message: "socket hang up" });
+    expect(upgrades).toBe(3);
+    await pool.end();
+  });
+});
+
+describe("RetryingPool", () => {
+  const dropped = () => Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+  const fakeClient = () => {
+    const query = vi.fn((...args: unknown[]) => {
+      const done = args.at(-1) as (e: Error | undefined, r: unknown) => void;
+      done(undefined, { rows: [{ n: 1 }] });
+    });
+    const client = { query, release: vi.fn(), once: vi.fn(), removeListener: vi.fn() };
+    return client as typeof client & PoolClient;
+  };
+  const makePool = () => new RetryingPool({ connectionString: "postgres://u:p@db.test/x" }, noWait);
+
+  afterEach(() => vi.restoreAllMocks());
+
+  /** `Pool.prototype.connect`, answering each call with the next outcome. */
+  function connectWith(...outcomes: (Error | PoolClient)[]) {
+    return vi.spyOn(Pool.prototype, "connect").mockImplementation((async () => {
+      const next = outcomes.shift();
+      if (next instanceof Error) throw next;
+      return next;
+    }) as never);
+  }
+
+  it("runs the query once, on the connection that worked", async () => {
+    const client = fakeClient();
+    const connect = connectWith(dropped(), client);
+    await expect(makePool().query("select 1")).resolves.toMatchObject({ rows: [{ n: 1 }] });
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(client.query).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries connect() itself, which transactions use", async () => {
+    const client = fakeClient();
+    connectWith(dropped(), dropped(), client);
+    await expect(makePool().connect()).resolves.toBe(client);
+  });
+
+  it("does not retry when the database itself refuses, such as a wrong password", async () => {
+    const refused = Object.assign(new Error("password authentication failed"), { code: "28P01", severity: "FATAL" });
+    const connect = connectWith(refused);
+    await expect(makePool().connect()).rejects.toBe(refused);
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("never re-runs a query that failed after connecting", async () => {
+    const client = fakeClient();
+    client.query.mockImplementation((...args: unknown[]) => {
+      (args.at(-1) as (e: Error) => void)(dropped());
+    });
+    const connect = connectWith(client);
+    await expect(makePool().query("insert …")).rejects.toThrow("socket hang up");
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(client.query).toHaveBeenCalledTimes(1);
+  });
+
+  it("survives an idle connection dropping instead of crashing the process", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(() => makePool().emit("error", dropped(), fakeClient())).not.toThrow();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
