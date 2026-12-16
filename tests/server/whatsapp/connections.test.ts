@@ -301,7 +301,7 @@ describe("whatsapp connections", () => {
     const sender = await loadSender(fx.db, fx.miamiId, { fetch: fake });
     expect(sender?.perMinute).toBe(15);
     status = 201;
-    expect(await sender!.client.checkConnection()).toBe(true);
+    expect(await sender!.client.checkConnection()).toBe("ok");
     expect(calls.at(-1)?.auth).toBe(`Bearer ${TOKEN}`);
     // Testing writes nothing to the log.
     expect((await logs()).map((r) => r.action)).toEqual(["whatsapp_connection.create"]);

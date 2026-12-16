@@ -15,6 +15,7 @@ import { sealSecret } from "@/server/crypto/secret-box";
 import {
   createHypersender,
   type Hypersender,
+  type ConnectionState,
   type MediaKind,
   type QueuedResult,
   type SendResult,
@@ -93,10 +94,14 @@ function fakeSender(
     results?: Record<string, QueuedResult>;
     defaultResult?: QueuedResult;
     onSend?: (call: SendCall) => unknown;
+    /** What each check of the connection finds (the last one repeats; default: ok). */
+    checks?: ConnectionState[];
   } = {},
 ) {
   const calls: SendCall[] = [];
   const lookups: string[] = [];
+  const checks = [...(opts.checks ?? [])];
+  const checkedAt: number[] = [];
   const replies = [...(opts.replies ?? [])];
   let n = 0;
   const send = async (call: SendCall): Promise<SendResult> => {
@@ -113,9 +118,12 @@ function fakeSender(
       lookups.push(uuid);
       return opts.results?.[uuid] ?? opts.defaultResult ?? { state: "processing" };
     },
-    checkConnection: async () => true,
+    checkConnection: async () => {
+      checkedAt.push(c.t);
+      return (checks.length > 1 ? checks.shift() : checks[0]) ?? "ok";
+    },
   };
-  return { sender: { client, perMinute: opts.perMinute ?? 100 }, calls, lookups };
+  return { sender: { client, perMinute: opts.perMinute ?? 100 }, calls, lookups, checkedAt };
 }
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
@@ -145,6 +153,7 @@ type RecipientSeed = {
   lastCheckedAt?: Date;
   position?: number;
   partsSent?: number;
+  error?: string;
 };
 
 type AttachmentSeed = { url: string; kind: MediaKind; mimetype: string; name: string };
@@ -196,6 +205,7 @@ async function makeCampaign(opts: {
         queuedAt: r.queuedAt ?? null,
         lastCheckedAt: r.lastCheckedAt ?? null,
         partsSent: r.partsSent ?? 0,
+        error: r.error ?? null,
       })),
     );
   }
@@ -473,8 +483,10 @@ describe("runWorkerBatch: pace", () => {
 describe("runWorkerBatch: WhatsApp down or rate-limiting (Review Focus 3)", () => {
   const cases: [string, Response | Error][] = [
     ["a 429", json(429, { message: "Too Many Attempts." })],
-    ["a 503", json(503, { message: "down" })],
-    ["a thrown fetch", new TypeError("fetch failed")],
+    [
+      "a connection that never opened",
+      new TypeError("fetch failed", { cause: Object.assign(new Error("refused"), { code: "ECONNREFUSED" }) }),
+    ],
   ];
   for (const [label, reply] of cases) {
     it(`${label} puts the number back to pending, fails nothing and ends the batch with a backoff`, async () => {
@@ -498,6 +510,176 @@ describe("runWorkerBatch: WhatsApp down or rate-limiting (Review Focus 3)", () =
     expect(await run(c, f.sender)).toMatchObject({ sent: 1, backoff: false });
     expect(await recipient(id, mobile(1))).toMatchObject({ status: "failed", error: message, attempts: 1 });
     expect((await recipient(id, mobile(2))).status).toBe("queued");
+  });
+});
+
+describe("runWorkerBatch: WhatsApp's answer is lost (the message may have gone)", () => {
+  const MIN = 60_000;
+  const unsure: SendResult = { ok: false, retry: false, unsure: true, error: "timeout" };
+  const LOST = "no clear answer from WhatsApp (timeout) — it may have arrived, check this number by hand";
+  const many = (n: number) => Array.from({ length: n }, (_, i) => ({ mobile: mobile(i + 1) }));
+  const statuses = async (id: string) => (await recipientsOf(id)).map((r) => r.status);
+
+  const cases: [string, Response | Error][] = [
+    ["a 503", json(503, { message: "down" })],
+    ["a dropped connection", new TypeError("fetch failed", { cause: Object.assign(new Error("closed"), { code: "UND_ERR_SOCKET" }) })],
+    ["a timeout", new DOMException("aborted", "AbortError")],
+  ];
+  for (const [label, reply] of cases) {
+    it(`${label} fails that number for a person to check, ends the batch with a backoff, and never resends it`, async () => {
+      const id = await makeCampaign({ recipients: many(2) });
+      const c = clock();
+      const r = realSender([reply]);
+      expect(await run(c, r.sender)).toEqual({ sent: 0, more: true, leased: true, backoff: true, onlyQueued: false });
+      expect(r.urls).toHaveLength(1);
+      const [first, second] = await recipientsOf(id);
+      expect(first).toMatchObject({ status: "failed", attempts: 1, partsSent: 0 });
+      expect(first.error).toMatch(/^no clear answer from WhatsApp \(.+\) — it may have arrived, check this number by hand$/);
+      expect(second).toMatchObject({ status: "pending", attempts: 0, error: null });
+      expect((await campaignRow(id)).status).toBe("sending");
+      expect(await leaseOf(fx.miamiId)).toBeNull();
+
+      c.advance(MIN);
+      const f = fakeSender(c);
+      await run(c, f.sender);
+      expect(f.calls.map((x) => x.chatId)).toEqual([chat(mobile(2))]);
+    });
+  }
+
+  it("counts toward the pace: it may have gone out", async () => {
+    await makeCampaign({ recipients: many(2) });
+    const c = clock();
+    await run(c, fakeSender(c, { perMinute: 1, replies: [unsure] }).sender);
+    const f = fakeSender(c, { perMinute: 1 });
+    c.advance(30_000);
+    await run(c, f.sender);
+    expect(f.calls.every((x) => x.at >= T0 + MIN)).toBe(true);
+  });
+
+  it("lost on the last number: the campaign finishes", async () => {
+    const id = await makeCampaign({ recipients: many(1) });
+    const c = clock();
+    expect(await run(c, fakeSender(c, { replies: [unsure] }).sender)).toMatchObject({ more: false });
+    expect((await campaignRow(id)).status).toBe("done");
+    expect((await recipient(id, mobile(1))).error).toBe(LOST);
+  });
+
+  it("a cancel during that send still leaves the number failed, not skipped", async () => {
+    const id = await makeCampaign({ recipients: many(1) });
+    const c = clock();
+    const f = fakeSender(c, {
+      replies: [unsure],
+      onSend: () => fx.db.update(campaigns).set({ status: "cancelled" }).where(eq(campaigns.id, id)),
+    });
+    await run(c, f.sender);
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "failed", error: LOST });
+  });
+
+  it("looks before it sends again: while WhatsApp is down no more numbers are lost, then it carries on by itself", async () => {
+    const id = await makeCampaign({ recipients: many(3) });
+    const c = clock();
+    await run(c, fakeSender(c, { replies: [unsure] }).sender);
+
+    const down = fakeSender(c, { checks: ["down"] });
+    for (let i = 0; i < 5; i++) {
+      c.advance(5 * MIN);
+      expect(await run(c, down.sender)).toEqual({ sent: 0, more: true, leased: true, backoff: true, onlyQueued: false });
+    }
+    expect(down.calls).toHaveLength(0);
+    expect(down.checkedAt).toHaveLength(5);
+    expect(await statuses(id)).toEqual(["failed", "pending", "pending"]);
+
+    c.advance(MIN);
+    const back = fakeSender(c);
+    expect(await run(c, back.sender)).toMatchObject({ sent: 2, backoff: false });
+    expect(back.checkedAt).toHaveLength(1);
+    // Once one got through there is nothing to look for.
+    await makeCampaign({ recipients: [{ mobile: mobile(9) }] });
+    c.advance(MIN);
+    const later = fakeSender(c);
+    await run(c, later.sender);
+    expect(later.checkedAt).toHaveLength(0);
+  });
+
+  it("a look that stays down for hours is not trusted for ever: one number is tried every 6 hours", async () => {
+    const id = await makeCampaign({ recipients: many(10) });
+    const c = clock();
+    await run(c, fakeSender(c, { replies: [unsure] }).sender);
+    const f = fakeSender(c, { checks: ["down"], replies: Array(9).fill(unsure) });
+    // A whole night down, a batch every 15 minutes.
+    for (let i = 0; i < 12 * 4; i++) {
+      c.advance(15 * MIN);
+      expect(await run(c, f.sender)).toMatchObject({ backoff: true, more: true });
+    }
+    expect(f.calls).toHaveLength(2);
+    // Still sending, so it carries on by itself when WhatsApp is back.
+    expect((await campaignRow(id)).status).toBe("sending");
+    c.advance(15 * MIN);
+    expect(await run(c, fakeSender(c).sender)).toMatchObject({ sent: 7 });
+  });
+
+  it("lookups that hang use up the batch: it backs off, rather than asking again at once", async () => {
+    await makeCampaign({
+      recipients: [
+        ...Array.from({ length: 4 }, (_, i) => ({ mobile: mobile(i + 1), queuedUuid: `h${i}`, ...queuedAgo(MIN) })),
+        { mobile: mobile(9) },
+      ],
+    });
+    const c = clock();
+    const f = fakeSender(c);
+    const hang = (state: QueuedResult) => async () => {
+      c.advance(10_000);
+      return state;
+    };
+    const slow = (state: QueuedResult) => ({ ...f.sender, client: { ...f.sender.client, queuedResult: hang(state) } });
+    expect(await run(c, slow({ state: "retry" }))).toMatchObject({ sent: 0, more: true, backoff: true });
+    // Slow but answering is progress, not an outage.
+    c.advance(MIN);
+    expect(await run(c, slow({ state: "sent" }))).toMatchObject({ backoff: false });
+  });
+
+  it("a look that finds the token refused pauses the branch's campaigns, sending nothing", async () => {
+    const id = await makeCampaign({ recipients: many(3) });
+    const c = clock();
+    await run(c, fakeSender(c, { replies: [unsure] }).sender);
+    c.advance(MIN);
+    const f = fakeSender(c, { checks: ["auth"] });
+    expect(await run(c, f.sender)).toMatchObject({ more: false, leased: true });
+    expect(f.calls).toHaveLength(0);
+    expect(await campaignRow(id)).toMatchObject({ status: "paused", pausedReason: "whatsappAuth" });
+  });
+
+  it("doesn't look when nothing waits to be sent", async () => {
+    await makeCampaign({
+      recipients: [
+        { mobile: mobile(1), queuedUuid: "a", ...queuedAgo(MIN) },
+        { mobile: mobile(2), status: "failed", error: LOST, queuedAt: new Date(T0 - 1000) },
+      ],
+    });
+    const c = clock();
+    const f = fakeSender(c, { checks: ["down"] });
+    expect(await run(c, f.sender)).toMatchObject({ backoff: false, onlyQueued: true });
+    expect(f.checkedAt).toHaveLength(0);
+  });
+
+  it("5 in a row, across batches, pause the campaign; a message that got through starts the count again", async () => {
+    const id = await makeCampaign({ recipients: many(12) });
+    const c = clock();
+    const lose = async () => {
+      c.advance(MIN);
+      await run(c, fakeSender(c, { replies: [unsure] }).sender);
+    };
+    for (let i = 0; i < 4; i++) await lose();
+    expect((await campaignRow(id)).status).toBe("sending");
+    // One gets through, then the next is lost.
+    c.advance(MIN);
+    await run(c, fakeSender(c, { replies: [{ ok: true, queuedUuid: "q-ok" }, unsure] }).sender);
+    for (let i = 0; i < 3; i++) await lose();
+    expect((await campaignRow(id)).status).toBe("sending");
+    await lose();
+    expect(await campaignRow(id)).toMatchObject({ status: "paused", pausedReason: "repeatedRefusals" });
+    expect((await statuses(id)).filter((s) => s === "pending")).toHaveLength(2);
+    expect(await autoPauseLogs()).toHaveLength(1);
   });
 });
 
@@ -589,7 +771,7 @@ describe("runWorkerBatch: pause and cancel (Review Focus 4)", () => {
     expect((await recipientsOf(id)).map((r) => r.status)).toEqual(["queued", "skipped", "skipped"]);
   });
 
-  it("a number moved off `sending` during its send is never overwritten (ok, refused or retry)", async () => {
+  it("a number moved off `sending` during its send is never overwritten (ok, refused, retry or unsure)", async () => {
     const skipDuringSend = (id: string) => async () => {
       await fx.db.update(campaignRecipients).set({ status: "skipped" }).where(eq(campaignRecipients.campaignId, id));
     };
@@ -597,6 +779,7 @@ describe("runWorkerBatch: pause and cancel (Review Focus 4)", () => {
       { ok: true, queuedUuid: "q-x" },
       { ok: false, retry: false, error: "Not on WhatsApp." },
       { ok: false, retry: true, error: "HTTP 429" },
+      { ok: false, retry: false, unsure: true, error: "timeout" },
     ];
     const c = clock();
     for (const [i, reply] of replies.entries()) {
@@ -798,6 +981,38 @@ describe("runWorkerBatch: repeated refusals", () => {
     expect(logs[0]).toMatchObject({ entityId: id, userId: null, details: { reason: "repeatedRefusals" } });
   });
 
+  it("after a resume the count starts again: 5 more refusals pause it, not the first", async () => {
+    const id = await makeCampaign({ recipients: Array.from({ length: 12 }, (_, i) => ({ mobile: mobile(i + 1) })) });
+    const c = clock();
+    await run(c, fakeSender(c, { replies: refused(5) }).sender);
+    expect((await campaignRow(id)).status).toBe("paused");
+    await fx.db.update(campaigns).set({ status: "sending", pausedReason: null }).where(eq(campaigns.id, id));
+    c.advance(60_000);
+    const f = fakeSender(c, { replies: refused(7) });
+    await run(c, f.sender);
+    expect(f.calls).toHaveLength(5);
+    expect(await campaignRow(id)).toMatchObject({ status: "paused", pausedReason: "repeatedRefusals" });
+  });
+
+  it("numbers WhatsApp took and failed later don't count", async () => {
+    const id = await makeCampaign({
+      recipients: [
+        ...Array.from({ length: 4 }, (_, i) => ({
+          mobile: mobile(i + 1),
+          status: "failed" as const,
+          partsSent: 1,
+          queuedAt: new Date(T0 - HOUR + i * 1000),
+        })),
+        { mobile: mobile(8) },
+        { mobile: mobile(9) },
+      ],
+    });
+    const c = clock();
+    await run(c, fakeSender(c, { replies: refused(1) }).sender);
+    expect((await campaignRow(id)).status).toBe("sending");
+    expect((await recipient(id, mobile(9))).status).toBe("queued");
+  });
+
   it("a success in between starts the count again", async () => {
     const id = await makeCampaign({ recipients: Array.from({ length: 9 }, (_, i) => ({ mobile: mobile(i + 1) })) });
     const c = clock();
@@ -964,6 +1179,48 @@ describe("runWorkerBatch: several attachments", () => {
     expect(f.calls.filter((x) => x.chatId === chat(mobile(1)))).toHaveLength(2);
     expect(await recipient(id, mobile(2))).toMatchObject({ status: "queued", partsSent: 3 });
   });
+
+  it("an answer lost mid-way fails the number, saying how far it got; none of its parts goes again", async () => {
+    const id = await makeCampaign({ message: "Hi", attachments: [A(1), A(2), A(3)], recipients: [{ mobile: mobile(1) }, { mobile: mobile(2) }] });
+    const c = clock();
+    const f = fakeSender(c, {
+      replies: [{ ok: true, queuedUuid: "p1" }, { ok: false, retry: false, unsure: true, error: "HTTP 502" }],
+    });
+    expect(await run(c, f.sender)).toMatchObject({ sent: 1, backoff: true });
+    expect(await recipient(id, mobile(1))).toMatchObject({
+      status: "failed",
+      partsSent: 1,
+      attempts: 1,
+      error: "no clear answer from WhatsApp (HTTP 502) after 1 of 3 messages — it may have arrived, check this number by hand",
+    });
+    c.advance(60_000);
+    const g = fakeSender(c);
+    await run(c, g.sender);
+    expect(new Set(g.calls.map((x) => x.chatId))).toEqual(new Set([chat(mobile(2))]));
+  });
+
+  for (const [label, bad] of [
+    ["refused", { ok: false, retry: false, error: "Media too large" }],
+    ["lost", { ok: false, retry: false, unsure: true, error: "HTTP 500" }],
+  ] as [string, SendResult][]) {
+    it(`a later attachment ${label} for 5 numbers in a row pauses the campaign, though each got the first`, async () => {
+      const id = await makeCampaign({
+        message: "Hi",
+        attachments: [A(1), A(2)],
+        recipients: Array.from({ length: 8 }, (_, i) => ({ mobile: mobile(i + 1) })),
+      });
+      const c = clock();
+      // The usual pace: a batch is too short for 5 numbers, so the count goes on across batches.
+      const f = fakeSender(c, { perMinute: 10, replies: Array(8).fill([{ ok: true, queuedUuid: "p" }, bad]).flat() });
+      for (let i = 0; i < 8; i++) {
+        await run(c, f.sender);
+        c.advance(60_000);
+      }
+      expect(f.calls).toHaveLength(10);
+      expect(await campaignRow(id)).toMatchObject({ status: "paused", pausedReason: "repeatedRefusals" });
+      expect((await recipientsOf(id)).filter((r) => r.status === "pending")).toHaveLength(3);
+    });
+  }
 
   it("a claim left mid-way is failed after 2 minutes and none of its parts is ever sent again", async () => {
     const id = await makeCampaign({

@@ -12,12 +12,21 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_ERROR = 200;
 
 /**
- * A send's outcome. `auth: true` marks a 401/403: the instance or its token no longer works,
- * so the worker pauses the branch's campaigns instead of failing the recipient.
+ * A send's outcome. `retry`: it surely didn't go (a 429, or a connection that never opened), so
+ * it may be sent again. `unsure`: no clear answer came back (a timeout, a lost connection, a
+ * 5xx), so the message may have gone and must never be sent again. `auth`: a 401/403, the
+ * instance or its token no longer works, so the worker pauses the branch's campaigns instead of
+ * failing the recipient.
  */
 export type SendResult =
   | { ok: true; queuedUuid: string }
-  | { ok: false; retry: boolean; error: string; auth?: true };
+  | { ok: false; retry: boolean; error: string; auth?: true; unsure?: true };
+
+/**
+ * What a look at the connection finds: it works (`ok`), the token is refused (`auth`, 401/403),
+ * Hypersender is down or limiting us (`down`), or it answers with another error (`refused`).
+ */
+export type ConnectionState = "ok" | "auth" | "down" | "refused";
 
 /**
  * A queued request's outcome. `retry` covers a lookup that failed (429, 5xx, a network error,
@@ -44,8 +53,8 @@ export type Hypersender = {
     caption?: string,
   ): Promise<SendResult>;
   queuedResult(uuid: string): Promise<QueuedResult>;
-  /** True when the instance and token work (2xx); false otherwise (401/403/404, an outage, a timeout). */
-  checkConnection(): Promise<boolean>;
+  /** Looks whether the instance and token work; sends nothing. */
+  checkConnection(): Promise<ConnectionState>;
 };
 
 export type HypersenderOptions = {
@@ -77,6 +86,23 @@ type Reply = { status: number; body: unknown };
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Socket errors that mean the connection never opened, whatever the system call. */
+const NEVER_OPENED = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT"]);
+
+/**
+ * Whether `fetch` failed before anything could be sent: the host wasn't found, or no connection
+ * to it opened. Anything else (or anything unknown) may have reached Hypersender.
+ */
+function neverSent(err: unknown): boolean {
+  const cause = err instanceof Error ? err.cause : undefined;
+  const opened = (e: unknown): boolean => {
+    if (e instanceof AggregateError) return e.errors.length === 0 || e.errors.some(opened);
+    if (!isRecord(e)) return true;
+    return !(NEVER_OPENED.has(String(e.code)) || e.syscall === "connect" || e.syscall === "getaddrinfo");
+  };
+  return !opened(cause);
 }
 
 export function createHypersender(opts: HypersenderOptions): Hypersender {
@@ -112,7 +138,7 @@ export function createHypersender(opts: HypersenderOptions): Hypersender {
    * One request; throws only when no status came back (a network error, or the timeout before
    * the reply). Once there is a status it is returned: a body that can't be read (a broken
    * stream, or the timeout while reading it) comes back as `undefined`, so a 2xx send is never
-   * mistaken for a retry and sent twice.
+   * taken for a lost answer.
    */
   async function request(method: "GET" | "POST", path: string, payload?: unknown): Promise<Reply> {
     const controller = new AbortController();
@@ -124,6 +150,9 @@ export function createHypersender(opts: HypersenderOptions): Hypersender {
           Authorization: `Bearer ${opts.token}`,
           Accept: "application/json",
           "Content-Type": "application/json",
+          // Each request gets its own connection: a send on a reused one the server had just
+          // closed loses its answer, and a lost answer costs the number.
+          Connection: "close",
         },
         body: payload === undefined ? undefined : JSON.stringify(payload),
         signal: controller.signal,
@@ -153,19 +182,21 @@ export function createHypersender(opts: HypersenderOptions): Hypersender {
     try {
       reply = await request("POST", path, payload);
     } catch (err) {
+      if (neverSent(err)) return { ok: false, retry: true, error: "network error" };
       const timedOut = err instanceof Error && err.name === "AbortError";
-      return { ok: false, retry: true, error: timedOut ? "timeout" : "network error" };
+      return { ok: false, retry: false, unsure: true, error: timedOut ? "timeout" : "connection lost" };
     }
     const { status, body } = reply;
     if (status >= 200 && status < 300) {
       const uuid = isRecord(body) ? body.queued_request_uuid : undefined;
       if (typeof uuid === "string" && uuid) return { ok: true, queuedUuid: uuid };
-      // Accepted but with no id to follow: never resend (it may have gone out), so it fails.
-      return { ok: false, retry: false, error: "no queued request id in the reply" };
+      // Accepted but with no id to follow: it may have gone out.
+      return { ok: false, retry: false, unsure: true, error: "no queued request id in the reply" };
     }
     if (isAuthStatus(status)) return { ok: false, retry: false, auth: true, error: messageOf(body, `HTTP ${status}`) };
-    const retry = status === 429 || status >= 500;
-    return { ok: false, retry, error: messageOf(body, `HTTP ${status}`) };
+    // A 5xx can come after the message was taken (a gateway that gave up waiting).
+    if (status >= 500) return { ok: false, retry: false, unsure: true, error: `HTTP ${status}` };
+    return { ok: false, retry: status === 429, error: messageOf(body, `HTTP ${status}`) };
   }
 
   return {
@@ -211,9 +242,11 @@ export function createHypersender(opts: HypersenderOptions): Hypersender {
     async checkConnection() {
       try {
         const { status } = await request("GET", "/contacts/get-all?per_page=1");
-        return status >= 200 && status < 300;
+        if (status >= 200 && status < 300) return "ok";
+        if (isAuthStatus(status)) return "auth";
+        return status === 429 || status >= 500 ? "down" : "refused";
       } catch {
-        return false;
+        return "down";
       }
     },
   };
