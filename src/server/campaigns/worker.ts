@@ -1,6 +1,5 @@
 import "server-only";
 import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
-import { db as appDb } from "@/db/client";
 import {
   campaignAttachments,
   campaignRecipients,
@@ -20,17 +19,15 @@ import {
   refusedError,
   type CampaignPart,
 } from "@/lib/campaigns/parts";
-import { siteUrl } from "@/lib/site-url";
 import { isUuid } from "@/lib/uuid";
-import { logServerError } from "../log";
 import { pauseSendingCampaigns } from "./auto-pause";
 import { chatIdFor, sendPart, type Hypersender } from "../whatsapp/hypersender";
 import { loadSender } from "../whatsapp/connections";
 
 /**
  * The campaign worker (spec 2026-12-13-campaigns-design). `runWorkerBatch` sends one paced
- * batch for a branch while it holds the branch's lease; the worker route runs it after its
- * response and, while work remains, wakes itself again through `kickWorker`.
+ * batch for a branch while it holds the branch's lease; the branch's workflow run
+ * (`src/workflows/send-campaigns.ts`, started by `kickWorker`) repeats it while work remains.
  *
  * A number is claimed (`sending`) before its send, so it is never sent twice: a claim left
  * behind by a send that died is failed for a person to check, never resent. With attachments a
@@ -38,7 +35,7 @@ import { loadSender } from "../whatsapp/connections";
  * so a resumed send starts at the next part and no part goes twice.
  */
 
-/** One batch's working time, counted from the worker route's entry (`maxDuration` is 60 s). */
+/** One batch's working time. */
 export const BATCH_BUDGET_MS = 38_000;
 /** The lease outlives the budget by this much, so a batch that dies frees the branch soon. */
 const LEASE_GRACE_MS = 15_000;
@@ -56,8 +53,6 @@ const MINUTE_MS = 60_000;
 const SEND_LOG_KEEP_MS = 60 * 60 * 1000;
 /** Refused sends in a row (no success between) after which a campaign pauses itself. */
 export const MAX_REFUSALS_IN_A_ROW = 5;
-/** How long `kickWorker` waits for the worker route's 202. */
-export const KICK_WAIT_MS = 3_000;
 
 export type WorkerSender = { client: Hypersender; perMinute: number };
 
@@ -82,9 +77,6 @@ export type WorkerBatchResult = {
   onlyQueued: boolean;
 };
 
-/** The round counters a re-kick carries (consecutive failing rounds; only-queued rounds). */
-export type KickRound = { failures?: number; queuedRounds?: number };
-
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 const recipientIn = (statuses: string) =>
@@ -108,7 +100,7 @@ const branchLiveSql = sql`EXISTS (SELECT 1 FROM ${centers} WHERE ${centers.id} =
  * The branches with work (or just `centerId`), and whether each has a WhatsApp connection.
  * Deleted branches never count.
  */
-async function branchesWithWork(db: Db, centerId?: string): Promise<{ centerId: string; connected: boolean }[]> {
+export async function branchesWithWork(db: Db, centerId?: string): Promise<{ centerId: string; connected: boolean }[]> {
   return db
     .selectDistinct({ centerId: campaigns.centerId, connected: sql<boolean>`${hasConnectionSql}` })
     .from(campaigns)
@@ -132,6 +124,12 @@ async function hasPending(db: Db, centerId: string): Promise<boolean> {
     .where(and(eq(campaigns.centerId, centerId), eq(campaigns.status, "sending"), recipientIn("'pending'")))
     .limit(1);
   return !!row;
+}
+
+/** Whether the branch has numbers to send now and a WhatsApp connection to send them with. */
+export async function hasUnsentWork(db: Db, centerId: string): Promise<boolean> {
+  const [branch] = await branchesWithWork(db, centerId);
+  return !!branch?.connected && (await hasPending(db, centerId));
 }
 
 /**
@@ -202,7 +200,7 @@ async function finishDone(db: Db, centerId: string, at: Date): Promise<void> {
 }
 
 /** A branch with no WhatsApp connection: its sending campaigns pause; stale numbers are given up. */
-async function settleWithoutSender(db: Db, centerId: string, at: Date): Promise<void> {
+export async function settleWithoutSender(db: Db, centerId: string, at: Date): Promise<void> {
   await autoPause(db, centerId, "notConnected");
   await giveUpStale(db, centerId, at);
 }
@@ -491,55 +489,5 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
       .update(whatsappConnections)
       .set({ leaseUntil: null })
       .where(and(eq(whatsappConnections.centerId, centerId), eq(whatsappConnections.leaseUntil, leaseUntil)));
-  }
-}
-
-/** POSTs to the worker route for one branch and waits for its 202. */
-async function postKick(centerId: string, round: KickRound, secret: string, doFetch: typeof fetch): Promise<void> {
-  const body: Record<string, unknown> = { centerId };
-  if (round.failures) body.failures = round.failures;
-  if (round.queuedRounds) body.queuedRounds = round.queuedRounds;
-  try {
-    const res = await doFetch(new URL("/api/campaigns/worker", siteUrl()), {
-      method: "POST",
-      headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(KICK_WAIT_MS),
-    });
-    if (res.status !== 202) logServerError("campaign worker kick", new Error(`HTTP ${res.status}`));
-  } catch (err) {
-    logServerError("campaign worker kick", err);
-  }
-}
-
-/**
- * Wakes the campaign worker for a branch, or for every branch with work when `centerId` is left
- * out. Cheap when there is nothing to do: one query, no request. A branch with work but no
- * WhatsApp connection gets no request either: its sending campaigns are paused and its stale
- * numbers given up right here. Never throws; failures are logged without the secret.
- */
-export async function kickWorker(
-  centerId?: string,
-  round: KickRound = {},
-  deps: { db?: Db; fetch?: typeof fetch } = {},
-): Promise<void> {
-  try {
-    if (centerId !== undefined && !isUuid(centerId)) return;
-    const db = deps.db ?? appDb;
-    const targets = await branchesWithWork(db, centerId);
-    for (const t of targets.filter((b) => !b.connected)) {
-      await settleWithoutSender(db, t.centerId, new Date());
-    }
-    const connected = targets.filter((b) => b.connected);
-    if (connected.length === 0) return;
-    const secret = process.env.CRON_SECRET;
-    if (!secret || secret.length < 16) {
-      logServerError("campaign worker kick", new Error("CRON_SECRET is not set"));
-      return;
-    }
-    const doFetch = deps.fetch ?? fetch;
-    await Promise.all(connected.map((b) => postKick(b.centerId, round, secret, doFetch)));
-  } catch (err) {
-    logServerError("campaign worker kick", err);
   }
 }

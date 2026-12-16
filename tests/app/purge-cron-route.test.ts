@@ -16,7 +16,7 @@ vi.mock("@/server/branches/deletion", async (importOriginal) => ({
   purgeDeletedBranches: h.purgeDeletedBranches,
 }));
 vi.mock("@/server/students/term-cleanup", () => ({ purgeTermCleanups: h.purgeTermCleanups }));
-vi.mock("@/server/campaigns/worker", () => ({ kickWorker: h.kickWorker }));
+vi.mock("@/server/campaigns/kick", () => ({ kickWorker: h.kickWorker }));
 
 vi.mock("@/server/campaigns/media-cleanup", () => ({ sweepCampaignMedia: h.sweepCampaignMedia }));
 
@@ -85,7 +85,7 @@ describe("GET /api/cron/purge-branches", () => {
     });
     expect((await call()).status).toBe(200);
     expect(h.kickWorker).toHaveBeenCalledTimes(1);
-    expect(h.kickWorker).toHaveBeenCalledWith();
+    expect(h.kickWorker).toHaveBeenCalledWith(undefined, "replace");
     expect(h.sweepCampaignMedia).toHaveBeenCalledTimes(1);
     expect(order).toEqual(["purge", "kick"]);
   });

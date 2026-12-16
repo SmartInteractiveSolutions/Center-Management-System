@@ -1,5 +1,5 @@
 import { and, asc, eq, sql } from "drizzle-orm";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   activityLog,
   campaignAttachments,
@@ -23,11 +23,10 @@ import { createFixture, type Fixture } from "../../helpers/fixtures";
 
 vi.mock("server-only", () => ({}));
 
-import { kickWorker, runWorkerBatch } from "@/server/campaigns/worker";
+import { hasUnsentWork, runWorkerBatch } from "@/server/campaigns/worker";
 
 const INSTANCE = "9f1c2b3a-4d5e-4f60-8a7b-1c2d3e4f5a6b";
 const TOKEN = "fake-token-worker-0001";
-const SECRET = "cron-secret-for-tests-0123456789";
 const T0 = Date.parse("2026-12-13T10:00:00Z");
 const HOUR = 60 * 60 * 1000;
 const INTERRUPTED = "sending was interrupted — check this number by hand";
@@ -839,31 +838,6 @@ describe("a deleted branch", () => {
     expect((await recipient(id, mobile(1))).status).toBe("pending");
     expect((await recipient(id, mobile(2))).status).toBe("queued");
   });
-
-  it("kickWorker wakes nothing for it, with or without a branch id, and doesn't pause it as not connected", async () => {
-    await makeCampaign({ recipients: [{ mobile: mobile(1) }] });
-    const seouf = await makeCampaign({ centerId: fx.seoufId, recipients: [{ mobile: mobile(2) }] });
-    await fx.db.delete(whatsappConnections).where(eq(whatsappConnections.centerId, fx.seoufId));
-    await softDelete(fx.miamiId);
-    await softDelete(fx.seoufId);
-    vi.stubEnv("CRON_SECRET", SECRET);
-    vi.stubEnv("SITE_URL", "https://saqr.example");
-    const calls: string[] = [];
-    const fakeFetch = (async (input: RequestInfo | URL) => {
-      calls.push(String(input));
-      return json(202, {});
-    }) as typeof fetch;
-    try {
-      await kickWorker(undefined, {}, { db: fx.db, fetch: fakeFetch });
-      await kickWorker(fx.miamiId, {}, { db: fx.db, fetch: fakeFetch });
-      await kickWorker(fx.seoufId, {}, { db: fx.db, fetch: fakeFetch });
-    } finally {
-      vi.unstubAllEnvs();
-    }
-    expect(calls).toHaveLength(0);
-    expect(await campaignRow(seouf)).toMatchObject({ status: "sending", pausedReason: null });
-    expect(await autoPauseLogs()).toHaveLength(0);
-  });
 });
 
 describe("the pace query's index", () => {
@@ -877,112 +851,20 @@ describe("the pace query's index", () => {
   });
 });
 
-describe("kickWorker", () => {
-  const calls: { url: string; init: RequestInit }[] = [];
-  let reply: () => Promise<Response> = async () => json(202, { accepted: true });
-  const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    calls.push({ url: String(input), init: init ?? {} });
-    return reply();
-  }) as typeof fetch;
-  const kick = (centerId?: string, round = {}) => kickWorker(centerId, round, { db: fx.db, fetch: fakeFetch });
-  let errors: ReturnType<typeof vi.spyOn>;
+describe("hasUnsentWork", () => {
+  const check = () => hasUnsentWork(fx.db, fx.miamiId);
 
-  beforeEach(() => {
-    calls.length = 0;
-    reply = async () => json(202, { accepted: true });
-    vi.stubEnv("CRON_SECRET", SECRET);
-    vi.stubEnv("SITE_URL", "https://saqr.example");
-    errors = vi.spyOn(console, "error").mockImplementation(() => {});
-  });
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    errors.mockRestore();
-  });
-
-  it("makes no request when the branch has nothing to send", async () => {
-    await makeCampaign({ status: "done", recipients: [{ mobile: mobile(1), status: "sent" }] });
-    await makeCampaign({ status: "paused", recipients: [{ mobile: mobile(2) }] });
-    await makeCampaign({ status: "draft", recipients: [{ mobile: mobile(3) }] });
-    await makeCampaign({ status: "sending", recipients: [{ mobile: mobile(4), status: "failed" }] });
-    await kick(fx.miamiId);
-    await kick();
-    expect(calls).toHaveLength(0);
-  });
-
-  it("POSTs { centerId } to the worker route with the cron secret, plus the round counters", async () => {
-    await makeCampaign({ recipients: [{ mobile: mobile(1) }] });
-    await kick(fx.miamiId);
-    expect(calls).toHaveLength(1);
-    expect(calls[0].url).toBe("https://saqr.example/api/campaigns/worker");
-    expect(calls[0].init.method).toBe("POST");
-    expect((calls[0].init.headers as Record<string, string>).Authorization).toBe(`Bearer ${SECRET}`);
-    expect(JSON.parse(String(calls[0].init.body))).toEqual({ centerId: fx.miamiId });
-    expect(calls[0].init.signal).toBeInstanceOf(AbortSignal);
-    expect(errors).not.toHaveBeenCalled();
-
-    await kick(fx.miamiId, { failures: 2, queuedRounds: 0 });
-    expect(JSON.parse(String(calls[1].init.body))).toEqual({ centerId: fx.miamiId, failures: 2 });
-    await kick(fx.seoufId);
-    expect(calls).toHaveLength(2);
-  });
-
-  it("without a branch, wakes every connected branch with work once", async () => {
-    await makeCampaign({ recipients: [{ mobile: mobile(1) }, { mobile: mobile(2) }] });
-    await makeCampaign({ startedAt: new Date(T0), recipients: [{ mobile: mobile(3) }] });
-    await makeCampaign({
-      centerId: fx.seoufId,
-      status: "cancelled",
-      recipients: [{ mobile: mobile(4), queuedUuid: "x", status: "queued", queuedAt: new Date() }],
-    });
-    await kick();
-    const bodies = calls.map((c) => JSON.parse(String(c.init.body)).centerId).sort();
-    expect(bodies).toEqual([fx.miamiId, fx.seoufId].sort());
-  });
-
-  it("a branch with no connection gets no request: its campaigns pause and stale numbers are given up here", async () => {
-    await fx.db.delete(whatsappConnections).where(eq(whatsappConnections.centerId, fx.seoufId));
-    const id = await makeCampaign({
-      centerId: fx.seoufId,
-      recipients: [
-        { mobile: mobile(1) },
-        { mobile: mobile(2), queuedUuid: "x", status: "queued", queuedAt: new Date(Date.now() - 25 * HOUR) },
-      ],
-    });
-    await kick();
-    await kick(fx.seoufId);
-    expect(calls).toHaveLength(0);
-    expect((await campaignRow(id)).status).toBe("paused");
-    expect(await recipient(id, mobile(2))).toMatchObject({ status: "failed", error: NO_RESULT });
-    expect((await autoPauseLogs()).map((l) => l.details)).toEqual([{ reason: "notConnected" }]);
-  });
-
-  it("never throws: a failed request or an answer other than 202 is logged without the secret", async () => {
-    await makeCampaign({ recipients: [{ mobile: mobile(1) }] });
-    reply = async () => {
-      throw new TypeError("fetch failed");
-    };
-    await expect(kick(fx.miamiId)).resolves.toBeUndefined();
-    expect(errors).toHaveBeenCalledTimes(1);
-    expect(String(errors.mock.calls[0][0])).not.toContain(SECRET);
-
-    reply = async () => json(500, {});
-    await kick(fx.miamiId);
-    expect(errors).toHaveBeenCalledTimes(2);
-    expect(String(errors.mock.calls[1][0])).toContain("HTTP 500");
-  });
-
-  it("without CRON_SECRET it logs and sends nothing", async () => {
-    vi.stubEnv("CRON_SECRET", "");
-    await makeCampaign({ recipients: [{ mobile: mobile(1) }] });
-    await kick(fx.miamiId);
-    expect(calls).toHaveLength(0);
-    expect(errors).toHaveBeenCalledTimes(1);
-  });
-
-  it("ignores a branch id that is not a uuid", async () => {
-    await kick("nope");
-    expect(calls).toHaveLength(0);
-    expect(errors).not.toHaveBeenCalled();
+  it("is true only for numbers waiting in a sending campaign of a connected branch", async () => {
+    expect(await check()).toBe(false);
+    // Results still to come don't count: a run that stopped over them would start again for ever.
+    await makeCampaign({ status: "paused", recipients: [{ mobile: mobile(1) }, { mobile: mobile(2), ...queuedAgo(0) }] });
+    await makeCampaign({ status: "sending", recipients: [{ mobile: mobile(3), ...queuedAgo(0) }] });
+    expect(await check()).toBe(false);
+    await makeCampaign({ status: "sending", recipients: [{ mobile: mobile(4) }] });
+    expect(await check()).toBe(true);
+    expect(await hasUnsentWork(fx.db, fx.seoufId)).toBe(false);
+    await fx.db.delete(whatsappConnections).where(eq(whatsappConnections.centerId, fx.miamiId));
+    expect(await check()).toBe(false);
   });
 });
 

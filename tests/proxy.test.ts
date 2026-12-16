@@ -52,6 +52,7 @@ describe("locale proxy", () => {
         "/api/auth/ok",
         "/_next/static/x.js",
         "/_next/image",
+        "/.well-known/workflow/v1/flow",
         "/favicon.ico",
         "/brand/saqr-emblem.svg",
       ])

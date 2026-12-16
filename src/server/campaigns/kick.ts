@@ -1,0 +1,84 @@
+import "server-only";
+import { getHookByToken, getRun, resumeHook, start } from "workflow/api";
+import { HookConflictError, HookNotFoundError } from "workflow/errors";
+import { db as appDb } from "@/db/client";
+import type { Db } from "@/db/types";
+import { isUuid } from "@/lib/uuid";
+import { sendCampaigns, senderToken } from "@/workflows/send-campaigns";
+import { logServerError } from "../log";
+import { branchesWithWork, settleWithoutSender } from "./worker";
+
+/**
+ * What to do when the branch already has a run:
+ * - `start` (a campaign was started or resumed): wake it, so it doesn't sit out a long pause;
+ * - `nudge` (the open page, every 10 s): nothing; it only looks, which records no event;
+ * - `replace` (the nightly job): end it and start a fresh one. A run stays on the deployment it
+ *   started on, so this is also what frees a branch whose run was left on a deleted one.
+ */
+export type KickMode = "start" | "nudge" | "replace";
+
+const MAX_TRIES = 3;
+
+async function hasRun(token: string): Promise<boolean> {
+  try {
+    await getHookByToken(token);
+    return true;
+  } catch (err) {
+    if (HookNotFoundError.is(err)) return false;
+    throw err;
+  }
+}
+
+async function kickBranch(centerId: string, mode: KickMode): Promise<void> {
+  const token = senderToken(centerId);
+  if (mode === "nudge" && (await hasRun(token))) return;
+  for (let i = 0; i < MAX_TRIES; i++) {
+    let owner: string | undefined;
+    try {
+      await start(sendCampaigns, [centerId], { hook: { token } });
+      return;
+    } catch (err) {
+      if (!HookConflictError.is(err)) throw err;
+      owner = err.conflictingRunId;
+    }
+    if (mode === "nudge") return;
+    if (mode === "replace") {
+      if (owner) await getRun(owner).cancel({ cancelReason: "replaced by the nightly job" });
+      continue;
+    }
+    try {
+      await resumeHook(token, {});
+      return;
+    } catch (err) {
+      if (!HookNotFoundError.is(err)) throw err; // else: it just ended, start again
+    }
+  }
+  throw new Error(`no run could be started or woken in ${MAX_TRIES} tries`);
+}
+
+/**
+ * Makes sure a branch's campaigns are being sent, or every branch's with work when `centerId`
+ * is left out. Cheap when there is nothing to do: one query. A branch with work but no WhatsApp
+ * connection gets no run: its sending campaigns are paused and its stale numbers given up right
+ * here. Never throws; failures are logged.
+ */
+export async function kickWorker(
+  centerId: string | undefined,
+  mode: KickMode,
+  deps: { db?: Db } = {},
+): Promise<void> {
+  try {
+    if (centerId !== undefined && !isUuid(centerId)) return;
+    const db = deps.db ?? appDb;
+    for (const b of await branchesWithWork(db, centerId)) {
+      try {
+        if (b.connected) await kickBranch(b.centerId, mode);
+        else await settleWithoutSender(db, b.centerId, new Date());
+      } catch (err) {
+        logServerError("campaign worker kick", err);
+      }
+    }
+  } catch (err) {
+    logServerError("campaign worker kick", err);
+  }
+}
