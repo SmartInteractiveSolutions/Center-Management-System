@@ -5,6 +5,7 @@ const h = vi.hoisted(() => ({
   runWorkerBatch: vi.fn(),
   kickWorker: vi.fn(),
   logServerError: vi.fn(),
+  purgeFinishedMedia: vi.fn(),
   afters: [] as (() => unknown)[],
 }));
 
@@ -17,6 +18,7 @@ vi.mock("@/server/campaigns/worker", () => ({
   runWorkerBatch: h.runWorkerBatch,
   kickWorker: h.kickWorker,
 }));
+vi.mock("@/server/campaigns/media-cleanup", () => ({ purgeFinishedMedia: h.purgeFinishedMedia }));
 // `after` needs a request scope; here it only records the callback, run by the test.
 vi.mock("next/server", () => ({ after: (fn: () => unknown) => h.afters.push(fn) }));
 
@@ -118,6 +120,14 @@ describe("POST /api/campaigns/worker", () => {
     expect(deps.budgetMs).toBeLessThanOrEqual(38_000);
     expect(deps.budgetMs).toBeGreaterThan(37_000);
     expect(h.kickWorker).not.toHaveBeenCalled();
+  });
+
+  it("clears finished campaigns' files after a batch it held, and only then", async () => {
+    await round({ centerId: CENTER }, batch());
+    expect(h.purgeFinishedMedia).toHaveBeenCalledExactlyOnceWith({ fake: "db" }, CENTER);
+    h.afters.length = 0;
+    await round({ centerId: CENTER }, batch({ leased: false }));
+    expect(h.purgeFinishedMedia).toHaveBeenCalledTimes(1);
   });
 
   it("the budget counts from the request, not from when the batch starts", async () => {

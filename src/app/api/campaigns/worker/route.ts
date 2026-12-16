@@ -2,6 +2,7 @@ import { after } from "next/server";
 import { db } from "@/db/client";
 import { isUuid } from "@/lib/uuid";
 import { isCronAuthorized } from "@/server/branches/deletion";
+import { purgeFinishedMedia } from "@/server/campaigns/media-cleanup";
 import { BATCH_BUDGET_MS, KICK_WAIT_MS, kickWorker, runWorkerBatch, type KickRound } from "@/server/campaigns/worker";
 import { logServerError } from "@/server/log";
 
@@ -54,6 +55,8 @@ async function runRound(centerId: string, startedAt: number, round: Required<Kic
         next = { pause: NEXT_BATCH_PAUSE_MS, round: {} };
       }
     }
+    // A campaign that just finished no longer needs its files.
+    if (r.leased) await purgeFinishedMedia(db, centerId);
   } catch (err) {
     logServerError("campaign worker", err);
     const failures = round.failures + 1;

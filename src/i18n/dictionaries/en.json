@@ -1122,6 +1122,7 @@
       "progressLabel": "Sending progress",
       "messageTitle": "Message",
       "attachmentTitle": "Attachments",
+      "attachmentGone": "deleted after the campaign finished",
       "start": "Start",
       "pause": "Pause",
       "resume": "Resume",

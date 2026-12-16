@@ -54,6 +54,7 @@ const TEST_NAME = String.fromCharCode(0x062a, 0x062c, 0x0631, 0x0628, 0x0629);
 
 export type RecipientCounts = Record<RecipientStatus, number>;
 
+/** `url` is empty once the file is deleted from storage (see media-cleanup). */
 export type CampaignMedia = { url: string; kind: MediaKind; mimetype: string; fileName: string };
 
 export type CampaignSummary = {
