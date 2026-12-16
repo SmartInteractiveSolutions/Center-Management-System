@@ -1312,7 +1312,12 @@
         "creditNow": "Their credit",
         "newStudent": "New student",
         "unsure": "We couldn't confirm the payment, and it may have been saved: check the receipts before saving again.",
-        "scanAgain": "A card was scanned while the payment was saving, so it wasn't read. Scan it again once saving is done."
+        "scanAgain": "A card was scanned while the payment was saving, so it wasn't read. Scan it again once saving is done.",
+        "balancesFailed": "We couldn't read the student's balance just now. Read it again before saving.",
+        "balancesRetry": "Read it again",
+        "leftSaved": "Receipt {no} saved: {name} paid {amount}",
+        "leftProblem": "Payment from {name} ({amount}): {problem}",
+        "dismiss": "OK"
       },
       "list": {
         "from": "From",

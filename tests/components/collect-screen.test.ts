@@ -16,12 +16,18 @@ const h = vi.hoisted(() => ({
   onCode: null as null | ((raw: string) => void),
   /** What the screen dispatched, in order: folded over the reducer it is the state it leads to. */
   dispatched: [] as unknown[],
+  /** The screen's layout and plain effects, which static rendering never runs. */
+  layout: [] as (() => unknown)[],
+  effects: [] as (() => unknown)[],
 }));
 
 vi.mock("react", async (original) => {
   const react = await original<typeof import("react")>();
   return {
     ...react,
+    useLayoutEffect: (fn: () => unknown) => void h.layout.push(fn),
+    useEffect: (fn: () => unknown) => void h.effects.push(fn),
+    useEffectEvent: (fn: unknown) => fn,
     useReducer: (reducer: never, initial: never) => {
       const [s, dispatch] = react.useReducer(reducer, initial) as unknown as [unknown, (a: unknown) => void];
       return [
@@ -155,6 +161,12 @@ const confirmText = (html: string) => {
 /** The state `from` ends in after everything the screen dispatched. */
 const after = (from: CollectState) => (h.dispatched as CollectAction[]).reduce(collectReducer, from);
 
+/** The page shown: runs the effects of the last render. Returns "leave the page". */
+const show = () => {
+  const cleanups = [...h.layout, ...h.effects].map((fn) => fn());
+  return () => cleanups.forEach((fn) => typeof fn === "function" && fn());
+};
+
 const flush = () => new Promise<void>((r) => setTimeout(r, 0));
 const open = vi.fn();
 
@@ -163,6 +175,8 @@ beforeEach(() => {
   h.clicks.clear();
   h.onCode = null;
   h.dispatched.length = 0;
+  h.layout.length = 0;
+  h.effects.length = 0;
   vi.stubGlobal("window", { open });
 });
 afterEach(() => {
@@ -486,30 +500,139 @@ describe("leaving the page and coming back", () => {
   const A = context();
   const C = { ...context({ charges: [NOV] }), student: { ...A.student, id: "c", name: "عمر خالد" } };
   const left = { type: "left", opened: A, missing: false } as const;
+  /** A again with nothing typed, its balances waiting to be read. */
+  const again = { ...initialCollectState(A), stale: true };
 
   it("opened for A, another student scanned and an amount typed: A again, nothing typed", () => {
     let s = collectReducer(initialCollectState(A), { type: "loaded", ctx: C });
     s = collectReducer(s, { type: "amount", text: "250" });
     s = collectReducer(s, { type: "pick", on: true });
     s = collectReducer(s, { type: "tick", chargeId: "c-nov", on: true });
-    expect(collectReducer(s, left)).toEqual(initialCollectState(A));
+    expect(collectReducer(s, left)).toEqual(again);
   });
 
   it("opened for A, then «طالب جديد»: A again, not an empty screen", () => {
-    expect(collectReducer(collectReducer(initialCollectState(A), { type: "reset" }), left)).toEqual(initialCollectState(A));
+    expect(collectReducer(collectReducer(initialCollectState(A), { type: "reset" }), left)).toEqual(again);
   });
 
-  it("a finished receipt goes; a half-typed payment for A stays", () => {
+  it("a finished receipt goes, and so does a half-typed payment for A, unsure or not", () => {
     const finished = { ...initialCollectState(A), done: { paymentId: PAYMENT, receiptNo: 7, amount: 6000 } };
-    expect(collectReducer(finished, left)).toEqual(initialCollectState(A));
-    const typing = { ...initialCollectState(A), amountText: "60" };
-    expect(collectReducer(typing, left)).toBe(typing);
+    expect(collectReducer(finished, left)).toEqual(again);
+    const typing = { ...initialCollectState(A), amountText: "60", note: "x", pick: true, ticked: ["c-dec"] };
+    expect(collectReducer(typing, left)).toEqual(again);
+    expect(collectReducer({ ...typing, notice: "unsure" }, left)).toEqual(again);
+  });
+
+  it("until the balances are read again, no old figure shows and nothing can be saved", async () => {
+    const html = screen({ ...again, amountText: "60" });
+    expect(html).not.toContain("ج.م");
+    expect(html).toContain("—");
+    expect(confirmText(html)).toBeNull();
+    expect(html).toMatch(new RegExp(`<button[^>]*disabled=""[^>]*>${c.save}</button>`));
+    expect(html).toMatch(new RegExp(`<button[^>]*disabled=""[^>]*>${c.chips.owes}</button>`));
+    await h.clicks.get(c.save)!();
+    expect(actions.collectPaymentAction).not.toHaveBeenCalled();
+    // Not "no open fees" either: that isn't known yet.
+    expect(screen({ ...again, ctx: context({ charges: [] }) })).not.toContain(c.noCharges);
+
+    const read = collectReducer({ ...again, amountText: "60" }, { type: "refreshed", ctx: context({ charges: [NOV] }) });
+    const now = screen(read);
+    expect(now).toContain("40 ج.م</bdi></dd>");
+    expect(now).not.toMatch(new RegExp(`<button[^>]*disabled=""[^>]*>${c.save}</button>`));
+  });
+
+  it("shown again, it reads the opened student, whoever was on screen", async () => {
+    vi.mocked(actions.collectContextAction).mockResolvedValue({ ok: true, data: context({ charges: [NOV] }) });
+    const from = { ...initialCollectState(C), amountText: "250" };
+    screen(from, { initial: A });
+    show()();
+    expect(actions.collectContextAction).not.toHaveBeenCalled();
+    show();
+    await flush();
+    expect(actions.collectContextAction).toHaveBeenCalledExactlyOnceWith(STUDENT);
+    expect(after(from)).toEqual(initialCollectState(context({ charges: [NOV] })));
+  });
+
+  it("when they can't be read it says so, keeps the old figures hidden and offers a retry", async () => {
+    vi.mocked(actions.collectContextAction).mockRejectedValueOnce(new Error("offline"));
+    const from = initialCollectState(A);
+    screen(from);
+    show()();
+    show();
+    await flush();
+    const failed = after(from);
+    expect(failed.stale).toBe(true);
+    const html = screen(failed);
+    expect(html).toContain(c.balancesFailed);
+    expect(html).not.toContain("ج.م");
+
+    h.dispatched.length = 0;
+    vi.mocked(actions.collectContextAction).mockResolvedValue({ ok: true, data: A });
+    h.clicks.get(c.balancesRetry)!();
+    expect(screen(after(failed))).not.toContain(c.balancesFailed); // reading again
+    await flush();
+    expect(after(failed)).toEqual(initialCollectState(A));
+  });
+
+  it("the same on the receipt, and after a save that may be in", () => {
+    const failed = { type: "balancesFailed", studentId: STUDENT } as const;
+    const receipt = collectReducer(
+      { ...state(), done: { paymentId: PAYMENT, receiptNo: 7, amount: 6000 }, stale: true },
+      failed,
+    );
+    expect(screen(receipt)).toContain(c.balancesFailed);
+    const unsure = collectReducer(state({ amountText: "60", notice: "unsure" }), failed);
+    expect(unsure).toMatchObject({ stale: true, notice: "unsure" });
+    const other = initialCollectState(C);
+    expect(collectReducer(other, failed)).toBe(other);
   });
 
   it("opened with no student: starts empty", () => {
     expect(collectReducer(state({ amountText: "60" }), { type: "left", opened: null, missing: false })).toEqual(
       initialCollectState(null),
     );
+  });
+});
+
+describe("a save that finishes after the page was left", () => {
+  const leaveMidSave = async (res: Awaited<ReturnType<typeof actions.collectPaymentAction>>) => {
+    let answer!: (r: typeof res) => void;
+    vi.mocked(actions.collectPaymentAction).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    vi.mocked(actions.collectContextAction).mockResolvedValue({ ok: true, data: context() });
+    const from = state({ amountText: "60" });
+    screen(from, { initial: null });
+    const leave = show();
+    const saving = h.clicks.get(c.save)!();
+    leave();
+    answer(res);
+    await saving;
+    return after(from);
+  };
+  const toastText = (fn: typeof toast.error) =>
+    renderToStaticMarkup(createElement("p", null, vi.mocked(fn).mock.calls[0][0] as never)).replace(/<[^>]+>/g, "");
+
+  it("says whose payment it was and how much, and reads nobody's balances", async () => {
+    const s = await leaveMidSave({ ok: true, data: { paymentId: PAYMENT, receiptNo: 7 } });
+    const text = toastText(toast.success);
+    for (const part of ["سلمى أحمد", "60 ج.م", "7"]) expect(text).toContain(part);
+    expect(s).toEqual(initialCollectState(null));
+    expect(actions.collectContextAction).not.toHaveBeenCalled();
+  });
+
+  it("an unsure one names the student and stays until it is dismissed", async () => {
+    await leaveMidSave({ ok: false, error: { code: "unknown" } });
+    const text = toastText(toast.error);
+    for (const part of ["سلمى أحمد", "60 ج.م", c.unsure]) expect(text).toContain(part);
+    expect(vi.mocked(toast.error).mock.calls[0][1]).toMatchObject({
+      duration: Infinity,
+      action: { label: c.dismiss },
+    });
+  });
+
+  it("a refused one names the student too", async () => {
+    await leaveMidSave({ ok: false, error: { code: "notFound" } });
+    const text = toastText(toast.error);
+    for (const part of ["سلمى أحمد", "60 ج.م", ar.client.errors.notFound]) expect(text).toContain(part);
   });
 });
 

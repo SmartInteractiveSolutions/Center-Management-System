@@ -61,8 +61,10 @@ export type CollectState = {
   ticked: string[];
   note: string;
   done: CollectDone | null;
-  /** The balances in `ctx` are from before the payment in `done`. */
+  /** `ctx`'s balances and fees may be old: they show as "—" and nothing is saved until read again. */
   stale: boolean;
+  /** Reading them again failed. */
+  balancesFailed: boolean;
   /** A card was scanned while a payment was saving, and not read. */
   missedScan: boolean;
   /** `?student=` named a student who isn't in this branch. */
@@ -78,6 +80,9 @@ export type CollectAction =
   | { type: "loaded"; ctx: CollectContext }
   /** The student shown read again: what was typed stays; ticks on closed fees go. */
   | { type: "refreshed"; ctx: CollectContext }
+  /** The student's balances are being read again, or couldn't be. */
+  | { type: "rereading"; studentId: string }
+  | { type: "balancesFailed"; studentId: string }
   | { type: "results"; results: StudentSearchResult[] }
   | { type: "refused"; refusal: Refusal }
   | { type: "lookupFailed"; error: ErrorPayload }
@@ -90,7 +95,7 @@ export type CollectAction =
   | { type: "saved"; done: CollectDone }
   | { type: "missedScan" }
   | { type: "reset" }
-  /** The page was left: the next visit starts with the student its link opens. */
+  /** The page was left: the next visit starts over with the student its link opens. */
   | { type: "left"; opened: CollectContext | null; missing: boolean };
 
 export function initialCollectState(ctx: CollectContext | null, missing = false): CollectState {
@@ -102,6 +107,7 @@ export function initialCollectState(ctx: CollectContext | null, missing = false)
     note: "",
     done: null,
     stale: false,
+    balancesFailed: false,
     missedScan: false,
     missing,
     results: null,
@@ -144,8 +150,12 @@ export function collectReducer(s: CollectState, a: CollectAction): CollectState 
     case "refreshed": {
       if (s.ctx?.student.id !== a.ctx.student.id) return s;
       const open = new Set(openCharges(a.ctx).map((c) => c.id));
-      return { ...s, ctx: a.ctx, stale: false, ticked: s.ticked.filter((id) => open.has(id)) };
+      return { ...s, ctx: a.ctx, stale: false, balancesFailed: false, ticked: s.ticked.filter((id) => open.has(id)) };
     }
+    case "rereading":
+    case "balancesFailed":
+      if (s.ctx?.student.id !== a.studentId) return s;
+      return { ...s, stale: true, balancesFailed: a.type === "balancesFailed" };
     // A look-up that found nobody clears the previous student, so money is never taken for
     // them by mistake.
     case "results":
@@ -175,10 +185,9 @@ export function collectReducer(s: CollectState, a: CollectAction): CollectState 
     case "reset":
       return initialCollectState(null);
     case "left":
-      // Only a payment half typed for the opened student is kept.
-      return s.ctx && !s.done && s.ctx.student.id === a.opened?.student.id
-        ? s
-        : initialCollectState(a.opened, a.missing);
+      // Nothing typed is kept, as a payment that may be in must not wait to be saved again. The
+      // opened student's balances are from the first visit.
+      return { ...initialCollectState(a.opened, a.missing), stale: a.opened !== null };
   }
 }
 
@@ -218,6 +227,9 @@ export function receiptHref(locale: Locale, paymentId: string): string {
   return localizePath(locale, `/receipt/${paymentId}?print=1`);
 }
 
+/** In place of an amount that has to be read again. */
+const UNKNOWN = "—";
+
 function Stat({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="rounded-lg bg-muted/50 p-3">
@@ -233,17 +245,20 @@ function ChargesTable({
   rows,
   pick,
   ticked,
+  stale,
   onTick,
 }: {
   title: string;
   rows: ChargeRow[];
   pick: boolean;
   ticked: string[];
+  /** The amounts may be old: "—" in their place. */
+  stale: boolean;
   onTick: (chargeId: string, on: boolean) => void;
 }) {
   const { t, locale } = useI18n();
   const c = t.payments.collect;
-  const money = (p: number) => <bdi>{formatMoneyPiasters(p, locale)}</bdi>;
+  const money = (p: number) => (stale ? UNKNOWN : <bdi>{formatMoneyPiasters(p, locale)}</bdi>);
   return (
     <section className="flex flex-col gap-2">
       <h3 className="font-bold">{title}</h3>
@@ -324,6 +339,7 @@ export function CollectScreen({
   const busy = useRef(false);
 
   const money = (p: number) => <bdi>{formatMoneyPiasters(p, locale)}</bdi>;
+  const balance = (p: number) => (s.stale ? UNKNOWN : money(p));
   const { ctx, done } = s;
   const amount = parseAmount(s.amountText);
   const badAmount = s.amountText.trim() !== "" && amount === null;
@@ -363,42 +379,47 @@ export function CollectScreen({
       return res.data.kind === "found" ? load(res.data.studentId) : { type: "refused", refusal: res.data };
     });
 
-  /** Reads the student's balances again. False when they couldn't be read or something newer began. */
+  /**
+   * Reads the student's balances again; the old ones are hidden until it succeeds. False when it
+   * failed or something newer began.
+   */
   const reread = async (id: string): Promise<boolean> => {
     const current = turns.take();
+    dispatch({ type: "rereading", studentId: id });
     const res = await settledAction(() => collectContextAction(id));
-    if (!res.ok || !current()) return false;
-    dispatch({ type: "refreshed", ctx: res.data });
-    return true;
+    if (!current()) return false;
+    dispatch(res.ok ? { type: "refreshed", ctx: res.data } : { type: "balancesFailed", studentId: id });
+    return res.ok;
   };
 
+  const studentId = ctx?.student.id ?? null;
+  /** The student on screen; null while the page is hidden. */
+  const shownStudent = useRef(studentId);
+  useEffect(() => {
+    shownStudent.current = studentId;
+  }, [studentId]);
+
   // Next keeps this page mounted (hidden by <Activity>) after it is left, and the same link shows
-  // it again. Leaving goes back to the student the link opens and drops answers still to come; an
-  // amount already being saved is cleared too, so it isn't waiting to be saved twice.
+  // it again. Leaving starts over with the student the link opens and drops answers still to come.
   useLayoutEffect(
     () => () => {
       turns.end();
-      if (busy.current) dispatch({ type: "reset" });
+      shownStudent.current = null;
       dispatch({ type: "left", opened, missing });
     },
     [turns, opened, missing],
   );
 
-  // Shown again: the student is read again (another desk may have collected); with no student the
+  // Shown again: the opened student is read again (another desk may have collected); with none the
   // scan field gets the focus, which `autoFocus` only gives when it mounts.
   const scanBox = useRef<HTMLElement>(null);
-  const studentId = ctx?.student.id ?? null;
-  const shownStudent = useRef(studentId);
-  useEffect(() => {
-    shownStudent.current = studentId;
-  }, [studentId]);
-  const shownAgain = useEffectEvent((id: string | null) => {
-    if (id !== null) void reread(id);
+  const shownAgain = useEffectEvent(() => {
+    if (opened) void reread(opened.student.id);
     else scanBox.current?.querySelector("input")?.focus();
   });
   const seen = useRef(false);
   useEffect(() => {
-    if (seen.current) shownAgain(shownStudent.current);
+    if (seen.current) shownAgain();
     seen.current = true;
   }, []);
 
@@ -421,7 +442,7 @@ export function CollectScreen({
   }, [listening]);
 
   const save = async () => {
-    if (busy.current || finding > 0 || !ctx || amount === null) return;
+    if (busy.current || finding > 0 || !ctx || s.stale || amount === null) return;
     busy.current = true;
     setSaving(true);
     const id = ctx.student.id;
@@ -445,14 +466,24 @@ export function CollectScreen({
       const shown = current();
       if (!shown) {
         // The page was left meanwhile, so the answer is told wherever the cashier is now.
-        if (outcome.type === "saved") toast.success(interpolate(c.done, { no: outcome.done.receiptNo }));
-        else toast.error(problemText(outcome), { duration: 20_000 });
+        const whose = { name: <bdi>{ctx.student.name}</bdi>, amount: money(amount) };
+        if (outcome.type === "saved") {
+          toast.success(fill(c.leftSaved, { ...whose, no: outcome.done.receiptNo }));
+        } else {
+          toast.error(
+            fill(c.leftProblem, { ...whose, problem: problemText(outcome) }),
+            outcome.notice === "unsure"
+              ? { duration: Infinity, action: { label: c.dismiss, onClick: () => {} } }
+              : { duration: 20_000 },
+          );
+        }
       } else {
         dispatch(outcome);
       }
       // The receipt is up: the next card can be scanned while the balances are read.
       if (outcome.type === "saved") release();
-      const fresh = await reread(id);
+      // With another student on screen, or the page hidden, these balances are nobody's to show.
+      const fresh = shownStudent.current === id && (await reread(id));
       if (shown && fresh && res?.ok === false && res.error.code === "chargeNotOpen") {
         dispatch({ type: "saveFailed", error: null, notice: "refreshed" });
       }
@@ -462,7 +493,7 @@ export function CollectScreen({
   };
 
   const confirmLine = () => {
-    if (!ctx || amount === null) return null;
+    if (!ctx || s.stale || amount === null) return null;
     const { lines, toCredit } = planPayment(ctx, amount, s.pick ? s.ticked : null);
     const separator = formatList(["", ""], locale);
     const items = lines.map((l, i) => (
@@ -487,6 +518,18 @@ export function CollectScreen({
     <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 font-medium text-destructive">
       {problemText(s)}
     </p>
+  );
+
+  const balancesFailed = ctx && s.balancesFailed && (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center gap-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3 font-medium text-destructive"
+    >
+      <p>{c.balancesFailed}</p>
+      <Button type="button" variant="outline" disabled={finding > 0} onClick={() => void reread(ctx.student.id)}>
+        {c.balancesRetry}
+      </Button>
+    </div>
   );
 
   const chips: { chip: Chip; value: number }[] = ctx
@@ -585,10 +628,11 @@ export function CollectScreen({
           <p>{fill(c.doneAmount, { amount: money(done.amount) })}</p>
           {ctx && (
             <dl className="grid grid-cols-2 gap-3">
-              <Stat label={c.owesNow} value={s.stale ? "—" : money(ctx.ledger.owes)} />
-              <Stat label={c.creditNow} value={s.stale ? "—" : money(ctx.ledger.credit)} />
+              <Stat label={c.owesNow} value={balance(ctx.ledger.owes)} />
+              <Stat label={c.creditNow} value={balance(ctx.ledger.credit)} />
             </dl>
           )}
+          {balancesFailed}
           <div className="flex flex-wrap gap-2">
             {canPrint && (
               <Button type="button" autoFocus onClick={() => window.open(receiptHref(locale, done.paymentId), "_blank")}>
@@ -627,15 +671,16 @@ export function CollectScreen({
               )}
             </div>
             <dl className="grid grid-cols-2 gap-3">
-              <Stat label={c.owes} value={money(ctx.ledger.owes)} />
-              <Stat label={c.credit} value={money(ctx.ledger.credit)} />
+              <Stat label={c.owes} value={balance(ctx.ledger.owes)} />
+              <Stat label={c.credit} value={balance(ctx.ledger.credit)} />
             </dl>
-            {open.length === 0 && <p className="text-sm text-muted-foreground">{c.noCharges}</p>}
+            {balancesFailed}
+            {open.length === 0 && !s.stale && <p className="text-sm text-muted-foreground">{c.noCharges}</p>}
             {due.length > 0 && (
-              <ChargesTable title={c.dueTitle} rows={due} pick={s.pick} ticked={s.ticked} onTick={tick} />
+              <ChargesTable title={c.dueTitle} rows={due} pick={s.pick} ticked={s.ticked} stale={s.stale} onTick={tick} />
             )}
             {notDue.length > 0 && (
-              <ChargesTable title={c.notDue} rows={notDue} pick={s.pick} ticked={s.ticked} onTick={tick} />
+              <ChargesTable title={c.notDue} rows={notDue} pick={s.pick} ticked={s.ticked} stale={s.stale} onTick={tick} />
             )}
           </section>
 
@@ -675,7 +720,7 @@ export function CollectScreen({
                   key={chip}
                   type="button"
                   variant="outline"
-                  disabled={value === 0}
+                  disabled={value === 0 || s.stale}
                   onClick={() => dispatch({ type: "chip", chip })}
                 >
                   {c.chips[chip]}
@@ -712,7 +757,7 @@ export function CollectScreen({
               type="button"
               size="lg"
               className="w-full sm:w-fit"
-              disabled={amount === null || saving || finding > 0}
+              disabled={amount === null || saving || finding > 0 || s.stale}
               aria-busy={saving}
               onKeyDown={(e) => {
                 if (e.repeat) e.preventDefault();
