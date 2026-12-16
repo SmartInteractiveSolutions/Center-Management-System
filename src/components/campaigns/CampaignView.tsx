@@ -219,7 +219,8 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
 
 const KIND_ICONS = { image: ImageIcon, video: VideoIcon, file: FileIcon } as const;
 
-/** The attachments in sending order: each one's kind (icon and word) and its file name as a link. */
+/** The attachments in sending order: each one's kind (icon and word) and its file name, a link until
+ * the file is deleted from storage (after the campaign finished). */
 function AttachmentList({ attachments }: { attachments: CampaignMedia[] }) {
   const { t } = useI18n();
   const c = t.campaigns;
@@ -233,9 +234,16 @@ function AttachmentList({ attachments }: { attachments: CampaignMedia[] }) {
             <li key={`${i}-${a.url}`} className="flex items-center gap-2 text-sm">
               <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
               <span className="text-muted-foreground">{c.kinds[a.kind]}:</span>
-              <a href={a.url} target="_blank" rel="noopener noreferrer" className="min-w-0 truncate underline underline-offset-4">
-                <bdi>{a.fileName}</bdi>
-              </a>
+              {a.url ? (
+                <a href={a.url} target="_blank" rel="noopener noreferrer" className="min-w-0 truncate underline underline-offset-4">
+                  <bdi>{a.fileName}</bdi>
+                </a>
+              ) : (
+                <>
+                  <bdi className="min-w-0 truncate">{a.fileName}</bdi>
+                  <span className="shrink-0 text-muted-foreground">({c.attachmentGone})</span>
+                </>
+              )}
             </li>
           );
         })}

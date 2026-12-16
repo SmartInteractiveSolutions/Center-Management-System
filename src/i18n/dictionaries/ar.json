@@ -1122,6 +1122,7 @@
       "progressLabel": "تقدّم الإرسال",
       "messageTitle": "الرسالة",
       "attachmentTitle": "المرفقات",
+      "attachmentGone": "اتمسح بعد ما الحملة خلصت",
       "start": "ابدأ",
       "pause": "وقّف",
       "resume": "كمّل",

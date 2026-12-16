@@ -101,6 +101,16 @@ describe("campaign view", () => {
     expect(render({ status: "cancelled", pausedReason: "branchDeleted" })).not.toContain(c.pauseReasons.branchDeleted);
   });
 
+  it("names a file deleted after the campaign finished, without a link", () => {
+    const html = render({
+      status: "done",
+      attachments: [{ url: "", kind: "image", mimetype: "image/jpeg", fileName: "offer.jpg" }],
+    });
+    expect(html).toContain("offer.jpg");
+    expect(html).toContain("اتمسح بعد ما الحملة خلصت");
+    expect(html).not.toContain('target="_blank"');
+  });
+
   it("lists the attachments in order, each with its kind and a link", () => {
     const url = (n: string) => `https://abc.public.blob.vercel-storage.com/campaigns/${n}`;
     const html = render(
