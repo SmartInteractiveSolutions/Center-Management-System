@@ -1,6 +1,7 @@
 "use client";
 
 import { CheckIcon, ClockIcon, InfoIcon, TriangleAlertIcon, UserPlusIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { toast } from "sonner";
 import {
@@ -16,7 +17,7 @@ import { ScanField } from "@/components/scan/ScanField";
 import { sendsKeyToScan } from "@/components/scan/scan-keys";
 import { Button } from "@/components/ui/button";
 import type { AttendanceStatus } from "@/db/schema";
-import type { Locale } from "@/i18n/config";
+import { localizePath, type Locale } from "@/i18n/config";
 import { fill } from "@/i18n/fill";
 import { formatDate, formatNumber, formatTime } from "@/i18n/format";
 import { formatError } from "@/i18n/format-error";
@@ -25,6 +26,7 @@ import { interpolate } from "@/i18n/interpolate";
 import { localName } from "@/i18n/local-name";
 import { playTone, unlockOnGesture, type ToneKind } from "@/lib/attendance/sounds";
 import type { ErrorPayload } from "@/lib/errors";
+import { formatMoneyPiasters } from "@/lib/money";
 import type { Register, RegisterCounts, RegisterRow } from "@/server/attendance/board";
 import type { ScanResult } from "@/server/attendance/marks";
 import { createScanQueue } from "./scan-queue";
@@ -177,15 +179,19 @@ const TONE_ICON: Record<Tone, ReactNode> = {
 /**
  * The last scan's answer: green present, amber late, blue already marked, yellow not in this
  * group (with «ضيفه كضيف», which adds the student as a guest and reports that outcome), red
- * refused with the reason (a lost card shows the card that replaced it).
+ * refused with the reason (a lost card shows the card that replaced it). A student who owes
+ * money adds «عليه» below (it never changes the mark); with `canCollect` (`payments.add`),
+ * «حصّل دلوقتي» opens the collect screen for them (spec 2026-12-14-payments-design §5.9).
  */
 export function ScanBanner({
   sessionId,
   banner,
+  canCollect,
   onOutcome,
 }: {
   sessionId: string;
   banner: Banner;
+  canCollect: boolean;
   onOutcome: (o: Outcome) => void;
 }) {
   const { t, locale } = useI18n();
@@ -268,7 +274,29 @@ export function ScanBanner({
   return (
     <div data-tone={tone} className={`flex gap-3 rounded-xl border px-4 py-3 text-lg ${TONE_CLASS[tone]}`}>
       {TONE_ICON[tone]}
-      <div className="flex min-w-0 flex-col gap-1.5">{body}</div>
+      <div className="flex min-w-0 flex-col gap-1.5">
+        {body}
+        {"owes" in o && o.owes !== null && (
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="font-black">
+              {fill(a.banner.owes, { amount: <bdi>{formatMoneyPiasters(o.owes, locale)}</bdi> })}
+            </p>
+            {canCollect && (
+              <Button asChild size="sm" variant="outline">
+                <Link
+                  href={localizePath(
+                    locale,
+                    `/admin/payments/collect?student=${o.student.id}&from=attendance&session=${sessionId}`,
+                  )}
+                  prefetch={false}
+                >
+                  {a.collectNow}
+                </Link>
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -366,18 +394,21 @@ function Count({ label, value }: { label: string; value: string }) {
 /**
  * The take screen for one session. `today` is Cairo today (from the server); `rights` are the
  * viewer's attendance rights in a one-branch scope (both false in "All branches", where
- * `chooseBranch` asks to pick the branch).
+ * `chooseBranch` asks to pick the branch); `canCollect` (`payments.add`, one branch) adds
+ * «حصّل دلوقتي» to the answer for a student who owes money.
  */
 export function TakeScreen({
   register: initial,
   today,
   rights,
   chooseBranch,
+  canCollect,
 }: {
   register: Register;
   today: string;
   rights: TakeRights;
   chooseBranch: boolean;
+  canCollect: boolean;
 }) {
   const { t, locale } = useI18n();
   const a = t.attendance;
@@ -640,6 +671,7 @@ export function TakeScreen({
               <ScanBanner
                 sessionId={sessionId}
                 banner={banner}
+                canCollect={canCollect}
                 onOutcome={(o) => {
                   handle(o);
                   refocus();

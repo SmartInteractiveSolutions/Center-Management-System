@@ -25,7 +25,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { localizePath, type Locale } from "@/i18n/config";
 import { fill } from "@/i18n/fill";
 import { formatList } from "@/i18n/format";
 import { formatError } from "@/i18n/format-error";
@@ -41,7 +40,7 @@ import type { Refusal } from "@/server/attendance/marks";
 import type { CollectContext } from "@/server/payments/collect";
 import type { ChargeRow } from "@/server/payments/ledger";
 import type { StudentSearchResult } from "@/server/students/search";
-import { chargeLabelText, dueDateText } from "./labels";
+import { chargeLabelText, dueDateText, receiptHref } from "./labels";
 
 // «تحصيل الدفع» (spec 2026-12-14-payments-design §5.5): find the student, see what they owe,
 // take money, print the receipt. The state lives in a reducer, and the confirm line comes from
@@ -220,11 +219,6 @@ export function planPayment(
     left -= take;
   }
   return { lines, toCredit: left };
-}
-
-/** The receipt's print address, which opens the print dialog by itself. */
-export function receiptHref(locale: Locale, paymentId: string): string {
-  return localizePath(locale, `/receipt/${paymentId}?print=1`);
 }
 
 /** In place of an amount that has to be read again. */

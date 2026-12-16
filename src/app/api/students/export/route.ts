@@ -14,11 +14,13 @@ import { getActor, getCenterScope } from "@/server/session";
 import { studentsExport, type StudentsExport } from "@/server/students/term-cleanup";
 
 const NO_STORE = "private, no-store";
+/** Money cells: pounds as numbers, so the sheet can add them up. */
+const MONEY = "#,##0.00";
 const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 const notFound = () => new Response(null, { status: 404, headers: { "Cache-Control": NO_STORE } });
 
-/** The two sheets, in the signed-in user's language. Every value is written as text, never as a formula. */
+/** The two sheets, in the signed-in user's language. Every value is text or a number, never a formula. */
 async function workbook(
   data: StudentsExport,
   t: Dictionary["studentsExport"],
@@ -38,6 +40,8 @@ async function workbook(
     { header: t.parentPhone2, key: "parentPhone2", width: 16 },
     { header: t.studentPhone, key: "phone", width: 16 },
     { header: t.status, key: "status", width: 12 },
+    { header: t.owes, key: "owes", width: 12, style: { numFmt: MONEY } },
+    { header: t.credit, key: "credit", width: 12, style: { numFmt: MONEY } },
   ];
   for (const s of data.students) {
     studentsSheet.addRow({
@@ -51,6 +55,8 @@ async function workbook(
       parentPhone2: s.parentPhone2 ?? "",
       phone: s.phone ?? "",
       status: t[s.status],
+      owes: s.owes / 100,
+      credit: s.credit / 100,
     });
   }
   studentsSheet.getColumn("groups").alignment = { wrapText: true, vertical: "top" };

@@ -1,6 +1,15 @@
 import { and, eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
-import { activityLog, attendance, classSessions, enrollments, studentCards, students, termCleanups } from "@/db/schema";
+import {
+  activityLog,
+  attendance,
+  charges,
+  classSessions,
+  enrollments,
+  studentCards,
+  students,
+  termCleanups,
+} from "@/db/schema";
 import type { AttendanceMethod, AttendanceStatus } from "@/db/schema";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import type { Actor } from "@/server/actor";
@@ -109,6 +118,7 @@ describe("scanIntoSession", () => {
       status: "present",
       guest: false,
       student: { id: kid.id, name: "حاضر 0", code: kid.code },
+      owes: null,
     });
     expect(await rowOf(sessionId, kid.id)).toMatchObject({
       status: "present",
@@ -144,6 +154,7 @@ describe("scanIntoSession", () => {
       status: "present",
       markedAt: NOW.toISOString(),
       student: { id: kid.id, name: "مكرر 0", code: kid.code },
+      owes: null,
     });
     expect(await rowsOf(sessionId)).toHaveLength(1);
     expect(await rowOf(sessionId, kid.id)).toMatchObject({ status: "present", markedBy: adder.userId });
@@ -185,6 +196,7 @@ describe("scanIntoSession", () => {
     expect(await scanIntoSession(fx.db, adder, miami, sessionId, visitor.code, NOW)).toEqual({
       kind: "notInGroup",
       student: { id: visitor.id, name: "زائر", code: visitor.code },
+      owes: null,
     });
     expect(await rowOf(sessionId, visitor.id)).toBeUndefined();
 
@@ -193,6 +205,7 @@ describe("scanIntoSession", () => {
       status: "late",
       guest: true,
       student: { id: visitor.id, name: "زائر", code: visitor.code },
+      owes: null,
     });
     expect(await rowOf(sessionId, visitor.id)).toMatchObject({ status: "late", guest: true, markedBy: adder.userId });
     const guestLogs = await logs(sessionId, "attendance.guest");
@@ -349,6 +362,73 @@ describe("scanIntoSession", () => {
       NotFoundError,
     );
     expect(await rowsOf(sessionId)).toHaveLength(0);
+  });
+});
+
+describe("what a scanned student owes (spec 2026-12-14-payments-design §5.9)", () => {
+  let cashier: Actor;
+  beforeAll(async () => {
+    cashier = await makeActor(fx, {
+      role: "staff",
+      center: "miami",
+      username: "mcashier",
+      permissions: ["attendance.view", "attendance.add", "payments.view"],
+    });
+  });
+
+  /** December's fee of `studentId`'s enrolment, 60 pounds. */
+  async function owe(studentId: string) {
+    const [e] = await fx.db.select().from(enrollments).where(eq(enrollments.studentId, studentId));
+    await fx.db.insert(charges).values({
+      centerId: fx.miamiId,
+      studentId,
+      kind: "monthly",
+      enrollmentId: e.id,
+      period: "2026-12",
+      amount: 6000,
+      dueDate: "2026-12-01",
+    });
+  }
+
+  it("marked and already carry it with payments.view; nothing owed is null", async () => {
+    const { kids, sessionId } = await openWith(2);
+    await owe(kids[0].id);
+    expect(await scanIntoSession(fx.db, cashier, miami, sessionId, kids[0].code, NOW)).toMatchObject({
+      kind: "marked",
+      status: "present",
+      owes: 6000,
+    });
+    expect(await scanIntoSession(fx.db, cashier, miami, sessionId, kids[0].code, LATER)).toMatchObject({
+      kind: "already",
+      owes: 6000,
+    });
+    expect(await scanIntoSession(fx.db, cashier, miami, sessionId, kids[1].code, NOW)).toMatchObject({
+      kind: "marked",
+      owes: null,
+    });
+  });
+
+  it("without payments.view the scan works the same and says nothing about money", async () => {
+    const { kids, sessionId } = await openWith(1);
+    await owe(kids[0].id);
+    for (const kind of ["marked", "already"]) {
+      expect(await scanIntoSession(fx.db, adder, miami, sessionId, kids[0].code, NOW)).toMatchObject({ kind, owes: null });
+    }
+  });
+
+  it("notInGroup and the guest added from it carry it too", async () => {
+    const { kids } = await openWith(1);
+    await owe(kids[0].id);
+    const { sessionId } = await openWith(0);
+    expect(await scanIntoSession(fx.db, cashier, miami, sessionId, kids[0].code, NOW)).toMatchObject({
+      kind: "notInGroup",
+      owes: 6000,
+    });
+    expect(await addGuest(fx.db, cashier, miami, sessionId, kids[0].id, NOW)).toMatchObject({
+      kind: "marked",
+      guest: true,
+      owes: 6000,
+    });
   });
 });
 

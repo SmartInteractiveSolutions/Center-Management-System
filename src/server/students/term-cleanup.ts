@@ -13,12 +13,14 @@ import {
   user,
 } from "@/db/schema";
 import type { Db, Executor } from "@/db/types";
+import { cairoDate } from "@/lib/cairo-today";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { canRunTermCleanup } from "@/lib/permissions";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
 import { pgErrorInfo } from "../db-errors";
 import { logServerError } from "../log";
+import { branchBalances } from "../payments/ledger";
 import { assertInScope, centerFilter, isUuid, requireWriteCenter, type CenterScope } from "../scope";
 import { parseInput } from "../validate";
 import { enrollmentQuery, toGroupParts, type GroupNameParts } from "./enrollments";
@@ -49,6 +51,9 @@ export type TermCleanupCounts = {
   cards: number;
   studentLogins: number;
   parentLogins: number;
+  /** Students who owe money, and the total they owe in piasters. */
+  owing: number;
+  owingTotal: number;
 };
 
 /**
@@ -100,10 +105,10 @@ const loginsOf = (ex: Executor, cleanupId: string) => [
 
 const n = (v: unknown) => Number(v ?? 0);
 
-/** What a clean-up of `centerId` would hide now: every row not already hidden. */
-async function visibleCounts(ex: Executor, centerId: string): Promise<TermCleanupCounts> {
+/** What a clean-up of `centerId` would hide at `now`: every row not already hidden. */
+async function visibleCounts(ex: Executor, centerId: string, now: Date): Promise<TermCleanupCounts> {
   const notHidden = and(eq(students.centerId, centerId), isNull(students.cleanupId))!;
-  const [[s], [p], [e], [c]] = await Promise.all([
+  const [[s], [p], [e], [c], balances] = await Promise.all([
     ex
       .select({ students: count(), logins: count(students.userId) })
       .from(students)
@@ -122,7 +127,9 @@ async function visibleCounts(ex: Executor, centerId: string): Promise<TermCleanu
       .from(studentCards)
       .innerJoin(students, and(eq(students.id, studentCards.studentId), eq(students.centerId, studentCards.centerId)))
       .where(and(notHidden, eq(studentCards.status, "active"))),
+    branchBalances(ex, centerId, cairoDate(now)),
   ]);
+  const owed = [...balances.values()].map((b) => b.owes).filter((v) => v > 0);
   return {
     students: n(s?.students),
     parents: n(p?.parents),
@@ -130,6 +137,8 @@ async function visibleCounts(ex: Executor, centerId: string): Promise<TermCleanu
     cards: n(c?.n),
     studentLogins: n(s?.logins),
     parentLogins: n(p?.logins),
+    owing: owed.length,
+    owingTotal: owed.reduce((sum, v) => sum + v, 0),
   };
 }
 
@@ -143,13 +152,20 @@ function storedCounts(raw: unknown): TermCleanupCounts {
     cards: n(r.cards),
     studentLogins: n(r.studentLogins),
     parentLogins: n(r.parentLogins),
+    owing: n(r.owing),
+    owingTotal: n(r.owingTotal),
   };
 }
 
 /** What starting a clean-up of the scope's one branch would hide (the confirm screen's counts). */
-export async function termCleanupPreview(db: Db, actor: Actor, scope: CenterScope): Promise<TermCleanupCounts> {
+export async function termCleanupPreview(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  now: Date = new Date(),
+): Promise<TermCleanupCounts> {
   requireCleanupRunner(actor);
-  return visibleCounts(db, requireWriteCenter(scope));
+  return visibleCounts(db, requireWriteCenter(scope), now);
 }
 
 /**
@@ -195,7 +211,7 @@ export async function startTermCleanup(
       .limit(1);
     if (pending) throw new ValidationError("cleanupPending");
 
-    const counts = await visibleCounts(tx, centerId);
+    const counts = await visibleCounts(tx, centerId, now);
     const [cleanup] = await tx
       .insert(termCleanups)
       .values({
@@ -580,6 +596,9 @@ export type ExportStudent = {
   phone: string | null;
   /** `deleted`: soft-deleted, still in the branch until a clean-up erases it. */
   status: "active" | "inactive" | "deleted";
+  /** «عليه» and «رصيد», in piasters. */
+  owes: number;
+  credit: number;
 };
 
 /** `children` counts the family's students in the file (deleted ones too). */
@@ -596,13 +615,15 @@ export type StudentsExport = {
  * scope, else not found): every student and parent a clean-up would hide now, so the file
  * matches the clean-up's counts and keeps a copy of what the purge erases. Inactive and
  * soft-deleted rows are in it (marked); rows an earlier clean-up hid never are. Students
- * come with their open groups and parent, parents with how many of those students are theirs.
+ * come with their open groups, parent and balances, parents with how many of those students
+ * are theirs.
  */
 export async function studentsExport(
   db: Db,
   actor: Actor,
   scope: CenterScope,
   centerId: string,
+  now: Date = new Date(),
 ): Promise<StudentsExport> {
   requireCleanupRunner(actor);
   if (!isUuid(centerId)) throw new NotFoundError();
@@ -615,7 +636,7 @@ export async function studentsExport(
   if (!center) throw new NotFoundError();
 
   const ofBranch = and(eq(students.centerId, centerId), notHiddenStudent())!;
-  const [studentRows, parentRows, open] = await Promise.all([
+  const [studentRows, parentRows, open, balances] = await Promise.all([
     db
       .select({
         id: students.id,
@@ -659,6 +680,7 @@ export async function studentsExport(
         inArray(enrollments.studentId, db.select({ id: students.id }).from(students).where(ofBranch)),
       )!,
     ).orderBy(asc(enrollments.startDate), asc(enrollments.id)),
+    branchBalances(db, centerId, cairoDate(now)),
   ]);
 
   const groupsOf = new Map<string, GroupNameParts[]>();
@@ -674,6 +696,8 @@ export async function studentsExport(
       status: deletedAt ? "deleted" : status,
       level: { name: levelName, nameEn: levelNameEn },
       groups: groupsOf.get(id) ?? [],
+      owes: balances.get(id)?.owes ?? 0,
+      credit: balances.get(id)?.credit ?? 0,
     })),
     parents: parentRows.map(({ deletedAt, ...p }) => ({ ...p, deleted: deletedAt !== null })),
   };

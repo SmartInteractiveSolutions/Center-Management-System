@@ -161,12 +161,13 @@ const screen = (props: Partial<ComponentProps<typeof TakeScreen>> = {}) =>
       today: TODAY,
       rights: { add: true, edit: false },
       chooseBranch: false,
+      canCollect: false,
       ...props,
     }),
   );
 
-const banner = (outcome: ScanResult, onOutcome = vi.fn()) =>
-  render(createElement(ScanBanner, { sessionId: SESSION, banner: { outcome, at: "16:20" }, onOutcome }));
+const banner = (outcome: ScanResult, onOutcome = vi.fn(), canCollect = false) =>
+  render(createElement(ScanBanner, { sessionId: SESSION, banner: { outcome, at: "16:20" }, canCollect, onOutcome }));
 
 const student = { id: STUDENT, name: "سلمى أحمد", code: "M-000123" };
 const button = (html: string, label: string) => new RegExp(`<button[^>]*>${label}</button>`).test(html);
@@ -181,14 +182,14 @@ beforeEach(() => {
 
 describe("ScanBanner", () => {
   it("a marked (present) result is the green banner with the name", () => {
-    const html = banner({ kind: "marked", status: "present", guest: false, student });
+    const html = banner({ kind: "marked", status: "present", guest: false, student, owes: null });
     expect(html).toMatch(/data-tone="present"/);
     expect(html).toContain("<bdi>سلمى أحمد</bdi>");
     expect(html).toContain("حاضر");
   });
 
   it("a late result is the late (amber) banner with the time", () => {
-    const html = banner({ kind: "marked", status: "late", guest: false, student });
+    const html = banner({ kind: "marked", status: "late", guest: false, student, owes: null });
     expect(html).toMatch(/data-tone="late"/);
     expect(html).toContain("<bdi>سلمى أحمد</bdi>");
     expect(html).toContain("متأخر");
@@ -196,17 +197,17 @@ describe("ScanBanner", () => {
   });
 
   it("already marked is the blue banner with the status and time", () => {
-    const html = banner({ kind: "already", status: "late", markedAt: "2026-12-14T14:05:00.000Z", student });
+    const html = banner({ kind: "already", status: "late", markedAt: "2026-12-14T14:05:00.000Z", student, owes: null });
     expect(html).toMatch(/data-tone="already"/);
     expect(html).toContain(a.status.late);
     expect(html).toContain("4:05 م");
   });
 
   it("not in group shows «ضيفه كضيف», and clicking it calls addGuestAction then reports the outcome", async () => {
-    const guestResult: ScanResult = { kind: "marked", status: "present", guest: true, student };
+    const guestResult: ScanResult = { kind: "marked", status: "present", guest: true, student, owes: null };
     vi.mocked(actions.addGuestAction).mockResolvedValue({ ok: true, data: guestResult });
     const onOutcome = vi.fn();
-    const html = banner({ kind: "notInGroup", student }, onOutcome);
+    const html = banner({ kind: "notInGroup", student, owes: null }, onOutcome);
     expect(a.addGuest).toBe("ضيفه كضيف");
     expect(html).toMatch(/data-tone="notInGroup"/);
     expect(button(html, a.addGuest)).toBe(true);
@@ -231,6 +232,32 @@ describe("ScanBanner", () => {
       expect(html, reason).toContain(a.refused[reason]);
       expect(html, reason).toMatch(/data-tone="refused"/);
     }
+  });
+
+  it("a student who owes money: «عليه» on every answer that names them, beside the mark", () => {
+    const results: ScanResult[] = [
+      { kind: "marked", status: "present", guest: false, student, owes: 12_000 },
+      { kind: "already", status: "late", markedAt: "2026-12-14T14:05:00.000Z", student, owes: 12_000 },
+      { kind: "notInGroup", student, owes: 12_000 },
+    ];
+    for (const r of results) {
+      const html = banner(r);
+      expect(html.replace(/<[^>]+>/g, ""), r.kind).toContain("عليه 120 ج.م");
+      expect(html, r.kind).not.toContain(a.collectNow);
+    }
+    // Still the green banner: the warning doesn't change the mark.
+    expect(banner(results[0])).toMatch(/data-tone="present"/);
+    expect(banner({ kind: "marked", status: "present", guest: false, student, owes: null })).not.toContain("عليه");
+  });
+
+  it("with payments.add, «حصّل دلوقتي» opens the collect screen for them, with the way back", () => {
+    const html = banner({ kind: "marked", status: "present", guest: false, student, owes: 6000 }, vi.fn(), true);
+    expect(a.collectNow).toBe("حصّل دلوقتي");
+    expect(html).toContain(a.collectNow);
+    expect(html).toContain(`href="/ar/admin/payments/collect?student=${STUDENT}&from=attendance&session=${SESSION}"`);
+    expect(banner({ kind: "marked", status: "present", guest: false, student, owes: null }, vi.fn(), true)).not.toContain(
+      a.collectNow,
+    );
   });
 
   it("a closed session answers red", () => {
@@ -365,7 +392,7 @@ describe("TakeScreen", () => {
     await flush();
     expect(actions.scanAction).toHaveBeenCalledTimes(1);
     expect(actions.scanAction).toHaveBeenLastCalledWith(SESSION, "M-000123");
-    results[0]({ ok: true, data: { kind: "marked", status: "present", guest: false, student } });
+    results[0]({ ok: true, data: { kind: "marked", status: "present", guest: false, student, owes: null } });
     await flush();
     expect(playTone).toHaveBeenCalledWith("ok");
     expect(actions.scanAction).toHaveBeenCalledTimes(2);
@@ -447,7 +474,13 @@ describe("TakeScreen", () => {
 
   it("renders in English too", () => {
     const html = render(
-      createElement(TakeScreen, { register: register(), today: TODAY, rights: { add: true, edit: false }, chooseBranch: false }),
+      createElement(TakeScreen, {
+        register: register(),
+        today: TODAY,
+        rights: { add: true, edit: false },
+        chooseBranch: false,
+        canCollect: false,
+      }),
       "en",
     );
     expect(html).toContain(en.client.attendance.notYet);

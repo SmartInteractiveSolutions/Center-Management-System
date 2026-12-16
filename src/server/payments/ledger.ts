@@ -17,6 +17,7 @@ import { NotFoundError } from "@/lib/errors";
 import { groupDisplayName } from "@/lib/group-name";
 import { isUuid } from "@/lib/uuid";
 import { toGroupParts } from "../students/enrollments";
+import { notHiddenStudent } from "../students/visible";
 
 // The ledger's sums (spec 2026-12-14-payments-design §5.2), defined once here in SQL and used
 // by every screen, and the credit rule (§5.3). Every sum counts only non-voided payments: a
@@ -262,6 +263,29 @@ export async function owesByStudent(
     .from(students)
     .where(and(inArray(students.id, ids), eq(students.centerId, centerId)));
   for (const r of rows) if (r.owes > 0) result.set(r.id, r.owes);
+  return result;
+}
+
+/**
+ * «عليه» and «رصيد» of every student of a branch not hidden by a clean-up (inactive and deleted
+ * ones too: what a new-term clean-up would hide), in one query. Students with neither are absent.
+ */
+export async function branchBalances(
+  ex: Executor,
+  centerId: string,
+  today: string,
+): Promise<Map<string, { owes: number; credit: number }>> {
+  const result = new Map<string, { owes: number; credit: number }>();
+  if (!isUuid(centerId)) return result;
+  const rows = await ex
+    .select({
+      id: students.id,
+      owes: sql<number>`${owesOf(STUDENT_ROW.id, STUDENT_ROW.centerId, today)}`.mapWith(Number),
+      credit: sql<number>`${creditOf(STUDENT_ROW.id, STUDENT_ROW.centerId)}`.mapWith(Number),
+    })
+    .from(students)
+    .where(and(eq(students.centerId, centerId), notHiddenStudent()));
+  for (const { id, owes, credit } of rows) if (owes > 0 || credit > 0) result.set(id, { owes, credit });
   return result;
 }
 

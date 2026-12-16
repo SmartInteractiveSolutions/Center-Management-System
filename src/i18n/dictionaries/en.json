@@ -734,7 +734,9 @@
         "enrollments": "Group enrolments",
         "cards": "Cards that will stop working",
         "studentLogins": "Student logins that will be stopped",
-        "parentLogins": "Parent logins that will be stopped"
+        "parentLogins": "Parent logins that will be stopped",
+        "owing": "Students who owe money",
+        "owingTotal": "Total they owe"
       },
       "dangerTitle": "Step 3: hide everyone",
       "dangerBody": "The students and parents disappear at once from every list, search and group. Their cards stop working and their logins are stopped. After 7 days they're erased for good and can't come back.",
@@ -1200,9 +1202,11 @@
         "notInGroup": "{name} isn't in this group",
         "closed": "This session is closed; nothing can be marked.",
         "owner": "This card belongs to {name}",
-        "currentCode": "Current card: {code}"
+        "currentCode": "Current card: {code}",
+        "owes": "Owes {amount}"
       },
       "addGuest": "Add as a guest",
+      "collectNow": "Collect now",
       "refused": {
         "invalid": "That's not a card code",
         "otherBranch": "This card isn't this branch's",
@@ -1352,6 +1356,68 @@
         "voidReason": "Reason: {reason}",
         "voidedBy": "Cancelled by {name}",
         "print": "Print"
+      },
+      "student": {
+        "title": "Payments",
+        "collect": "Collect",
+        "chooseBranch": "Choose the branch at the top to collect or fix anything here.",
+        "feesTitle": "Fees",
+        "noFees": "No fees yet.",
+        "statusCol": "Status",
+        "actionsCol": "Fix",
+        "status": {
+          "paid": "Paid",
+          "partial": "Part paid",
+          "open": "Not paid",
+          "waived": "Forgiven",
+          "notDue": "Not due yet"
+        },
+        "receiptsTitle": "Receipts",
+        "noReceipts": "No receipts yet.",
+        "reprint": "Print receipt {no}",
+        "refundsTitle": "Money given back",
+        "refundReason": "Reason",
+        "refundedBy": "Given back by",
+        "balancesFailed": "We couldn't read the student's balance just now. Read it again before fixing anything."
+      },
+      "fix": {
+        "reason": "Reason",
+        "reasonHint": "Required, and kept in the activity log.",
+        "unsure": "We couldn't confirm this was saved, and it may have been: check the list below before doing it again.",
+        "leftUnsure": "We couldn't confirm this was saved, and it may have been: check the student's payments before doing it again.",
+        "problem": "{what}: {problem}",
+        "leftProblem": "{name} · {what}: {problem}",
+        "done": "{name} · {what}",
+        "void": {
+          "action": "Cancel",
+          "title": "Cancel receipt {no}",
+          "body": "{name}'s receipt for {amount} will stop counting, and the fees it paid will be owed again. This can't be undone.",
+          "submit": "Cancel the receipt",
+          "done": "Receipt {no} cancelled ({amount})"
+        },
+        "waive": {
+          "action": "Forgive",
+          "title": "Forgive {label}",
+          "body": "{name} won't owe what is left: {amount}. Anything already paid stays. This can't be undone.",
+          "submit": "Forgive the rest",
+          "done": "Forgave {amount} of {label}"
+        },
+        "adjust": {
+          "action": "Change amount",
+          "title": "Change the amount of {label}",
+          "body": "The amount is {amount} now, and {paid} of it is paid.",
+          "amount": "New amount in pounds",
+          "submit": "Change the amount",
+          "done": "{label} is now {amount}"
+        },
+        "refund": {
+          "action": "Give money back",
+          "title": "Give money back from credit",
+          "body": "{name}'s credit: {amount}. Hand the money over in cash. This can't be undone.",
+          "amount": "Amount to give back, in pounds",
+          "submit": "Give it back",
+          "done": "Gave back {amount} from credit"
+        }
       }
     }
   },
@@ -1523,6 +1589,8 @@
     "active": "Active",
     "inactive": "Inactive",
     "deleted": "Deleted",
+    "owes": "Owes",
+    "credit": "Credit",
     "parent": "Name",
     "phone": "Phone",
     "phone2": "Second phone",

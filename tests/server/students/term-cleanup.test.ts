@@ -4,8 +4,10 @@ import {
   account,
   activityLog,
   centers,
+  charges,
   enrollments,
   parents,
+  paymentRequirements,
   session,
   studentCards,
   students,
@@ -15,6 +17,7 @@ import {
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import type { Actor } from "@/server/actor";
 import type { CenterScope } from "@/server/scope";
+import { collectPayment } from "@/server/payments/collect";
 import { createCardBatch, lookupCard } from "@/server/students/cards";
 import { groupOccupancy, groupRoster } from "@/server/students/enrollments";
 import { setLinkedLoginActive } from "@/server/students/logins";
@@ -169,11 +172,60 @@ async function cardOf(w: World, code: string) {
 
 const miamiStudents = (w: World) => [w.active, w.inactive, w.deleted, w.staffDeactivated, w.swapped];
 
+describe("the money a clean-up would hide (spec 2026-12-14-payments-design §5.10)", () => {
+  it("counts the students who owe and their total, inactive and deleted ones too; stored with the clean-up", async () => {
+    const w = await world();
+    const { fx, owner, miami } = w;
+    const owed = async (s: MadeStudent, centerId: string, dueDate: string, amount: number) => {
+      const [req] = await fx.db
+        .insert(paymentRequirements)
+        .values({ centerId, title: "كتاب", amount, target: "students", dueDate })
+        .returning();
+      await fx.db
+        .insert(charges)
+        .values({ centerId, studentId: s.id, kind: "requirement", requirementId: req.id, amount, dueDate });
+    };
+    await owed(w.active, fx.miamiId, "2026-09-01", 6000);
+    await owed(w.active, fx.miamiId, "2026-10-01", 1000);
+    await owed(w.deleted, fx.miamiId, "2026-09-01", 2500);
+    await owed(w.inactive, fx.miamiId, "2027-03-01", 9000); // not due yet
+    await owed(w.seoufStudent, fx.seoufId, "2026-09-01", 4000);
+
+    const now = new Date("2026-12-14T08:00:00Z");
+    expect(await termCleanupPreview(fx.db, owner, miami, now)).toMatchObject({ students: 5, owing: 2, owingTotal: 9500 });
+
+    // Paid in part: less owed; the rest stays on the student's fees.
+    await collectPayment(fx.db, owner, miami, { studentId: w.active.id, amount: 6500 }, now);
+    expect(await termCleanupPreview(fx.db, owner, miami, now)).toMatchObject({ owing: 2, owingTotal: 3000 });
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
+    try {
+      const id = await start(w);
+      const [row] = await listTermCleanups(fx.db, owner, miami, now);
+      expect(row).toMatchObject({ id, counts: { owing: 2, owingTotal: 3000 } });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await termCleanupPreview(fx.db, owner, miami, now)).toMatchObject({ owing: 0, owingTotal: 0 });
+  });
+
+  it("a clean-up started before payments reads as nobody owing", async () => {
+    const w = await world();
+    const { fx, owner, miami } = w;
+    await fx.db
+      .insert(termCleanups)
+      .values({ centerId: fx.miamiId, purgeAfter: new Date(Date.now() + DAY), counts: { students: 3 } });
+    const [row] = await listTermCleanups(fx.db, owner, miami);
+    expect(row.counts).toMatchObject({ students: 3, owing: 0, owingTotal: 0 });
+  });
+});
+
 describe("startTermCleanup", () => {
   it("startTermCleanup hides every student and parent (lists, search, roster, lookup → retired/term), retires active cards, bans logins with term-cleanup; Seouf untouched", async () => {
     const w = await world();
     const { fx, owner, miami } = w;
-    const expected = { students: 5, parents: 5, enrollments: 1, cards: 5, studentLogins: 3, parentLogins: 1 };
+    const expected = { students: 5, parents: 5, enrollments: 1, cards: 5, studentLogins: 3, parentLogins: 1, owing: 0, owingTotal: 0 };
     expect(await termCleanupPreview(fx.db, owner, miami)).toEqual(expected);
     // Visible before: the four not deleted (inactive included) and the dashboard's three active ones.
     expect((await listStudents(fx.db, owner, miami)).rows).toHaveLength(4);
@@ -208,6 +260,8 @@ describe("startTermCleanup", () => {
       cards: 0,
       studentLogins: 0,
       parentLogins: 0,
+      owing: 0,
+      owingTotal: 0,
     });
 
     // Every student (inactive and deleted too) and parent (deleted too) carries the clean-up.

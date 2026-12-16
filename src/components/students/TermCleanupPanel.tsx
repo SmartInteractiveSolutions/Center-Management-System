@@ -17,8 +17,10 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { interpolate } from "@/i18n/interpolate";
 import { localName } from "@/i18n/local-name";
 import type { ActionResult } from "@/lib/action-result";
+import { formatMoneyPiasters } from "@/lib/money";
 import type { TermCleanupCounts, TermCleanupRow } from "@/server/students/term-cleanup";
 
+/** The plain counts; `owingTotal` is money and is shown after them. */
 const COUNT_KEYS: readonly (keyof TermCleanupCounts)[] = [
   "students",
   "parents",
@@ -26,6 +28,7 @@ const COUNT_KEYS: readonly (keyof TermCleanupCounts)[] = [
   "cards",
   "studentLogins",
   "parentLogins",
+  "owing",
 ];
 
 export type TermCleanupBranch = {
@@ -86,6 +89,12 @@ function CountsList({ counts, label }: { counts: TermCleanupCounts; label: strin
           <span className="font-bold tabular-nums">{formatNumber(counts[k], locale)}</span>
         </li>
       ))}
+      <li className="flex justify-between gap-4 rounded-md bg-muted/50 px-3 py-1.5">
+        <span>{t.newTerm.counts.owingTotal}</span>
+        <span className="font-bold tabular-nums">
+          <bdi>{formatMoneyPiasters(counts.owingTotal, locale)}</bdi>
+        </span>
+      </li>
     </ul>
   );
 }

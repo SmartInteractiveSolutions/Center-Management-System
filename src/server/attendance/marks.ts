@@ -4,9 +4,10 @@ import type { Db, Executor } from "@/db/types";
 import { scanStatus } from "@/lib/attendance/time";
 import { cairoDate } from "@/lib/cairo-today";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
-import { canAny, requirePermission } from "@/lib/permissions";
+import { can, canAny, requirePermission } from "@/lib/permissions";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
+import { owesByStudent } from "../payments/ledger";
 import { isUuid, requireWriteCenter, type CenterScope } from "../scope";
 import { readCardInBranch, type CardLookup } from "../students/cards";
 import { notHiddenStudent } from "../students/visible";
@@ -23,10 +24,15 @@ export type ScanStudent = { id: string; name: string; code: string };
 
 export type RefusalReason = "invalid" | "otherBranch" | "unknown" | "blank" | "lost" | "term" | "deleted" | "inactive";
 
-export type ScanResult =
+/** Where a scanned student stands in the session; the scan's answer adds what they owe. */
+type MarkOutcome =
   | { kind: "marked"; status: "present" | "late"; guest: boolean; student: ScanStudent }
   | { kind: "already"; status: AttendanceStatus; markedAt: string; student: ScanStudent }
-  | { kind: "notInGroup"; student: ScanStudent }
+  | { kind: "notInGroup"; student: ScanStudent };
+
+export type ScanResult =
+  /** `owes` is «عليه» in piasters: null when it is 0 or the actor lacks `payments.view`. */
+  | (MarkOutcome & { owes: number | null })
   | { kind: "refused"; reason: RefusalReason; studentName: string | null; currentCode: string | null }
   | { kind: "closed" };
 
@@ -80,7 +86,7 @@ async function onRoster(ex: Executor, s: LockedSession, studentId: string): Prom
   return roster.some((r) => r.studentId === studentId);
 }
 
-async function already(ex: Executor, s: LockedSession, student: ScanStudent): Promise<ScanResult> {
+async function already(ex: Executor, s: LockedSession, student: ScanStudent): Promise<MarkOutcome> {
   const row = await rowOf(ex, s, student.id);
   // Unreachable: a write found the row, and the session lock keeps it.
   if (!row) throw new NotFoundError();
@@ -101,7 +107,7 @@ async function markAsScan(
   student: ScanStudent,
   asGuest: boolean,
   now: Date,
-): Promise<ScanResult> {
+): Promise<MarkOutcome> {
   const existing = await rowOf(ex, s, student.id);
   if (existing && existing.method !== "close") return already(ex, s, student);
   let guest = false;
@@ -142,6 +148,17 @@ async function markAsScan(
 }
 
 /**
+ * The answer with what the student owes (spec 2026-12-14-payments-design §5.9): one more query
+ * in the scan's transaction, none without `payments.view`. It only informs: who may be marked
+ * was already decided.
+ */
+async function withOwes(ex: Executor, actor: Actor, s: LockedSession, result: MarkOutcome, now: Date) {
+  if (!can(actor, "payments.view")) return { ...result, owes: null };
+  const owes = await owesByStudent(ex, s.centerId, [result.student.id], cairoDate(now));
+  return { ...result, owes: owes.get(result.student.id) ?? null };
+}
+
+/**
  * One scan at the take screen (`attendance.add`, one branch): reads the card in the session's
  * branch and marks its student (§5.3). Closed, or not today's: `closed`, nothing read or written.
  * Refused cards say why (a lost card with the code that replaced it); an inactive student is
@@ -172,7 +189,7 @@ export async function scanIntoSession(
     if (st.status !== "active") return refused("inactive", card.studentName);
 
     const student = { id: card.studentId, name: card.studentName, code: card.studentCode };
-    return markAsScan(tx, actor, s, student, false, now);
+    return withOwes(tx, actor, s, await markAsScan(tx, actor, s, student, false, now), now);
   });
 }
 
@@ -217,7 +234,7 @@ export async function addGuest(
         details: { studentId: row.id, code: row.code, groupId: s.groupId, date: s.date, status: result.status },
       });
     }
-    return result;
+    return withOwes(tx, actor, s, result, now);
   });
 }
 

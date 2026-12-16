@@ -16,7 +16,16 @@ vi.mock("@/app/[lang]/(admin)/admin/new-term/actions", () => ({
 
 const DICTS = { ar, en } as const;
 
-const counts = { students: 120, parents: 95, enrollments: 210, cards: 118, studentLogins: 30, parentLogins: 12 };
+const counts = {
+  students: 120,
+  parents: 95,
+  enrollments: 210,
+  cards: 118,
+  studentLogins: 30,
+  parentLogins: 12,
+  owing: 7,
+  owingTotal: 125050,
+};
 
 const cleanup = (over: Partial<TermCleanupRow> = {}): TermCleanupRow => ({
   id: "c1",
@@ -69,6 +78,9 @@ describe("TermCleanupPanel", () => {
     expect(html.indexOf(t.exportFirst)).toBeLessThan(html.indexOf(t.start));
     for (const k of Object.keys(counts) as (keyof typeof counts)[]) expect(html).toContain(t.counts[k]);
     expect(html).toContain('<span class="font-bold tabular-nums">120</span>');
+    // How many students owe, and the total as money.
+    expect(html).toContain('<span class="font-bold tabular-nums">7</span>');
+    expect(html).toContain("<bdi>1,250.50 ج.م</bdi>");
     // The destructive button, in red and disabled.
     const button = /<button[^>]*type="submit"[^>]*>[\s\S]*?<\/button>/.exec(html)![0];
     expect(button).toContain(t.start);

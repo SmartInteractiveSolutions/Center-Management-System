@@ -60,6 +60,7 @@ async function Take({ params }: Pick<Props, "params">) {
         today={cairoDate(new Date())}
         rights={{ add: one && can(actor, "attendance.add"), edit: one && can(actor, "attendance.edit") }}
         chooseBranch={!one && canAny(actor, ["attendance.add", "attendance.edit"])}
+        canCollect={one && can(actor, "payments.add")}
       />
     </>
   );

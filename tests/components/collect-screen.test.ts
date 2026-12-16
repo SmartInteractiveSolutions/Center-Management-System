@@ -92,11 +92,11 @@ import {
   collectReducer,
   initialCollectState,
   planPayment,
-  receiptHref,
   saveOutcome,
   type CollectAction,
   type CollectState,
 } from "@/components/payments/CollectScreen";
+import { receiptHref } from "@/components/payments/labels";
 import { createPanelKeys } from "@/components/scan/scan-keys";
 import { createTurns } from "@/lib/latest-request";
 

@@ -1,4 +1,4 @@
-import type { Locale } from "@/i18n/config";
+import { localizePath, type Locale } from "@/i18n/config";
 import { formatDate, formatTime } from "@/i18n/format";
 import type { ChargeLabel } from "@/server/payments/ledger";
 
@@ -38,6 +38,11 @@ const CLOCK = new Intl.DateTimeFormat("en-GB", {
 export function cairoDateTime(iso: string, locale: Locale): { date: string; time: string } {
   const d = new Date(iso);
   return { date: formatDate(d, locale), time: formatTime(CLOCK.format(d), locale) };
+}
+
+/** The receipt's print address, which opens the print dialog by itself. */
+export function receiptHref(locale: Locale, paymentId: string): string {
+  return localizePath(locale, `/receipt/${paymentId}?print=1`);
 }
 
 /** A `YYYY-MM-DD` due date as a Cairo date. */
