@@ -981,6 +981,38 @@ describe("runWorkerBatch: repeated refusals", () => {
     expect(logs[0]).toMatchObject({ entityId: id, userId: null, details: { reason: "repeatedRefusals" } });
   });
 
+  it("after a resume the count starts again: 5 more refusals pause it, not the first", async () => {
+    const id = await makeCampaign({ recipients: Array.from({ length: 12 }, (_, i) => ({ mobile: mobile(i + 1) })) });
+    const c = clock();
+    await run(c, fakeSender(c, { replies: refused(5) }).sender);
+    expect((await campaignRow(id)).status).toBe("paused");
+    await fx.db.update(campaigns).set({ status: "sending", pausedReason: null }).where(eq(campaigns.id, id));
+    c.advance(60_000);
+    const f = fakeSender(c, { replies: refused(7) });
+    await run(c, f.sender);
+    expect(f.calls).toHaveLength(5);
+    expect(await campaignRow(id)).toMatchObject({ status: "paused", pausedReason: "repeatedRefusals" });
+  });
+
+  it("numbers WhatsApp took and failed later don't count", async () => {
+    const id = await makeCampaign({
+      recipients: [
+        ...Array.from({ length: 4 }, (_, i) => ({
+          mobile: mobile(i + 1),
+          status: "failed" as const,
+          partsSent: 1,
+          queuedAt: new Date(T0 - HOUR + i * 1000),
+        })),
+        { mobile: mobile(8) },
+        { mobile: mobile(9) },
+      ],
+    });
+    const c = clock();
+    await run(c, fakeSender(c, { replies: refused(1) }).sender);
+    expect((await campaignRow(id)).status).toBe("sending");
+    expect((await recipient(id, mobile(9))).status).toBe("queued");
+  });
+
   it("a success in between starts the count again", async () => {
     const id = await makeCampaign({ recipients: Array.from({ length: 9 }, (_, i) => ({ mobile: mobile(i + 1) })) });
     const c = clock();
@@ -1178,14 +1210,13 @@ describe("runWorkerBatch: several attachments", () => {
         recipients: Array.from({ length: 8 }, (_, i) => ({ mobile: mobile(i + 1) })),
       });
       const c = clock();
-      let n = 0;
+      // The usual pace: a batch is too short for 5 numbers, so the count goes on across batches.
+      const f = fakeSender(c, { perMinute: 10, replies: Array(8).fill([{ ok: true, queuedUuid: "p" }, bad]).flat() });
       for (let i = 0; i < 8; i++) {
-        const f = fakeSender(c, { replies: Array(8).fill([{ ok: true, queuedUuid: `p${i}` }, bad]).flat() });
         await run(c, f.sender);
-        n += f.calls.length;
         c.advance(60_000);
       }
-      expect(n).toBe(10);
+      expect(f.calls).toHaveLength(10);
       expect(await campaignRow(id)).toMatchObject({ status: "paused", pausedReason: "repeatedRefusals" });
       expect((await recipientsOf(id)).filter((r) => r.status === "pending")).toHaveLength(3);
     });

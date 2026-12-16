@@ -150,9 +150,9 @@ export function createHypersender(opts: HypersenderOptions): Hypersender {
           Authorization: `Bearer ${opts.token}`,
           Accept: "application/json",
           "Content-Type": "application/json",
-          // A send gets its own connection: a reused one the server had just closed loses the
-          // answer, and a lost answer costs the number.
-          ...(method === "POST" ? { Connection: "close" } : {}),
+          // Each request gets its own connection: a send on a reused one the server had just
+          // closed loses its answer, and a lost answer costs the number.
+          Connection: "close",
         },
         body: payload === undefined ? undefined : JSON.stringify(payload),
         signal: controller.signal,

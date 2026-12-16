@@ -248,6 +248,8 @@ describe("hypersender client", () => {
     expect(calls[0].url).toBe(`${HYPERSENDER_BASE}/${INSTANCE}/queued-requests/q-1`);
     expect(calls[0].init.method).toBe("GET");
     expect((calls[0].init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
+    // Not kept open either: the next send would reuse it.
+    expect((calls[0].init.headers as Record<string, string>).Connection).toBe("close");
   });
 
   it("queuedResult keeps a failed response_body message to 200 characters, and retries when the lookup itself fails", async () => {

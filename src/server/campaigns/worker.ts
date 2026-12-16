@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, lt, not, or, sql } from "drizzle-orm";
 import {
   campaignAttachments,
   campaignRecipients,
@@ -54,10 +54,8 @@ const NO_RESULT = "no result from WhatsApp";
 const MINUTE_MS = 60_000;
 /** The send log keeps this much; the pace only reads the last minute. */
 const SEND_LOG_KEEP_MS = 60 * 60 * 1000;
-/** Refused sends in a row (no success between) after which a campaign pauses itself. */
-export const MAX_REFUSALS_IN_A_ROW = 5;
-/** Lost answers in a row, across batches, after which a campaign pauses itself. */
-const MAX_UNSURE_IN_A_ROW = 5;
+/** Numbers in a row that fail in their send (no success between) after which a campaign pauses itself. */
+const MAX_FAILED_IN_A_ROW = 5;
 /**
  * After a lost answer the next batches look whether Hypersender is up before they send, so an
  * outage costs one number, not one a batch. This long after it they try a number anyway, so a
@@ -144,21 +142,30 @@ export async function hasUnsentWork(db: Db, centerId: string): Promise<boolean> 
   return !!branch?.connected && (await hasPending(db, centerId));
 }
 
-/** The campaign's latest numbers handed to WhatsApp all lost their answer, as many as the cap. */
-async function tooManyUnsure(db: Db, centerId: string, campaignId: string): Promise<boolean> {
-  const latest = await db
-    .select({ error: campaignRecipients.error })
+/**
+ * Whether the campaign's latest numbers failed in their send (refused, or the answer lost) as
+ * many times in a row as the cap, across batches. One that got all its messages breaks the row,
+ * even if WhatsApp reports it failed later. True at every multiple of the cap, so a resumed
+ * campaign gets as many tries again.
+ */
+async function failedTooOften(db: Db, centerId: string, campaignId: string, parts: number): Promise<boolean> {
+  const handed = and(
+    eq(campaignRecipients.centerId, centerId),
+    eq(campaignRecipients.campaignId, campaignId),
+    isNotNull(campaignRecipients.queuedAt),
+  );
+  const failedInSend = and(eq(campaignRecipients.status, "failed"), lt(campaignRecipients.partsSent, parts))!;
+  const [lastOk] = await db
+    .select({ at: campaignRecipients.queuedAt })
     .from(campaignRecipients)
-    .where(
-      and(
-        eq(campaignRecipients.centerId, centerId),
-        eq(campaignRecipients.campaignId, campaignId),
-        isNotNull(campaignRecipients.queuedAt),
-      ),
-    )
+    .where(and(handed, not(failedInSend)))
     .orderBy(desc(campaignRecipients.queuedAt))
-    .limit(MAX_UNSURE_IN_A_ROW);
-  return latest.length === MAX_UNSURE_IN_A_ROW && latest.every((r) => isUnsureError(r.error));
+    .limit(1);
+  const [{ n }] = await db
+    .select({ n: count() })
+    .from(campaignRecipients)
+    .where(and(handed, failedInSend, lastOk?.at ? gt(campaignRecipients.queuedAt, lastOk.at) : undefined));
+  return n > 0 && n % MAX_FAILED_IN_A_ROW === 0;
 }
 
 /** When the branch's latest number handed to WhatsApp lost its answer; null when it didn't. */
@@ -253,8 +260,8 @@ export async function settleWithoutSender(db: Db, centerId: string, at: Date): P
  * the number to pending and ends the batch with `backoff`; a lost answer fails the number for a
  * person to check and ends the batch the same way, and the next one looks before it sends; a
  * 401/403, a token that can't be opened or a lost connection pauses the branch's sending
- * campaigns; 5 refused numbers or 5 lost answers in a row pause that campaign. A deleted branch
- * is left alone.
+ * campaigns; 5 numbers in a row that fail in their send pause that campaign. A deleted branch is
+ * left alone.
  */
 export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps = {}): Promise<WorkerBatchResult> {
   const now = deps.now ?? (() => new Date());
@@ -374,9 +381,6 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
     };
 
     let sent = 0;
-    /** Refused numbers in a row for `refusedIn`, with no success between them. */
-    let refusals = 0;
-    let refusedIn: string | null = null;
     const lostAt = await lastUnsureAt(db, centerId);
     if (
       !backoff &&
@@ -468,6 +472,15 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
             )
             .where(claimed);
         });
+      /**
+       * Too many in a row: something is wrong with this list or this message, so a person should
+       * look first. Those numbers stay failed; the branch's other campaigns carry on.
+       */
+      const pauseIfFailing = async () => {
+        if (await failedTooOften(db, centerId, campaign.id, parts.length)) {
+          await autoPause(db, centerId, "repeatedRefusals", campaign.id);
+        }
+      };
       const chatId = chatIdFor(recipient.mobile);
 
       for (let k = recipient.partsSent; k < parts.length; k++) {
@@ -484,8 +497,6 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
           sent++;
           await logSend(callAt);
           const last = k + 1 === parts.length;
-          // Only a number that got all its messages: one bad attachment must not fail them all.
-          if (last) refusals = 0;
           const [still] = await db
             .update(campaignRecipients)
             .set(
@@ -525,7 +536,7 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
               attempts: sql`${campaignRecipients.attempts} + 1`,
             })
             .where(claimed);
-          if (await tooManyUnsure(db, centerId, campaign.id)) await autoPause(db, centerId, "repeatedRefusals", campaign.id);
+          await pauseIfFailing();
           backoff = true; // most likely down: the next batch waits longer, and looks first
           break sending;
         }
@@ -540,15 +551,7 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
             attempts: sql`${campaignRecipients.attempts} + 1`,
           })
           .where(claimed);
-        refusals = refusedIn === campaign.id ? refusals + 1 : 1;
-        refusedIn = campaign.id;
-        if (refusals >= MAX_REFUSALS_IN_A_ROW) {
-          // Something is wrong with this list or this message: a person should look first. The
-          // refused numbers stay failed; the branch's other campaigns carry on.
-          await autoPause(db, centerId, "repeatedRefusals", campaign.id);
-          refusals = 0;
-          refusedIn = null;
-        }
+        await pauseIfFailing();
         break;
       }
     }
