@@ -182,7 +182,7 @@ export async function testWhatsAppConnection(
   await assertBranch(db, centerId);
   const sender = await loadSender(db, centerId, deps);
   if (!sender) return false;
-  return sender.client.checkConnection();
+  return (await sender.client.checkConnection()) === "ok";
 }
 
 /** What every call answers when the stored token can't be opened: WhatsApp refusing it. */
@@ -197,7 +197,7 @@ const unreadableTokenClient: Hypersender = {
   sendText: async () => ({ ok: false, retry: false, auth: true, error: UNREADABLE_TOKEN }),
   sendMedia: async () => ({ ok: false, retry: false, auth: true, error: UNREADABLE_TOKEN }),
   queuedResult: async () => ({ state: "auth" }),
-  checkConnection: async () => false,
+  checkConnection: async () => "auth",
 };
 
 /**

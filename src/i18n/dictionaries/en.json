@@ -1143,6 +1143,7 @@
       "progressLabel": "Sending progress",
       "messageTitle": "Message",
       "attachmentTitle": "Attachments",
+      "attachmentGone": "deleted after the campaign finished",
       "start": "Start",
       "pause": "Pause",
       "resume": "Resume",
@@ -1157,7 +1158,7 @@
         "whatsappAuth": "WhatsApp refused the token — ask the owner to check the connection on the Branches page.",
         "notConnected": "This branch is no longer connected to WhatsApp — connect it on the Branches page, then resume.",
         "branchDeleted": "The campaign stopped because its branch was deleted — if you restore the branch, resume it here.",
-        "repeatedRefusals": "WhatsApp refused 5 numbers in a row — check the failed numbers before you resume."
+        "repeatedRefusals": "5 numbers in a row failed on WhatsApp — check the failed numbers before you resume."
       },
       "recipientsTitle": "Numbers",
       "filterLabel": "Filter the numbers by status",

@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["fra1"],
   "crons": [
     { "path": "/api/cron/purge-branches", "schedule": "0 3 * * *" },
     { "path": "/api/cron/close-sessions", "schedule": "0 22 * * *" },

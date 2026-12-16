@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   purgeTermCleanups: vi.fn(),
   logServerError: vi.fn(),
   kickWorker: vi.fn(),
+  sweepCampaignMedia: vi.fn(),
 }));
 
 vi.mock("@/db/client", () => ({ db: {} }));
@@ -15,7 +16,9 @@ vi.mock("@/server/branches/deletion", async (importOriginal) => ({
   purgeDeletedBranches: h.purgeDeletedBranches,
 }));
 vi.mock("@/server/students/term-cleanup", () => ({ purgeTermCleanups: h.purgeTermCleanups }));
-vi.mock("@/server/campaigns/worker", () => ({ kickWorker: h.kickWorker }));
+vi.mock("@/server/campaigns/kick", () => ({ kickWorker: h.kickWorker }));
+
+vi.mock("@/server/campaigns/media-cleanup", () => ({ sweepCampaignMedia: h.sweepCampaignMedia }));
 
 import { GET } from "@/app/api/cron/purge-branches/route";
 
@@ -68,6 +71,7 @@ describe("GET /api/cron/purge-branches", () => {
     expect(h.purgeDeletedBranches).not.toHaveBeenCalled();
     expect(h.purgeTermCleanups).not.toHaveBeenCalled();
     expect(h.kickWorker).not.toHaveBeenCalled();
+    expect(h.sweepCampaignMedia).not.toHaveBeenCalled();
   });
 
   it("wakes the campaign worker for every branch after the purges", async () => {
@@ -81,7 +85,8 @@ describe("GET /api/cron/purge-branches", () => {
     });
     expect((await call()).status).toBe(200);
     expect(h.kickWorker).toHaveBeenCalledTimes(1);
-    expect(h.kickWorker).toHaveBeenCalledWith();
+    expect(h.kickWorker).toHaveBeenCalledWith(undefined, "replace");
+    expect(h.sweepCampaignMedia).toHaveBeenCalledTimes(1);
     expect(order).toEqual(["purge", "kick"]);
   });
 

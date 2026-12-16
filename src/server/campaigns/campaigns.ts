@@ -35,7 +35,7 @@ import { centerFilter, isUuid, requireWriteCenter, type CenterScope } from "../s
 import { parseInput } from "../validate";
 import { chatIdFor, sendPart } from "../whatsapp/hypersender";
 import { loadSender } from "../whatsapp/connections";
-import { kickWorker } from "./worker";
+import { kickWorker, type KickMode } from "./kick";
 
 /**
  * WhatsApp campaigns of a branch (spec 2026-12-13-campaigns-design). Permissions: view to see;
@@ -54,6 +54,7 @@ const TEST_NAME = String.fromCharCode(0x062a, 0x062c, 0x0631, 0x0628, 0x0629);
 
 export type RecipientCounts = Record<RecipientStatus, number>;
 
+/** `url` is empty once the file is deleted from storage (see media-cleanup). */
 export type CampaignMedia = { url: string; kind: MediaKind; mimetype: string; fileName: string };
 
 export type CampaignSummary = {
@@ -398,8 +399,8 @@ async function lockCampaign(
 }
 
 /** Wakes the worker once the response is out (it never delays the action). */
-function kickAfterResponse(centerId: string): void {
-  after(() => kickWorker(centerId));
+function kickAfterResponse(centerId: string, mode: KickMode): void {
+  after(() => kickWorker(centerId, mode));
 }
 
 /**
@@ -429,7 +430,7 @@ export async function startCampaign(db: Db, actor: Actor, scope: CenterScope, id
     });
     return row.centerId;
   });
-  kickAfterResponse(centerId);
+  kickAfterResponse(centerId, "start");
 }
 
 /** Pauses a sending campaign; the worker stops before its next send. Needs edit. */
@@ -521,7 +522,7 @@ export async function nudgeCampaign(db: Db, actor: Actor, scope: CenterScope, id
     .from(campaigns)
     .where(and(eq(campaigns.id, id), centerFilter(campaigns.centerId, scope)));
   if (!row) throw new NotFoundError();
-  if (row.status === "sending") kickAfterResponse(row.centerId);
+  if (row.status === "sending") kickAfterResponse(row.centerId, "nudge");
 }
 
 /** The WhatsApp messages the branch handed over in the last 60 seconds (campaign parts and tests). */

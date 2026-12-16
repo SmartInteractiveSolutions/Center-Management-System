@@ -37,5 +37,14 @@ export const interruptedError = (sent: number, total: number) =>
     ? `sending was interrupted ${afterParts(sent, total)} — check this number by hand`
     : "sending was interrupted — check this number by hand";
 
+const UNSURE = "no clear answer from WhatsApp";
+
+/** A message whose answer was lost: it may have arrived, so it is never resent; a person checks it. */
+export const unsureError = (error: string, sent: number, total: number) =>
+  `${UNSURE} (${error})${total > 1 ? ` ${afterParts(sent, total)}` : ""} — it may have arrived, check this number by hand`;
+
+/** Whether a number failed because its answer was lost. */
+export const isUnsureError = (error: string | null) => error?.startsWith(UNSURE) ?? false;
+
 /** How many messages a number gets: one per attachment, or the text alone. */
 export const partCount = (attachments: number) => Math.max(1, attachments);

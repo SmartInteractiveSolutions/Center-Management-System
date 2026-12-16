@@ -1,7 +1,8 @@
 import "server-only";
-import { Pool, neonConfig } from "@neondatabase/serverless";
+import { neonConfig } from "@neondatabase/serverless";
 import { drizzle } from "drizzle-orm/neon-serverless";
 import ws from "ws";
+import { RetryingPool } from "./pool";
 import * as schema from "./schema";
 
 type NeonDb = ReturnType<typeof drizzle<typeof schema>>;
@@ -13,7 +14,7 @@ export function getDb(): NeonDb {
   if (!instance) {
     // Node has no global WebSocket constructor the Neon driver can use.
     neonConfig.webSocketConstructor = ws;
-    const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+    const pool = new RetryingPool({ connectionString: process.env.DATABASE_URL, idleTimeoutMillis: 5_000 });
     instance = drizzle(pool, { schema });
   }
   return instance;
