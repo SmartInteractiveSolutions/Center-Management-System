@@ -32,14 +32,24 @@ export type ScanResult =
 
 const STATUSES: ReadonlySet<string> = new Set<AttendanceStatus>(["present", "late", "absent", "excused"]);
 
-const refused = (reason: RefusalReason, studentName: string | null = null, currentCode: string | null = null) =>
-  ({ kind: "refused", reason, studentName, currentCode }) as const;
+/** A refused scan: why, and (for a known card) whose it was and the card that replaced it. */
+export type Refusal = Extract<ScanResult, { kind: "refused" }>;
+
+const refused = (reason: RefusalReason, studentName: string | null = null, currentCode: string | null = null): Refusal => ({
+  kind: "refused",
+  reason,
+  studentName,
+  currentCode,
+});
 
 /** Open and today's (Cairo): a stale day's session still open before the cron runs is not. */
 const openToday = (s: LockedSession, now: Date) => s.closedAt === null && s.date === cairoDate(now);
 
-/** Why a card can't mark anyone (`readCard`'s kinds as they are, §5.7); an active card here is a deleted student's. */
-function cardRefusal(card: CardLookup): ScanResult {
+/**
+ * Why a card can't mark anyone (`readCard`'s kinds as they are, §5.7); an active card here is a
+ * deleted student's. The collect screen refuses cards for the same reasons.
+ */
+export function cardRefusal(card: CardLookup): Refusal {
   switch (card.kind) {
     case "invalid":
     case "otherBranch":

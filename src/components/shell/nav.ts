@@ -75,7 +75,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
     key: "daily",
     items: [
       { key: "attendance", href: "/admin/attendance", icon: "ClipboardCheck", anyOf: ["attendance.add", "attendance.view"], built: true },
-      { key: "collectPayment", href: "/admin/payments/collect", icon: "Wallet", anyOf: ["payments.add"], built: false },
+      { key: "collectPayment", href: "/admin/payments/collect", icon: "Wallet", anyOf: ["payments.add"], built: true },
       { key: "todaySchedule", href: "/admin/schedule", icon: "CalendarClock", anyOf: ["groups.view"], built: false },
     ],
   },
@@ -105,7 +105,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
   {
     key: "finance",
     items: [
-      { key: "payments", href: "/admin/payments", icon: "Receipt", anyOf: ["payments.view"], built: false },
+      { key: "payments", href: "/admin/payments", icon: "Receipt", anyOf: ["payments.view"], built: true },
       { key: "reports", href: "/admin/reports", icon: "ChartColumn", anyOf: ["financialReports.view", "attendanceReports.view"], built: false },
     ],
   },

@@ -23,7 +23,10 @@
       "newTerm": "New term",
       "siteLinks": "Saqr Center links",
       "campaigns": "Campaigns",
-      "attendance": "Attendance"
+      "attendance": "Attendance",
+      "payments": "Payments",
+      "collectPayment": "Collect payment",
+      "receipt": "Receipt"
     },
     "descriptions": {
       "home": "Saqr Educational Center: great teachers, clear schedules, and a branch near you.",
@@ -1241,6 +1244,108 @@
         "open": "Open",
         "closed": "Closed",
         "openRegister": "Open the register of {date}"
+      }
+    },
+    "payments": {
+      "title": "Payments",
+      "intro": "Receipts taken, by date.",
+      "tabs": {
+        "label": "Payments sections",
+        "receipts": "Receipts",
+        "requirements": "Payment requirements"
+      },
+      "collectLink": "Collect money",
+      "collect": {
+        "title": "Collect payment",
+        "intro": "Scan the student's card or search for them, then type the amount.",
+        "chooseBranch": "Choose the branch at the top to collect.",
+        "backToAttendance": "Back to attendance",
+        "findLabel": "Scan the card or type the student's name",
+        "findHint": "Scan with the barcode reader, or type the name or ID and press Enter.",
+        "scanLabel": "Scan the student's card",
+        "scanHint": "Scan with the barcode reader, or type the number and press Enter.",
+        "results": "Choose the student",
+        "noResults": "No student by that name.",
+        "notFound": "This student isn't in this branch.",
+        "studentCode": "Student ID",
+        "inactive": "Inactive",
+        "groups": "Groups",
+        "noGroups": "Not in any group right now.",
+        "owes": "Owes",
+        "credit": "Credit",
+        "dueTitle": "Due",
+        "notDue": "Not due yet",
+        "noCharges": "No open fees.",
+        "col": {
+          "pick": "Pick",
+          "what": "Item",
+          "amount": "Amount",
+          "paid": "Paid",
+          "remaining": "Left",
+          "due": "Due date"
+        },
+        "pickFee": "Pay {label}",
+        "amount": "Amount in pounds",
+        "amountHint": "Piasters are fine, like 60.50",
+        "chips": {
+          "label": "Quick amounts",
+          "owes": "What's due",
+          "thisMonth": "This month",
+          "plus1": "+ 1 month ahead",
+          "plus2": "+ 2 months ahead"
+        },
+        "pick": "Pick myself",
+        "pickHint": "Tick the fees to pay, in the order shown; the rest becomes credit.",
+        "note": "Note (optional)",
+        "confirm": {
+          "pays": "Pays {items}",
+          "paysAndCredit": "Pays {items}, and {credit} goes to credit",
+          "creditOnly": "All of it goes to credit: {credit}",
+          "item": "{label} ({amount})",
+          "itemPart": "{label} ({amount} of {remaining})"
+        },
+        "save": "Save payment",
+        "refreshed": "A fee you picked was just paid or changed. The list is refreshed; check it and pick again.",
+        "done": "Receipt {no} saved",
+        "doneAmount": "Paid {amount}",
+        "owesNow": "Still owes",
+        "creditNow": "Their credit",
+        "newStudent": "New student",
+        "unsure": "The connection dropped before we could confirm. The payment may have been saved: check the receipts before saving again."
+      },
+      "list": {
+        "from": "From",
+        "to": "To",
+        "searchLabel": "Student name, ID or receipt number",
+        "apply": "Show",
+        "total": "Total, cancelled excluded",
+        "empty": "No receipts in this period.",
+        "capped": "Showing the latest {max} receipts only. Narrow the dates or search.",
+        "col": {
+          "no": "No.",
+          "date": "Time",
+          "student": "Student",
+          "amount": "Amount",
+          "by": "Received by",
+          "branch": "Branch"
+        },
+        "voided": "Cancelled",
+        "open": "Open receipt {no}"
+      },
+      "receipt": {
+        "title": "Receipt No. {no}",
+        "date": "Date",
+        "student": "Student",
+        "credit": "Credit",
+        "total": "Total",
+        "owesAfter": "Still owes",
+        "creditAfter": "Their credit",
+        "receivedBy": "Received by",
+        "note": "Note",
+        "voided": "CANCELLED",
+        "voidReason": "Reason: {reason}",
+        "voidedBy": "Cancelled by {name}",
+        "print": "Print"
       }
     }
   },

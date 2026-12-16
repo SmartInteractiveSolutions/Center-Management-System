@@ -7,15 +7,16 @@ import {
   paymentAllocations,
   payments,
   receiptCounters,
+  studentCards,
   students,
   termCleanups,
 } from "@/db/schema";
 import { AppError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import type { Actor } from "@/server/actor";
-import { collectContext, collectPayment, nextReceiptNo } from "@/server/payments/collect";
+import { collectContext, collectPayment, findStudentForCollect, nextReceiptNo } from "@/server/payments/collect";
 import { readLedger } from "@/server/payments/ledger";
 import type { CenterScope } from "@/server/scope";
-import { createFixture, makeActor, makeGroup, makeStudent, type Fixture } from "../../helpers/fixtures";
+import { createFixture, makeActor, makeBatch, makeGroup, makeStudent, type Fixture } from "../../helpers/fixtures";
 import { testScope } from "../../helpers/scope";
 import { closeTestDb } from "../../helpers/test-db";
 
@@ -432,5 +433,70 @@ describe("collectContext", () => {
     expect(await failure(collectContext(fx.db, owner, miami, k.id, NOW))).toBeInstanceOf(NotFoundError);
     // Nothing was created for them.
     expect(await fx.db.select().from(charges).where(eq(charges.studentId, k.id))).toEqual([]);
+  });
+});
+
+describe("findStudentForCollect", () => {
+  const none = { studentName: null, currentCode: null };
+
+  it("a student's active card finds them, inactive ones too (debts outlive the enrolment)", async () => {
+    const s = await makeStudent(fx, "miami", { name: "لاقيته" });
+    expect(await findStudentForCollect(fx.db, collector, miami, s.code)).toEqual({ kind: "found", studentId: s.id });
+    expect(await findStudentForCollect(fx.db, collector, miami, s.code.toLowerCase().replace("-", ""))).toEqual({
+      kind: "found",
+      studentId: s.id,
+    });
+    await fx.db.update(students).set({ status: "inactive" }).where(eq(students.id, s.id));
+    expect(await findStudentForCollect(fx.db, collector, miami, s.code)).toEqual({ kind: "found", studentId: s.id });
+  });
+
+  it("refuses for the attendance scan's reasons", async () => {
+    const other = await makeStudent(fx, "seouf");
+    const blank = await makeBatch(fx, "miami", 1);
+    expect(await findStudentForCollect(fx.db, collector, miami, "hello")).toEqual({ kind: "refused", reason: "invalid", ...none });
+    expect(await findStudentForCollect(fx.db, collector, miami, other.code)).toEqual({
+      kind: "refused",
+      reason: "otherBranch",
+      ...none,
+    });
+    expect(await findStudentForCollect(fx.db, collector, miami, "M-999999")).toEqual({ kind: "refused", reason: "unknown", ...none });
+    expect(await findStudentForCollect(fx.db, collector, miami, blank.codes[0])).toEqual({
+      kind: "refused",
+      reason: "blank",
+      ...none,
+    });
+
+    const lost = await makeStudent(fx, "miami", { name: "ضاع كارته" });
+    const replacement = await makeBatch(fx, "miami", 1);
+    await fx.db
+      .update(studentCards)
+      .set({ status: "retired", retiredReason: "lost", retiredAt: new Date() })
+      .where(eq(studentCards.id, lost.cardId));
+    await fx.db
+      .update(studentCards)
+      .set({ status: "active", studentId: lost.id, assignedAt: new Date() })
+      .where(eq(studentCards.code, replacement.codes[0]));
+    expect(await findStudentForCollect(fx.db, collector, miami, lost.code)).toEqual({
+      kind: "refused",
+      reason: "lost",
+      studentName: "ضاع كارته",
+      currentCode: replacement.codes[0],
+    });
+
+    const gone = await makeStudent(fx, "miami", { name: "اتمسح" });
+    await fx.db.update(students).set({ deletedAt: new Date() }).where(eq(students.id, gone.id));
+    expect(await findStudentForCollect(fx.db, collector, miami, gone.code)).toEqual({
+      kind: "refused",
+      reason: "deleted",
+      studentName: "اتمسح",
+      currentCode: null,
+    });
+  });
+
+  it("needs payments.add and one branch", async () => {
+    const s = await makeStudent(fx, "miami");
+    expect(await failure(findStudentForCollect(fx.db, viewer, miami, s.code))).toBeInstanceOf(ForbiddenError);
+    const err = await failure(findStudentForCollect(fx.db, owner, all, s.code));
+    expect(codeOf(err)).toBe("chooseBranch");
   });
 });

@@ -23,9 +23,10 @@ describe("soon page paths", () => {
   });
 
   it("shows a soon page only to someone who sees its item in the navigation", () => {
-    expect(soonPageVisible(holder("owner"), "/admin/payments")).toBe(true);
+    expect(soonPageVisible(holder("owner"), "/admin/exams")).toBe(true);
+    expect(soonPageVisible(holder("owner"), "/admin/payments")).toBe(false);
     expect(soonPageVisible(holder("manager"), "/admin/rooms")).toBe(false);
-    expect(soonPageVisible(holder("manager"), "/admin/payments")).toBe(false);
+    expect(soonPageVisible(holder("manager"), "/admin/exams")).toBe(false);
     expect(soonPageVisible(holder("owner"), "/admin/nope")).toBe(false);
   });
 

@@ -201,7 +201,7 @@ export async function getStudent(db: Db, actor: Actor, scope: CenterScope, id: s
 }
 
 /** `q` as a student code (any accepted form), matched against the ID and every card the student ever held. */
-function codeMatches(q: string): SQL | null {
+export function codeMatches(q: string): SQL | null {
   const parsed = parseScannedCode(q);
   if (!parsed) return null;
   const code = formatStudentCode(parsed.prefix, parsed.number);

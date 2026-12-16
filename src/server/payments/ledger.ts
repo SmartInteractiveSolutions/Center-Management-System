@@ -106,6 +106,57 @@ function statusOf(waived: boolean, amount: number, paid: number): ChargeStatus {
 // ---- Reads ----
 
 /**
+ * The columns a charge's label is made of, read through the same left joins as `readLedger`
+ * (enrolment, group, level, subject, teacher, requirement): a one-off charge has no group.
+ */
+export const chargeLabelColumns = {
+  period: charges.period,
+  title: paymentRequirements.title,
+  levelName: levels.name,
+  levelNameEn: levels.nameEn,
+  subjectName: subjects.name,
+  subjectNameEn: subjects.nameEn,
+  teacherName: teachers.name,
+  teacherNameEn: teachers.nameEn,
+  startTime: groups.startTime,
+  weekdays: groups.weekdays,
+};
+
+type LabelParts = {
+  period: string | null;
+  title: string | null;
+  levelName: string | null;
+  levelNameEn: string | null;
+  subjectName: string | null;
+  subjectNameEn: string | null;
+  teacherName: string | null;
+  teacherNameEn: string | null;
+  startTime: string | null;
+  weekdays: number[] | null;
+};
+
+/** A charge's label from `chargeLabelColumns`: the group is named as the other screens name it (Arabic). */
+export function chargeLabel(r: LabelParts): ChargeLabel {
+  const groupName =
+    r.levelName !== null && r.subjectName !== null && r.teacherName !== null && r.startTime !== null && r.weekdays !== null
+      ? groupDisplayName(
+          toGroupParts({
+            levelName: r.levelName,
+            levelNameEn: r.levelNameEn,
+            subjectName: r.subjectName,
+            subjectNameEn: r.subjectNameEn,
+            teacherName: r.teacherName,
+            teacherNameEn: r.teacherNameEn,
+            startTime: r.startTime,
+            weekdays: r.weekdays,
+          }),
+          "ar",
+        )
+      : null;
+  return { period: r.period, groupName, title: r.title };
+}
+
+/**
  * Locks the student row `FOR UPDATE`: every money write for a student starts here, so two
  * desks (or a double click) can't spend the same credit twice or over-pay a fee. Not found
  * when the student isn't in the branch. Deleted and hidden students are returned (flagged):
@@ -144,21 +195,12 @@ export async function readLedger(
     .select({
       id: charges.id,
       kind: charges.kind,
-      period: charges.period,
       amount: charges.amount,
       dueDate: charges.dueDate,
       waived: sql<boolean>`${charges.waivedAt} IS NOT NULL`,
       createdAt: charges.createdAt,
       paid: sql<number>`${paidOf("charges")}`.mapWith(Number),
-      title: paymentRequirements.title,
-      levelName: levels.name,
-      levelNameEn: levels.nameEn,
-      subjectName: subjects.name,
-      subjectNameEn: subjects.nameEn,
-      teacherName: teachers.name,
-      teacherNameEn: teachers.nameEn,
-      startTime: groups.startTime,
-      weekdays: groups.weekdays,
+      ...chargeLabelColumns,
     })
     .from(charges)
     .leftJoin(enrollments, and(eq(enrollments.id, charges.enrollmentId), eq(enrollments.centerId, charges.centerId)))
@@ -181,26 +223,10 @@ export async function readLedger(
 
   const list: ChargeRow[] = rows.map((r) => {
     const remaining = r.waived ? 0 : Math.max(0, r.amount - r.paid);
-    const groupName =
-      r.levelName !== null && r.subjectName !== null && r.teacherName !== null && r.startTime !== null && r.weekdays !== null
-        ? groupDisplayName(
-            toGroupParts({
-              levelName: r.levelName,
-              levelNameEn: r.levelNameEn,
-              subjectName: r.subjectName,
-              subjectNameEn: r.subjectNameEn,
-              teacherName: r.teacherName,
-              teacherNameEn: r.teacherNameEn,
-              startTime: r.startTime,
-              weekdays: r.weekdays,
-            }),
-            "ar",
-          )
-        : null;
     return {
       id: r.id,
       kind: r.kind,
-      label: { period: r.period, groupName, title: r.title },
+      label: chargeLabel(r),
       amount: r.amount,
       paid: r.paid,
       remaining,

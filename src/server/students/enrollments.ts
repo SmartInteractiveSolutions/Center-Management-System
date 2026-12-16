@@ -141,7 +141,7 @@ export async function studentEnrollments(
 // ---- Input ----
 
 /** A real calendar date as `YYYY-MM-DD` (years 2000–2099). */
-function isIsoDate(v: string): boolean {
+export function isIsoDate(v: string): boolean {
   const m = /^(20\d{2})-(\d{2})-(\d{2})$/.exec(v);
   if (!m) return false;
   const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));

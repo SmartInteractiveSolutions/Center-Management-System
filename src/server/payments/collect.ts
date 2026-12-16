@@ -9,7 +9,9 @@ import { periodOf } from "@/lib/payments/period";
 import { requirePermission } from "@/lib/permissions";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
+import { cardRefusal, type Refusal } from "../attendance/marks";
 import { isUuid, requireWriteCenter, type CenterScope } from "../scope";
+import { readCardInBranch } from "../students/cards";
 import { groupParts, toGroupParts } from "../students/enrollments";
 import { parseInput } from "../validate";
 import { lockStudent, paidOf, readLedger, type StudentLedger } from "./ledger";
@@ -76,6 +78,28 @@ async function lockPayingStudent(ex: Executor, centerId: string, studentId: stri
   const s = await lockStudent(ex, centerId, studentId);
   if (s.deletedAt !== null || s.hidden) throw new NotFoundError();
   return s;
+}
+
+/** What a card scanned at the collect screen leads to: the student, or why not. */
+export type CollectFind = { kind: "found"; studentId: string } | Refusal;
+
+/**
+ * Reads a scanned or typed card in the branch for the collect screen (`payments.add`, one
+ * branch). A student's active card finds them, an inactive student too (debts outlive the
+ * enrolment); every other card is refused for the attendance scan's reasons (a lost card names
+ * the card that replaced it; a deleted student's card says so; a hidden one reads as a term card).
+ */
+export async function findStudentForCollect(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  raw: unknown,
+): Promise<CollectFind> {
+  requirePermission(actor, "payments.add");
+  const centerId = requireWriteCenter(scope);
+  const card = await readCardInBranch(db, centerId, raw);
+  if (card.kind === "active" && !card.deleted) return { kind: "found", studentId: card.studentId };
+  return cardRefusal(card);
 }
 
 /**

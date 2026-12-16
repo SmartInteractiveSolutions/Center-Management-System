@@ -17,7 +17,7 @@ export const ACCESS_TABLE = [
   { area: "rooms", verbs: ["view", "add", "edit", "delete"], built: true },
   { area: "levels", verbs: ["view", "add", "edit", "delete"], built: true },
   { area: "attendance", verbs: ["view", "add", "edit"], built: true },
-  { area: "payments", verbs: ["view", "add", "edit", "delete"], built: false },
+  { area: "payments", verbs: ["view", "add", "edit", "delete"], built: true },
   { area: "exams", verbs: ["view", "add", "edit", "delete"], built: false },
   { area: "financialReports", verbs: ["view"], built: false },
   { area: "attendanceReports", verbs: ["view"], built: false },

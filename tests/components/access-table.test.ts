@@ -71,9 +71,10 @@ describe.each(["ar", "en"] as const)("AccessTable (%s)", (locale) => {
     }
   });
 
-  it("marks unbuilt rows soon: payments yes, attendance, students and teachers no", () => {
+  it("marks unbuilt rows soon: exams yes, payments, attendance, students and teachers no", () => {
     const html = render(locale, { value: [] });
-    expect(fieldsetOf(html, t.permissions.areas.payments)).toContain(t.permissionSets.soon);
+    expect(fieldsetOf(html, t.permissions.areas.exams)).toContain(t.permissionSets.soon);
+    expect(fieldsetOf(html, t.permissions.areas.payments)).not.toContain(t.permissionSets.soon);
     expect(fieldsetOf(html, t.permissions.areas.attendance)).not.toContain(t.permissionSets.soon);
     expect(fieldsetOf(html, t.permissions.areas.students)).not.toContain(t.permissionSets.soon);
     expect(fieldsetOf(html, t.permissions.areas.teachers)).not.toContain(t.permissionSets.soon);
