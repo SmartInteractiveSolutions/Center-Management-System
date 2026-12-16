@@ -1,5 +1,13 @@
-import { describe, expect, it } from "vitest";
-import nextConfig from "../next.config";
+import { PHASE_PRODUCTION_SERVER } from "next/constants";
+import { beforeAll, describe, expect, it } from "vitest";
+import type { NextConfig } from "next";
+import config from "../next.config";
+
+// `withWorkflow` turns the config into a function; what Next reads is what it returns.
+let nextConfig: NextConfig;
+beforeAll(async () => {
+  nextConfig = await config(PHASE_PRODUCTION_SERVER, { defaultConfig: {} });
+});
 
 describe("next.config headers", () => {
   it("forbids framing on every route (X-Frame-Options + CSP frame-ancestors only)", async () => {

@@ -11,14 +11,14 @@ import { HYPERSENDER_BASE } from "@/server/whatsapp/hypersender";
 import { createFixture, makeActor, type Fixture } from "../../helpers/fixtures";
 import { testScope } from "../../helpers/scope";
 
-const h = vi.hoisted(() => ({ kicks: [] as (string | undefined)[], afters: [] as (() => unknown)[] }));
+const h = vi.hoisted(() => ({ kicks: [] as [string | undefined, string][], afters: [] as (() => unknown)[] }));
 
 vi.mock("server-only", () => ({}));
 // `after` needs a request; here it only records the callback, run by the test.
 vi.mock("next/server", () => ({ after: (fn: () => unknown) => h.afters.push(fn) }));
-vi.mock("@/server/campaigns/worker", () => ({
-  kickWorker: async (centerId?: string) => {
-    h.kicks.push(centerId);
+vi.mock("@/server/campaigns/kick", () => ({
+  kickWorker: async (centerId: string | undefined, mode: string) => {
+    h.kicks.push([centerId, mode]);
   },
 }));
 
@@ -413,7 +413,7 @@ describe("the campaign's states", () => {
     expect(h.kicks).toEqual([]);
     expect(h.afters).toHaveLength(1);
     await h.afters[0]();
-    expect(h.kicks).toEqual([fx.miamiId]);
+    expect(h.kicks).toEqual([[fx.miamiId, "start"]]);
 
     // Pause, then resume: started_at keeps its first value.
     await pauseCampaign(fx.db, manager, miami, id);
@@ -616,7 +616,7 @@ describe("the campaign's states", () => {
     await nudgeCampaign(fx.db, staffView, miami, id);
     expect(h.afters).toHaveLength(1);
     await h.afters[0]();
-    expect(h.kicks).toEqual([fx.miamiId]);
+    expect(h.kicks).toEqual([[fx.miamiId, "nudge"]]);
     expect(await logs()).toHaveLength(1); // only the create: the nudge writes nothing
   });
 });
