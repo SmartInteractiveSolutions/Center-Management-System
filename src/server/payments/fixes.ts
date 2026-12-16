@@ -16,7 +16,8 @@ import { applyCredit, lockStudent, paidOf, readLedger } from "./ledger";
 // a fee, refund credit. Each needs a reason (trimmed, 1–200 characters), refuses the
 // all-branches scope, and is logged with the actor, the amounts and the reason. Each runs in
 // one transaction that locks the student first: for a payment or a fee, its student is read
-// (in the branch, else not found), locked, and then the row is read again under the lock.
+// (in the branch, else not found), locked, and then the row is read again under the lock. A
+// student hidden by a clean-up is not found; a deleted one can still be fixed.
 
 const REASON_MAX = 200;
 
@@ -38,6 +39,11 @@ async function codeOf(ex: Executor, centerId: string, studentId: string): Promis
   return s?.code ?? null;
 }
 
+/** Locks the student; not found when a clean-up hid them (seen under the lock, so none slips by). */
+async function lockShownStudent(ex: Executor, centerId: string, studentId: string): Promise<void> {
+  if ((await lockStudent(ex, centerId, studentId)).hidden) throw new NotFoundError();
+}
+
 /** The student of a payment of the branch, locked; not found when the payment isn't in the branch. */
 async function lockPaymentStudent(ex: Executor, centerId: string, paymentId: string): Promise<string> {
   const [p] = await ex
@@ -45,7 +51,7 @@ async function lockPaymentStudent(ex: Executor, centerId: string, paymentId: str
     .from(payments)
     .where(and(eq(payments.id, paymentId), eq(payments.centerId, centerId)));
   if (!p) throw new NotFoundError();
-  await lockStudent(ex, centerId, p.studentId);
+  await lockShownStudent(ex, centerId, p.studentId);
   return p.studentId;
 }
 
@@ -56,7 +62,7 @@ async function lockChargeStudent(ex: Executor, centerId: string, chargeId: strin
     .from(charges)
     .where(and(eq(charges.id, chargeId), eq(charges.centerId, centerId)));
   if (!c) throw new NotFoundError();
-  await lockStudent(ex, centerId, c.studentId);
+  await lockShownStudent(ex, centerId, c.studentId);
   return c.studentId;
 }
 
@@ -133,7 +139,7 @@ export async function voidPayment(
 /**
  * Forgives what is left of a fee (`payments.edit`): money already paid stays allocated. Not
  * undoable. Already forgiven: `alreadyWaived`; nothing left (fully paid): `nothingLeft`.
- * Logs `charge.waive` with the forgiven amount.
+ * Logs `charge.waive` with the forgiven amount, and returns it (piasters).
  */
 export async function waiveCharge(
   db: Db,
@@ -142,12 +148,12 @@ export async function waiveCharge(
   chargeId: string,
   reason: string,
   now: Date = new Date(),
-): Promise<void> {
+): Promise<number> {
   requirePermission(actor, "payments.edit");
   const centerId = requireWriteCenter(scope);
   const why = parseReason(reason);
   if (!isUuid(chargeId)) throw new NotFoundError();
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     const studentId = await lockChargeStudent(tx, centerId, chargeId);
     const c = await readCharge(tx, centerId, chargeId);
     if (c.waived) throw new ValidationError("alreadyWaived");
@@ -172,6 +178,7 @@ export async function waiveCharge(
         reason: why,
       },
     });
+    return forgiven;
   });
 }
 
@@ -244,7 +251,7 @@ export async function refundCredit(
   const why = parseReason(reason);
   if (!isUuid(studentId)) throw new NotFoundError();
   await db.transaction(async (tx) => {
-    await lockStudent(tx, centerId, studentId);
+    await lockShownStudent(tx, centerId, studentId);
     const ledger = await readLedger(tx, centerId, studentId, cairoDate(now));
     if (value > ledger.credit) throw new ValidationError("overCredit");
 

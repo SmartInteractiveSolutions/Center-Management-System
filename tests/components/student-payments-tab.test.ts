@@ -298,11 +298,13 @@ describe("the fix dialog", () => {
 
 describe("running a fix", () => {
   const ok = { ok: true as const, data: undefined };
+  const forgave = { ok: true as const, data: 4000 };
 
   it("calls its action with the amount and the reason", async () => {
-    for (const a of [actions.voidPaymentAction, actions.waiveChargeAction, actions.adjustChargeAction, actions.refundCreditAction]) {
+    for (const a of [actions.voidPaymentAction, actions.adjustChargeAction, actions.refundCreditAction]) {
       vi.mocked(a as typeof actions.voidPaymentAction).mockResolvedValue(ok);
     }
+    vi.mocked(actions.waiveChargeAction).mockResolvedValue(forgave);
     tab(withFix(voidFix));
     await submit({ amount: null, reason: "غلطة" });
     expect(actions.voidPaymentAction).toHaveBeenCalledWith(PAYMENT, "غلطة");
@@ -337,6 +339,14 @@ describe("running a fix", () => {
     const read = after(from);
     expect(read).toMatchObject({ stale: false, money: { ledger: { owes: 6000 } } });
     expect(tab(read)).toContain("<bdi>60 ج.م</bdi></dd>");
+  });
+
+  it("forgiven: the message has the amount the server forgave, not the one the dialog opened with", async () => {
+    vi.mocked(actions.waiveChargeAction).mockResolvedValue({ ok: true, data: 1000 });
+    tab(withFix(waiveFix));
+    await submit({ amount: null, reason: "ظروف" });
+    expect(toastText(toast.success)).toContain("10 ج.م");
+    expect(toastText(toast.success)).not.toContain("40 ج.م");
   });
 
   it("a double submit runs once", async () => {
@@ -390,7 +400,7 @@ describe("running a fix", () => {
   });
 
   it("when the money can't be read again: says so, hides the old figures and offers a retry", async () => {
-    vi.mocked(actions.waiveChargeAction).mockResolvedValue(ok);
+    vi.mocked(actions.waiveChargeAction).mockResolvedValue(forgave);
     vi.mocked(actions.studentMoneyAction).mockRejectedValueOnce(new Error("offline"));
     const from = withFix(waiveFix);
     tab(from);
@@ -429,7 +439,7 @@ describe("leaving the page and coming back", () => {
   });
 
   it("a read that answers after leaving is dropped", async () => {
-    vi.mocked(actions.waiveChargeAction).mockResolvedValue({ ok: true, data: undefined });
+    vi.mocked(actions.waiveChargeAction).mockResolvedValue({ ok: true, data: 4000 });
     let answer!: (r: { ok: true; data: StudentMoney }) => void;
     vi.mocked(actions.studentMoneyAction).mockReturnValue(new Promise((resolve) => (answer = resolve)));
     const from = withFix(waiveFix);

@@ -95,7 +95,8 @@ export function moneyReducer(s: MoneyState, a: MoneyAction): MoneyState {
   }
 }
 
-function runFix(studentId: string, fix: Fix, { amount, reason }: FixInput): Promise<ActionResult> {
+/** Runs a fix; forgiving answers with the amount forgiven. */
+function runFix(studentId: string, fix: Fix, { amount, reason }: FixInput): Promise<ActionResult<number | void>> {
   switch (fix.kind) {
     case "void":
       return voidPaymentAction(fix.paymentId, reason);
@@ -198,7 +199,8 @@ export function StudentPaymentsTab({
       const shown = sameVisit();
       const name = <bdi>{student.name}</bdi>;
       if (res.ok) {
-        toast.success(fill(p.fix.done, { name, what: fixDone(t, locale, fix, input) }));
+        const amount = typeof res.data === "number" ? res.data : input.amount;
+        toast.success(fill(p.fix.done, { name, what: fixDone(t, locale, fix, amount) }));
         if (shown) dispatch({ type: "settled", problem: null });
       } else {
         const refusedField = Object.values(res.fieldErrors ?? {})[0];

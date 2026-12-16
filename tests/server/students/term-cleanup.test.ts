@@ -210,14 +210,14 @@ describe("the money a clean-up would hide (spec 2026-12-14-payments-design §5.1
     expect(await termCleanupPreview(fx.db, owner, miami, now)).toMatchObject({ owing: 0, owingTotal: 0 });
   });
 
-  it("a clean-up started before payments reads as nobody owing", async () => {
+  it("a clean-up started before payments never counted who owes: null, not 0", async () => {
     const w = await world();
     const { fx, owner, miami } = w;
     await fx.db
       .insert(termCleanups)
       .values({ centerId: fx.miamiId, purgeAfter: new Date(Date.now() + DAY), counts: { students: 3 } });
     const [row] = await listTermCleanups(fx.db, owner, miami);
-    expect(row.counts).toMatchObject({ students: 3, owing: 0, owingTotal: 0 });
+    expect(row.counts).toMatchObject({ students: 3, parents: 0, owing: null, owingTotal: null });
   });
 });
 

@@ -51,9 +51,12 @@ export type TermCleanupCounts = {
   cards: number;
   studentLogins: number;
   parentLogins: number;
-  /** Students who owe money, and the total they owe in piasters. */
-  owing: number;
-  owingTotal: number;
+  /**
+   * Students who owe money, and the total they owe in piasters; null when not counted (a
+   * clean-up started before payments).
+   */
+  owing: number | null;
+  owingTotal: number | null;
 };
 
 /**
@@ -142,7 +145,7 @@ async function visibleCounts(ex: Executor, centerId: string, now: Date): Promise
   };
 }
 
-/** The counts a row stored, with any missing key read as 0. */
+/** The counts a row stored, with a missing key read as 0, or as null (not counted) for what was owed. */
 function storedCounts(raw: unknown): TermCleanupCounts {
   const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
   return {
@@ -152,8 +155,8 @@ function storedCounts(raw: unknown): TermCleanupCounts {
     cards: n(r.cards),
     studentLogins: n(r.studentLogins),
     parentLogins: n(r.parentLogins),
-    owing: n(r.owing),
-    owingTotal: n(r.owingTotal),
+    owing: r.owing == null ? null : n(r.owing),
+    owingTotal: r.owingTotal == null ? null : n(r.owingTotal),
   };
 }
 

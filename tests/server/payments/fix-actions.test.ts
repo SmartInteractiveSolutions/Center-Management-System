@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { charges, enrollments, payments, refunds } from "@/db/schema";
+import { activityLog, charges, enrollments, payments, refunds, students, termCleanups } from "@/db/schema";
 import type { Permission } from "@/lib/permissions";
 import type { Actor } from "@/server/actor";
 import { createFixture, makeActor, makeGroup, makeStudent, type Fixture } from "../../helpers/fixtures";
@@ -89,6 +89,12 @@ async function kid() {
   return { id: s.id, waive: rows[0].id, adjust: rows[1].id, paymentId: paid.data.paymentId };
 }
 
+const studentMoney = async (id: string) => {
+  const res = await studentMoneyAction(id);
+  if (!res.ok) throw new Error("read");
+  return res.data.ledger.charges;
+};
+
 const run = async (k: Awaited<ReturnType<typeof kid>>) => ({
   waive: (await waiveChargeAction(k.waive, "ظروف")).ok,
   adjust: (await adjustChargeAction(k.adjust, 5000, "خصم")).ok,
@@ -119,6 +125,48 @@ describe("the fix actions", () => {
     const [p] = await h.fx.db.select().from(payments).where(eq(payments.id, k.paymentId));
     expect(p).toMatchObject({ voidReason: "غلطة", voidedBy: h.actor.userId });
     expect(await voidPaymentAction(k.paymentId, "تاني")).toMatchObject({ ok: false, error: { code: "alreadyVoided" } });
+  });
+
+  it("forgiving answers with the amount really forgiven", async () => {
+    const k = await kid();
+    // Part of the fee is paid after the dialog would have opened.
+    const paid = await collectPaymentAction({ studentId: k.id, amount: 2000, chargeIds: [k.waive] });
+    expect(paid.ok).toBe(true);
+    const [{ paid: before }] = (await studentMoney(k.id)).filter((c) => c.id === k.waive);
+    expect(before).toBeGreaterThan(0);
+    expect(await waiveChargeAction(k.waive, "ظروف")).toEqual({ ok: true, data: 6000 - before });
+  });
+
+  it("a student hidden by a clean-up: every fix is not found and writes nothing; a deleted one is still fixed", async () => {
+    const k = await kid();
+    const [cleanup] = await h.fx.db
+      .insert(termCleanups)
+      .values({ centerId: h.fx.miamiId, purgeAfter: new Date(Date.now() + 7 * 864e5) })
+      .returning();
+    const hide = (cleanupId: string | null) =>
+      h.fx.db.update(students).set({ cleanupId }).where(eq(students.id, k.id));
+    const rows = async () => ({
+      charges: await h.fx.db.select().from(charges).where(eq(charges.studentId, k.id)).orderBy(charges.id),
+      payments: await h.fx.db.select().from(payments).where(eq(payments.studentId, k.id)),
+      refunds: await h.fx.db.select().from(refunds).where(eq(refunds.studentId, k.id)),
+      logs: (await h.fx.db.select().from(activityLog).where(eq(activityLog.entityId, k.id))).length,
+    });
+    await hide(cleanup.id);
+    const before = await rows();
+    const fixes: [string, () => Promise<unknown>][] = [
+      ["void", () => voidPaymentAction(k.paymentId, "غلطة")],
+      ["waive", () => waiveChargeAction(k.waive, "ظروف")],
+      ["adjust", () => adjustChargeAction(k.adjust, 5000, "خصم")],
+      ["refund", () => refundCreditAction(k.id, 500, "مسافر")],
+    ];
+    for (const [name, fix] of fixes) {
+      expect(await fix(), name).toMatchObject({ ok: false, error: { code: "notFound" } });
+    }
+    expect(await rows()).toEqual(before);
+
+    await hide(null);
+    await h.fx.db.update(students).set({ deletedAt: new Date() }).where(eq(students.id, k.id));
+    expect(await run(k)).toEqual({ waive: true, adjust: true, refund: true, void: false, read: true });
   });
 
   it("reading revalidates nothing", async () => {

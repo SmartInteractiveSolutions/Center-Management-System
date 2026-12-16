@@ -67,11 +67,11 @@ export async function voidPaymentAction(paymentId: string, reason: string): Prom
   });
 }
 
-/** Forgives what is left of a fee. */
-export async function waiveChargeAction(chargeId: string, reason: string): Promise<ActionResult> {
+/** Forgives what is left of a fee; returns the amount forgiven (piasters). */
+export async function waiveChargeAction(chargeId: string, reason: string): Promise<ActionResult<number>> {
   return runAction(async () => {
     const { actor, scope } = await authorize("payments.edit");
-    await waiveCharge(db, actor, scope, parseId(chargeId), reason);
+    return waiveCharge(db, actor, scope, parseId(chargeId), reason);
   });
 }
 

@@ -110,6 +110,17 @@ describe("TermCleanupPanel", () => {
     expect(html).not.toContain('name="confirmName"');
   });
 
+  it("a pending clean-up shows what was owed, also when nobody owed; one that never counted it shows neither line", () => {
+    const c = ar.client.newTerm.counts;
+    const none = render("ar", branch({ pending: cleanup({ counts: { ...counts, owing: 0, owingTotal: 0 } }) }));
+    expect(none).toContain(c.owing);
+    expect(none).toContain("<bdi>0 ج.م</bdi>");
+    const before = render("ar", branch({ pending: cleanup({ counts: { ...counts, owing: null, owingTotal: null } }) }));
+    expect(before).toContain(c.parentLogins);
+    expect(before).not.toContain(c.owing);
+    expect(before).not.toContain(c.owingTotal);
+  });
+
   it("past clean-ups: undone, waiting to be erased (no undo) and erased, each with its own line", () => {
     const history = [
       cleanup({ id: "w", status: "waiting", daysLeft: 0 }),

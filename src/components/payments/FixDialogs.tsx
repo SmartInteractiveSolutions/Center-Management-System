@@ -59,22 +59,25 @@ export function readFix(
   return { input: reason ? { amount, reason } : null, amountError: null };
 }
 
-/** The values a fix's texts are filled with; `amount` is what was `typed`, else what the fix is about. */
-function parts(fix: Fix, locale: Locale, typed: number | null = null): Record<string, ReactNode> {
+/**
+ * The values a fix's texts are filled with; `amount` is `done`, the figure it really ran with,
+ * else the one shown when its dialog opened.
+ */
+function parts(fix: Fix, locale: Locale, done: number | null = null): Record<string, ReactNode> {
   const money = (p: number) => <bdi>{formatMoneyPiasters(p, locale)}</bdi>;
   switch (fix.kind) {
     case "void":
       return { no: fix.receiptNo, amount: money(fix.amount) };
     case "waive":
-      return { label: <bdi>{chargeLabelText(fix.charge.label, locale)}</bdi>, amount: money(fix.charge.remaining) };
+      return { label: <bdi>{chargeLabelText(fix.charge.label, locale)}</bdi>, amount: money(done ?? fix.charge.remaining) };
     case "adjust":
       return {
         label: <bdi>{chargeLabelText(fix.charge.label, locale)}</bdi>,
-        amount: money(typed ?? fix.charge.amount),
+        amount: money(done ?? fix.charge.amount),
         paid: money(fix.charge.paid),
       };
     case "refund":
-      return { amount: money(typed ?? fix.credit) };
+      return { amount: money(done ?? fix.credit) };
   }
 }
 
@@ -83,9 +86,13 @@ export function fixTitle(t: ClientDictionary, locale: Locale, fix: Fix): ReactNo
   return fill(t.payments.fix[fix.kind].title, parts(fix, locale));
 }
 
-/** What a finished fix did: «اتلغى إيصال رقم 12 (80 ج.م)». */
-export function fixDone(t: ClientDictionary, locale: Locale, fix: Fix, input: FixInput): ReactNode {
-  return fill(t.payments.fix[fix.kind].done, parts(fix, locale, input.amount));
+/**
+ * What a finished fix did: «اتلغى إيصال رقم 12 (80 ج.م)». `amount` is what was typed, or what
+ * the server forgave (the fee may have been part paid since the dialog opened); null for a
+ * receipt, whose amount never changes.
+ */
+export function fixDone(t: ClientDictionary, locale: Locale, fix: Fix, amount: number | null): ReactNode {
+  return fill(t.payments.fix[fix.kind].done, parts(fix, locale, amount));
 }
 
 type FormProps = {
