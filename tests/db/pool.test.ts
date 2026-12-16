@@ -93,6 +93,28 @@ describe("RetryingPool", () => {
     expect(client.query).toHaveBeenCalledTimes(1);
   });
 
+  it("closes a connection that sat idle past the timeout (the instance slept) and opens another", async () => {
+    const [stale, fresh] = [fakeClient(), fakeClient()];
+    connectWith(stale, fresh);
+    const pool = new RetryingPool({ connectionString: "postgres://u:p@db.test/x", idleTimeoutMillis: 5_000 }, noWait);
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    pool.emit("release", undefined, stale);
+    now.mockReturnValue(1_005_001);
+    await expect(pool.connect()).resolves.toBe(fresh);
+    expect(stale.release).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it("reuses a connection that was idle for less", async () => {
+    const client = fakeClient();
+    connectWith(client);
+    const pool = new RetryingPool({ connectionString: "postgres://u:p@db.test/x", idleTimeoutMillis: 5_000 }, noWait);
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    pool.emit("release", undefined, client);
+    now.mockReturnValue(1_005_000);
+    await expect(pool.connect()).resolves.toBe(client);
+    expect(client.release).not.toHaveBeenCalled();
+  });
+
   it("survives an idle connection dropping instead of crashing the process", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(() => makePool().emit("error", dropped(), fakeClient())).not.toThrow();

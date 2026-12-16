@@ -14,7 +14,7 @@ export function getDb(): NeonDb {
   if (!instance) {
     // Node has no global WebSocket constructor the Neon driver can use.
     neonConfig.webSocketConstructor = ws;
-    const pool = new RetryingPool({ connectionString: process.env.DATABASE_URL });
+    const pool = new RetryingPool({ connectionString: process.env.DATABASE_URL, idleTimeoutMillis: 5_000 });
     instance = drizzle(pool, { schema });
   }
   return instance;
