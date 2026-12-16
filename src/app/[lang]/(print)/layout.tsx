@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
 
-// 80 mm thermal paper: the roll's width, as long as the slip. The body keeps to the 72 mm the
-// printer can reach, black on white whatever the device's theme.
+// 80 mm thermal paper. The length is a fallback: `PrintReceipt` sets the slip's own just before
+// printing (a length can't be combined with `auto`). The body keeps to the 72 mm the printer can
+// reach, black on white whatever the device's theme.
 const PRINT_CSS = `
-@page { size: 80mm auto; margin: 0; }
+@page { size: 80mm 297mm; margin: 0; }
 @media print {
   html, body { background: #fff !important; color: #000 !important; height: auto !important; min-height: 0 !important; }
   body { display: block !important; width: 72mm; margin: 0 auto; }

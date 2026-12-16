@@ -72,18 +72,15 @@ async function Collect({ searchParams }: Pick<Props, "searchParams">) {
   }
 
   const initial = isUuid(student) ? await loadOrNull(() => collectContext(db, actor, scope, student)) : null;
+  const missing = student !== undefined && !initial;
   return (
     <>
       {heading}
-      {student !== undefined && !initial && (
-        <p role="alert" className="rounded-xl bg-destructive/10 p-4 text-sm font-medium text-destructive">
-          {t.notFound}
-        </p>
-      )}
       <CollectScreen
         // Another student or another branch starts the screen afresh.
-        key={`${scope.centerId}:${initial?.student.id ?? ""}`}
+        key={`${scope.centerId}:${initial?.student.id ?? (missing ? "missing" : "")}`}
         initial={initial}
+        missing={missing}
         canSearch={can(actor, "students.view")}
         canPrint={can(actor, "payments.view")}
       />

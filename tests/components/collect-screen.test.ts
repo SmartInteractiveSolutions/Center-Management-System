@@ -14,7 +14,26 @@ import type { ChargeRow } from "@/server/payments/ledger";
 const h = vi.hoisted(() => ({
   clicks: new Map<string, () => unknown>(),
   onCode: null as null | ((raw: string) => void),
+  /** What the screen dispatched, in order: folded over the reducer it is the state it leads to. */
+  dispatched: [] as unknown[],
 }));
+
+vi.mock("react", async (original) => {
+  const react = await original<typeof import("react")>();
+  return {
+    ...react,
+    useReducer: (reducer: never, initial: never) => {
+      const [s, dispatch] = react.useReducer(reducer, initial) as unknown as [unknown, (a: unknown) => void];
+      return [
+        s,
+        (a: unknown) => {
+          h.dispatched.push(a);
+          dispatch(a);
+        },
+      ];
+    },
+  };
+});
 
 vi.mock("server-only", () => ({}));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -59,6 +78,7 @@ vi.mock("@/components/ui/button", async () => {
   };
 });
 
+import { toast } from "sonner";
 import * as actions from "@/app/[lang]/(admin)/admin/payments/actions";
 import { searchStudentsAction } from "@/app/[lang]/(admin)/admin/search-actions";
 import {
@@ -67,9 +87,12 @@ import {
   initialCollectState,
   planPayment,
   receiptHref,
+  saveOutcome,
   type CollectAction,
   type CollectState,
 } from "@/components/payments/CollectScreen";
+import { createPanelKeys } from "@/components/scan/scan-keys";
+import { createTurns } from "@/lib/latest-request";
 
 const STUDENT = "22222222-2222-4222-8222-222222222222";
 const PAYMENT = "44444444-4444-4444-8444-444444444444";
@@ -129,6 +152,9 @@ const confirmText = (html: string) => {
   return m ? m[1].replace(/<[^>]+>/g, "") : null;
 };
 
+/** The state `from` ends in after everything the screen dispatched. */
+const after = (from: CollectState) => (h.dispatched as CollectAction[]).reduce(collectReducer, from);
+
 const flush = () => new Promise<void>((r) => setTimeout(r, 0));
 const open = vi.fn();
 
@@ -136,6 +162,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.clicks.clear();
   h.onCode = null;
+  h.dispatched.length = 0;
   vi.stubGlobal("window", { open });
 });
 afterEach(() => {
@@ -277,10 +304,28 @@ describe("after saving", () => {
     const s = collectReducer(state({ amountText: "60" }), {
       type: "saved",
       done: { paymentId: PAYMENT, receiptNo: 7, amount: 6000 },
-      ctx: context({ charges: [] }),
     });
     expect(s.done).toEqual({ paymentId: PAYMENT, receiptNo: 7, amount: 6000 });
-    expect(s.ctx?.ledger.owes).toBe(0);
+    expect(s.amountText).toBe("");
+  });
+
+  it("shows the receipt before the balances are read, and no old balance meanwhile", async () => {
+    vi.mocked(actions.collectPaymentAction).mockResolvedValue({ ok: true, data: { paymentId: PAYMENT, receiptNo: 7 } });
+    let answer!: (r: { ok: true; data: CollectContext }) => void;
+    vi.mocked(actions.collectContextAction).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const from = state({ ctx: context({ owes: 6000 }), amountText: "60" });
+    screen(from);
+    void h.clicks.get(c.save)!();
+    await flush();
+    const saved = after(from);
+    expect(saved.done?.receiptNo).toBe(7);
+    expect(screen(saved)).not.toContain("60 ج.م</bdi></dd>");
+
+    answer({ ok: true, data: context({ charges: [], credit: 1500 }) });
+    await flush();
+    const read = after(from);
+    expect(read.done?.receiptNo).toBe(7);
+    expect(screen(read)).toContain("15 ج.م</bdi></dd>");
   });
 
   it("shows «اطبع» focused; it opens the receipt to print", () => {
@@ -356,6 +401,23 @@ describe("never the wrong student, never paid twice", () => {
     expect(actions.collectPaymentAction).toHaveBeenCalledTimes(1);
   });
 
+  it("balances read late from one save never unlock the next save", async () => {
+    let balances!: (r: { ok: true; data: CollectContext }) => void;
+    vi.mocked(actions.collectContextAction).mockReturnValue(new Promise((resolve) => (balances = resolve)));
+    vi.mocked(actions.collectPaymentAction)
+      .mockResolvedValueOnce({ ok: true, data: { paymentId: PAYMENT, receiptNo: 7 } })
+      .mockReturnValue(new Promise(() => {}));
+    screen(state({ amountText: "60" }));
+    const save = h.clicks.get(c.save)!;
+    void save();
+    await flush();
+    void save(); // the next payment, still saving
+    balances({ ok: true, data: context() });
+    await flush();
+    void save();
+    expect(actions.collectPaymentAction).toHaveBeenCalledTimes(2);
+  });
+
   it("a ticked fee closed meanwhile: the list is read again and its tick goes", async () => {
     vi.mocked(actions.collectPaymentAction).mockResolvedValue({ ok: false, error: { code: "chargeNotOpen" } });
     vi.mocked(actions.collectContextAction).mockResolvedValue({ ok: true, data: context({ charges: [JAN] }) });
@@ -370,20 +432,152 @@ describe("never the wrong student, never paid twice", () => {
     expect(s.amountText).toBe("60");
   });
 
-  it("no answer while saving: says the payment may be in, not to try again", async () => {
-    vi.mocked(actions.collectPaymentAction).mockRejectedValue(new Error("offline"));
-    vi.mocked(actions.collectContextAction).mockRejectedValue(new Error("offline"));
-    screen(state({ amountText: "60" }));
+  it.each([
+    ["the call throws", () => vi.mocked(actions.collectPaymentAction).mockRejectedValue(new Error("offline"))],
+    [
+      "the server answers `unknown`",
+      () => vi.mocked(actions.collectPaymentAction).mockResolvedValue({ ok: false, error: { code: "unknown" } }),
+    ],
+  ])("%s while saving: the payment may be in, so it never says to try again", async (_, fail) => {
+    fail();
+    vi.mocked(actions.collectContextAction).mockResolvedValue({ ok: true, data: context() });
+    const from = state({ amountText: "60" });
+    screen(from);
     await h.clicks.get(c.save)!();
-    expect(actions.collectPaymentAction).toHaveBeenCalledTimes(1);
-    expect(screen(state({ amountText: "60", notice: "unsure" }))).toContain(c.unsure);
+    const s = after(from);
+    expect(s.notice).toBe("unsure");
+    expect(s.error).toBeNull();
+    expect(s.amountText).toBe("60");
+    const html = screen(s);
+    expect(html).toContain(c.unsure);
+    expect(html).not.toContain(ar.client.errors.unknown);
   });
 
-  it("leaving the page clears a finished receipt, not a half-typed payment", () => {
-    const finished = state({ done: { paymentId: PAYMENT, receiptNo: 7, amount: 6000 } });
-    expect(collectReducer(finished, { type: "left", opened: null })).toEqual(initialCollectState(null));
-    const typing = state({ amountText: "60" });
-    expect(collectReducer(typing, { type: "left", opened: null })).toBe(typing);
+  it("saveOutcome: a refusal the server is sure of keeps its own message", () => {
+    expect(saveOutcome({ ok: false, error: { code: "notFound" } }, 6000)).toEqual({
+      type: "saveFailed",
+      error: { code: "notFound" },
+      notice: null,
+    });
+    expect(
+      saveOutcome({ ok: false, error: { code: "invalid" }, fieldErrors: { note: { code: "tooLong", params: { max: 200 } } } }, 1),
+    ).toMatchObject({ error: { code: "tooLong" } });
+  });
+
+  it("a read that was overtaken is no longer current", () => {
+    const turns = createTurns();
+    const reread = turns.take();
+    expect(reread()).toBe(true);
+    const save = turns.take();
+    expect(reread()).toBe(false);
+    expect(save()).toBe(true);
+    turns.end(); // the page was left
+    expect(save()).toBe(false);
+  });
+
+  it("balances of another student never replace the one shown", () => {
+    const other = { ...context(), student: { ...context().student, id: "other" } };
+    const s = state();
+    expect(collectReducer(s, { type: "refreshed", ctx: other })).toBe(s);
+  });
+});
+
+describe("leaving the page and coming back", () => {
+  const A = context();
+  const C = { ...context({ charges: [NOV] }), student: { ...A.student, id: "c", name: "عمر خالد" } };
+  const left = { type: "left", opened: A, missing: false } as const;
+
+  it("opened for A, another student scanned and an amount typed: A again, nothing typed", () => {
+    let s = collectReducer(initialCollectState(A), { type: "loaded", ctx: C });
+    s = collectReducer(s, { type: "amount", text: "250" });
+    s = collectReducer(s, { type: "pick", on: true });
+    s = collectReducer(s, { type: "tick", chargeId: "c-nov", on: true });
+    expect(collectReducer(s, left)).toEqual(initialCollectState(A));
+  });
+
+  it("opened for A, then «طالب جديد»: A again, not an empty screen", () => {
+    expect(collectReducer(collectReducer(initialCollectState(A), { type: "reset" }), left)).toEqual(initialCollectState(A));
+  });
+
+  it("a finished receipt goes; a half-typed payment for A stays", () => {
+    const finished = { ...initialCollectState(A), done: { paymentId: PAYMENT, receiptNo: 7, amount: 6000 } };
+    expect(collectReducer(finished, left)).toEqual(initialCollectState(A));
+    const typing = { ...initialCollectState(A), amountText: "60" };
+    expect(collectReducer(typing, left)).toBe(typing);
+  });
+
+  it("opened with no student: starts empty", () => {
+    expect(collectReducer(state({ amountText: "60" }), { type: "left", opened: null, missing: false })).toEqual(
+      initialCollectState(null),
+    );
+  });
+});
+
+describe("a card scanned while saving", () => {
+  it("asks to scan it again, during the save and on the receipt", async () => {
+    let answer!: (r: { ok: true; data: { paymentId: string; receiptNo: number } }) => void;
+    vi.mocked(actions.collectPaymentAction).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    vi.mocked(actions.collectContextAction).mockResolvedValue({ ok: true, data: context() });
+    const from = state({ amountText: "60" });
+    screen(from);
+    const saving = h.clicks.get(c.save)!();
+    h.onCode!("M-000200");
+    expect(actions.findStudentForCollectAction).not.toHaveBeenCalled();
+    expect(screen(after(from))).toContain(c.scanAgain);
+    answer({ ok: true, data: { paymentId: PAYMENT, receiptNo: 7 } });
+    await saving;
+    const s = after(from);
+    expect(s.done?.receiptNo).toBe(7);
+    expect(screen(s)).toContain(c.scanAgain);
+    expect(collectReducer(s, { type: "loaded", ctx: context() }).missedScan).toBe(false);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+});
+
+describe("keys on the receipt panel", () => {
+  const press = (keys: ReturnType<typeof createPanelKeys>, key: string, at: number, over: { repeat?: boolean } = {}) => {
+    const preventDefault = vi.fn();
+    const e = { key, repeat: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault, ...over };
+    keys(e, at);
+    return preventDefault;
+  };
+
+  it("Enter alone is left to the focused button; a held Enter is ignored", () => {
+    const scan = vi.fn();
+    const keys = createPanelKeys(scan);
+    expect(press(keys, "Enter", 0)).not.toHaveBeenCalled();
+    expect(press(keys, "Enter", 30, { repeat: true })).toHaveBeenCalled();
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it("a scanned card is the next student, not a print", () => {
+    const scan = vi.fn();
+    const keys = createPanelKeys(scan);
+    [..."M-000200"].forEach((k, i) => press(keys, k, i * 10));
+    expect(press(keys, "Enter", 90)).toHaveBeenCalled();
+    expect(scan).toHaveBeenCalledExactlyOnceWith("M-000200");
+    // The next Enter prints again.
+    expect(press(keys, "Enter", 200)).not.toHaveBeenCalled();
+  });
+
+  it("a key pressed long before Enter, or a shortcut, is not a scan", () => {
+    const scan = vi.fn();
+    const keys = createPanelKeys(scan);
+    press(keys, "x", 0);
+    expect(press(keys, "Enter", 5000)).not.toHaveBeenCalled();
+    keys({ key: "c", repeat: false, ctrlKey: true, metaKey: false, altKey: false, preventDefault: vi.fn() }, 6000);
+    expect(press(keys, "Enter", 6010)).not.toHaveBeenCalled();
+    expect(scan).not.toHaveBeenCalled();
+  });
+});
+
+describe("a student who isn't in this branch", () => {
+  it("says so until a student is loaded", () => {
+    const html = render(createElement(CollectScreen, { initial: null, missing: true, canSearch: true, canPrint: true }));
+    expect(html).toContain(c.notFound);
+    const s = collectReducer(initialCollectState(null, true), { type: "loaded", ctx: context() });
+    expect(screen(s)).not.toContain(c.notFound);
+    expect(collectReducer(s, { type: "reset" }).missing).toBe(false);
   });
 });
 

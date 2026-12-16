@@ -88,7 +88,8 @@ vi.mock("@/components/forms/ConfirmDialog", async () => {
 });
 
 import * as actions from "@/app/[lang]/(admin)/admin/attendance/actions";
-import { MUTED_KEY, POLL_MS, ScanBanner, TakeScreen, pollWhileVisible, sendsKeyToScan } from "@/components/attendance/TakeScreen";
+import { MUTED_KEY, POLL_MS, ScanBanner, TakeScreen, pollWhileVisible } from "@/components/attendance/TakeScreen";
+import { sendsKeyToScan } from "@/components/scan/scan-keys";
 import { playTone } from "@/lib/attendance/sounds";
 
 const SESSION = "11111111-1111-4111-8111-111111111111";

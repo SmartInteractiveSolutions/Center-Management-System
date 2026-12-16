@@ -13,6 +13,7 @@ import {
 } from "@/app/[lang]/(admin)/admin/attendance/actions";
 import { ConfirmDialog } from "@/components/forms/ConfirmDialog";
 import { ScanField } from "@/components/scan/ScanField";
+import { sendsKeyToScan } from "@/components/scan/scan-keys";
 import { Button } from "@/components/ui/button";
 import type { AttendanceStatus } from "@/db/schema";
 import type { Locale } from "@/i18n/config";
@@ -98,42 +99,6 @@ export function withRow(reg: Register, row: RegisterRow): Register {
     ? reg.rows.map((r) => (r.studentId === row.studentId ? row : r))
     : [...reg.rows, row].sort(byName);
   return { ...reg, rows, counts: countRows(rows) };
-}
-
-/** Roles whose own keys (typeahead, Space to pick) belong to them, and the containers of such items. */
-const KEEPS_KEYS = new Set(["menuitem", "menuitemcheckbox", "menuitemradio", "option", "menu", "menubar", "listbox"]);
-const FIELD_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
-
-type FocusedLike = Pick<Element, "tagName" | "getAttribute"> & {
-  isContentEditable?: boolean;
-  parentElement: FocusedLike | null;
-};
-
-/**
- * Whether a keydown on the take screen should move focus to the scan field (so a desk scan
- * typed while a button has focus lands in the field). Only single characters other than Space,
- * with no Ctrl, Cmd or Alt: Space presses the focused button, and Enter and other named keys
- * keep their meaning. Never while a dialog is open, in a field, on a menu item or option, inside
- * an open menu or listbox, or on the trigger of an open menu (its typeahead).
- */
-export function sendsKeyToScan(
-  e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey">,
-  focused: Element | null,
-  dialogOpen: boolean,
-): boolean {
-  if (e.key.length !== 1 || e.key === " " || e.ctrlKey || e.metaKey || e.altKey) return false;
-  if (dialogOpen) return false;
-  const el = focused as FocusedLike | null;
-  if (!el) return true;
-  if (FIELD_TAGS.has(el.tagName.toUpperCase()) || el.isContentEditable) return false;
-  if (el.getAttribute("aria-expanded") === "true" && (el.getAttribute("aria-haspopup") ?? "false") !== "false") {
-    return false;
-  }
-  for (let node: FocusedLike | null = el; node; node = node.parentElement) {
-    const role = node.getAttribute("role");
-    if (role && KEEPS_KEYS.has(role)) return false;
-  }
-  return true;
 }
 
 type VisibilityTarget = EventTarget & { readonly visibilityState: DocumentVisibilityState };

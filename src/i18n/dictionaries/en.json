@@ -1311,7 +1311,8 @@
         "owesNow": "Still owes",
         "creditNow": "Their credit",
         "newStudent": "New student",
-        "unsure": "The connection dropped before we could confirm. The payment may have been saved: check the receipts before saving again."
+        "unsure": "We couldn't confirm the payment, and it may have been saved: check the receipts before saving again.",
+        "scanAgain": "A card was scanned while the payment was saving, so it wasn't read. Scan it again once saving is done."
       },
       "list": {
         "from": "From",
