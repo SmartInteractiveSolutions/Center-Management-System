@@ -219,7 +219,8 @@
       "notOptional": "This is required from everyone, not optional.",
       "notInTarget": "This isn't for this student.",
       "studentsInactive": "These students are inactive: {names}. Remove them and save again.",
-      "tooManyStudents": "One requirement takes up to {max} students."
+      "tooManyStudents": "One requirement takes up to {max} students.",
+      "requirementChanged": "This was changed after you opened it for editing, so nothing was saved. Reload the page and edit again."
     },
     "forms": {
       "saving": "Saving…",
@@ -1464,12 +1465,14 @@
           "addBody": "A required one is charged to everyone it's for as soon as you save. An optional one charges nobody until you tick them.",
           "edit": "Edit",
           "editTitle": "Edit {title}",
-          "editBody": "A new amount applies only to those who haven't paid anything. Nobody already charged is removed.",
+          "editBody": "A new amount applies only to those who haven't paid anything. A student whose own amount was changed keeps it, and nobody already charged is removed.",
           "title": "Name",
           "titleHint": "Like: Revision book",
           "amount": "Amount in pounds",
           "due": "Due date",
-          "dueHint": "Anyone who joins up to this day is charged too.",
+          "dueHint": "Anyone who joins from now up to this day is charged too.",
+          "dueHintMoved": "Anyone who joined after {date} isn't charged. Only those who join from now up to the new date are.",
+          "dueHintStudents": "Only the students you choose are charged.",
           "type": "Type",
           "for": "For",
           "forGroup": "A group",
@@ -1504,7 +1507,7 @@
           "body": "{title} will be deleted, and removed from the {count} students charged for it. This can't be undone.",
           "confirm": "Delete",
           "done": "{title} deleted",
-          "unsure": "We couldn't confirm the deletion, and it may have gone through: the list below was read again."
+          "unsure": "We couldn't confirm the deletion, and it may have gone through: check that this is still here before deleting it again."
         },
         "students": {
           "title": "Students",
@@ -1530,7 +1533,7 @@
           "ticked": "{title} charged to {name}",
           "unticked": "{title} removed from {name}",
           "problem": "{name}: {problem}",
-          "unsure": "We couldn't confirm that was saved: the list was read again, so check it.",
+          "unsure": "We couldn't confirm that was saved, and it may have been: check the student's status before changing it again.",
           "failed": "We couldn't read this just now. Read it again before changing anything.",
           "retry": "Read it again",
           "gone": "This isn't here any more; it may have been deleted."

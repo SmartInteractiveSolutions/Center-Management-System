@@ -32,9 +32,9 @@ import type { ErrorPayload } from "@/lib/errors";
 import { groupDisplayName } from "@/lib/group-name";
 import { createTurns, settledAction } from "@/lib/latest-request";
 import { parseMoneyToPiasters } from "@/lib/money";
-import type { RequirementDetail, RequirementInput } from "@/server/payments/requirements";
+import type { RequirementDetail, RequirementInput, RequirementOpened } from "@/server/payments/requirements";
 import type { GroupOption, LevelOption } from "@/server/students/student-reads";
-import { amountInput } from "./labels";
+import { amountInput, dueDateText } from "./labels";
 
 // «بند جديد» and «عدّل» of the one-off charges (spec 2026-12-14-payments-design §5.8). Saving
 // may charge hundreds of students, so a save whose answer never came closes the form and says to
@@ -248,12 +248,19 @@ export function RequirementForm({
   /** For tests. */
   initial?: RequirementValues;
   onCancel: () => void;
-  onSubmit: (input: RequirementInput) => void;
+  /** `opened`: what an edit's form showed when it was opened; null for a new one. */
+  onSubmit: (input: RequirementInput, opened: RequirementOpened | null) => void;
 }) {
   const { t, locale } = useI18n();
   const f = t.payments.requirements.form;
   const uid = useId();
   const [v, setV] = useState(() => initial ?? initialValues(editing, today));
+  // Kept from the opening: the page may read the requirement again under the open form.
+  const [opened] = useState<RequirementOpened | null>(() => {
+    if (!editing) return null;
+    const { title, amount, groupId, levelId, dueDate } = editing;
+    return { title, amount, groupId, levelId, dueDate };
+  });
   const set = (over: Partial<RequirementValues>) => setV((old) => ({ ...old, ...over }));
   // What is missing is said once saving was tried; before that the form is just unfinished.
   const [tried, setTried] = useState(false);
@@ -266,6 +273,18 @@ export function RequirementForm({
     return g.active ? name : interpolate(f.stopped, { name });
   };
 
+  /** Whom the due date charges besides those charged on saving. */
+  const dueHint = () => {
+    if (v.optional) return undefined;
+    if (v.kind === "students") return f.dueHintStudents;
+    // Another group or level is charged whole on saving; the same one isn't (§5.8).
+    const same = opened && (v.kind === "group" ? v.groupId === opened.groupId : v.levelId === opened.levelId);
+    if (same && opened.dueDate < today && v.dueDate > opened.dueDate) {
+      return interpolate(f.dueHintMoved, { date: dueDateText(opened.dueDate, locale) });
+    }
+    return f.dueHint;
+  };
+
   return (
     <form
       noValidate
@@ -273,7 +292,7 @@ export function RequirementForm({
       onSubmit={(e) => {
         e.preventDefault();
         setTried(true);
-        if (input) onSubmit(input);
+        if (input) onSubmit(input, opened);
       }}
     >
       <FormField id={`${uid}-title`} name="title" label={f.title} hint={f.titleHint} result={result}>
@@ -307,7 +326,7 @@ export function RequirementForm({
             />
           )}
         </FormField>
-        <FormField id={`${uid}-due`} name="dueDate" label={f.due} hint={v.optional ? undefined : f.dueHint} result={result}>
+        <FormField id={`${uid}-due`} name="dueDate" label={f.due} hint={dueHint()} result={result}>
           {(aria) => (
             <Input
               id={`${uid}-due`}
@@ -480,7 +499,7 @@ export function RequirementDialog({
     [visits],
   );
 
-  const submit = async (input: RequirementInput) => {
+  const submit = async (input: RequirementInput, opened: RequirementOpened | null) => {
     if (busy.current) return;
     busy.current = true;
     setSaving(true);
@@ -488,7 +507,7 @@ export function RequirementDialog({
     const title = <bdi>{input.title}</bdi>;
     try {
       const res = await settledAction<{ charged: number } | void>(() =>
-        editing ? updateRequirementAction(editing.id, input) : createRequirementAction(input),
+        editing ? updateRequirementAction(editing.id, input, opened!) : createRequirementAction(input),
       );
       const shown = sameVisit();
       if (res.ok) {
@@ -554,7 +573,7 @@ export function RequirementDialog({
               saving={saving}
               refusal={s.refusal}
               onCancel={() => dispatch({ type: "close" })}
-              onSubmit={(input) => void submit(input)}
+              onSubmit={(input, opened) => void submit(input, opened)}
             />
           )}
         </DialogContent>

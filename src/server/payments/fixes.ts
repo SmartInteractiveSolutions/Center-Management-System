@@ -185,7 +185,8 @@ export async function waiveCharge(
 /**
  * Changes a fee's amount (`payments.edit`): 1..999999999 piasters and not below what is
  * already paid (`belowPaid`); a forgiven fee can't change (`alreadyWaived`). Raising it
- * re-applies the student's credit. The same amount changes nothing and logs nothing.
+ * re-applies the student's credit. The charge is marked `adjusted`, so its requirement's next new
+ * amount leaves it alone. The same amount changes nothing, marks nothing and logs nothing.
  * Logs `charge.adjust` with `{ from, to }`.
  */
 export async function adjustCharge(
@@ -210,7 +211,7 @@ export async function adjustCharge(
 
     await tx
       .update(charges)
-      .set({ amount: to })
+      .set({ amount: to, adjusted: true })
       .where(and(eq(charges.id, chargeId), eq(charges.centerId, centerId)));
     if (to > c.amount) await applyCredit(tx, centerId, studentId);
     await recordActivity(tx, {

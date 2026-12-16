@@ -58,6 +58,17 @@ export type RequirementInput = {
   dueDate: string;
 };
 
+/** What an edit form showed when it was opened. */
+export type RequirementOpened = {
+  title: string;
+  /** Piasters. */
+  amount: number;
+  groupId: string | null;
+  levelId: string | null;
+  /** `YYYY-MM-DD` */
+  dueDate: string;
+};
+
 export type RequirementRow = {
   id: string;
   title: string;
@@ -109,6 +120,14 @@ const requirementSchema = (fewestStudents: number) =>
     ]),
     dueDate: z.string("invalidDate").refine(isIsoDate, "invalidDate"),
   });
+
+const openedSchema = z.object({
+  title: z.string(),
+  amount: z.number(),
+  groupId: z.string().nullable(),
+  levelId: z.string().nullable(),
+  dueDate: z.string(),
+});
 
 const refusedTarget = (code: "tooManyStudents" | "studentsInactive", params: { max: number } | { names: { list: string[] } }) =>
   new ValidationError("invalid", { target: { code, params } });
@@ -348,10 +367,16 @@ export async function createRequirement(
 /**
  * Edits a requirement (`payments.edit`, one branch), §5.8. The kind of target (`targetKind`) and
  * whether it is optional (`optionalFixed`) never change. The title and the due date follow to
- * every charge; a new amount only to charges with nothing paid and not forgiven, and raising one
- * spends the student's credit. Another group or level, or newly chosen students, adds to the
- * target: a required one charges the new students, and nobody's charge is removed (a chosen
- * student left out of the input stays chosen). Nothing changed: nothing is logged.
+ * every charge; a new amount only to charges with nothing paid, not forgiven and never changed for
+ * that student alone (`adjustCharge`), and raising one spends the student's credit. Another group
+ * or level, or newly chosen students, adds to the target: a required one charges the new students,
+ * and nobody's charge is removed (a chosen student left out of the input stays chosen). Nothing
+ * changed: nothing is logged.
+ *
+ * `opened` is what the form showed when it was opened. The form sends every field, so when the
+ * title, amount, group, level or due date was saved differently since, it is refused
+ * (`requirementChanged`) rather than put the old ones back. Chosen students need no such check:
+ * they are only ever added.
  */
 export async function updateRequirement(
   db: Db,
@@ -359,11 +384,13 @@ export async function updateRequirement(
   scope: CenterScope,
   id: string,
   input: RequirementInput,
+  opened: RequirementOpened,
   now: Date = new Date(),
 ): Promise<void> {
   requirePermission(actor, "payments.edit");
   const centerId = requireWriteCenter(scope);
   const { chosen, ...d } = parseRequirement(input, true);
+  const seen = parseInput(openedSchema, opened);
   const today = cairoDate(now);
   await db.transaction(async (tx) => {
     await lockRequirements(tx, centerId);
@@ -387,6 +414,8 @@ export async function updateRequirement(
     const repriced = d.amount !== old.amount;
     const redated = d.dueDate !== old.dueDate;
     if (!moved && !repriced && !redated && added.length === 0 && d.title === old.title) return;
+    const fields = ["title", "amount", "groupId", "levelId", "dueDate"] as const;
+    if (fields.some((k) => seen[k] !== old[k])) throw new ValidationError("requirementChanged");
 
     if (moved) await assertTarget(tx, centerId, d);
     await tx
@@ -408,7 +437,14 @@ export async function updateRequirement(
       ? await tx
           .select({ id: charges.id, studentId: charges.studentId, amount: charges.amount })
           .from(charges)
-          .where(and(ofThis, isNull(charges.waivedAt), sql`${charges.amount} <> ${d.amount} AND ${paidOf("charges")} = 0`))
+          .where(
+            and(
+              ofThis,
+              eq(charges.adjusted, false),
+              isNull(charges.waivedAt),
+              sql`${charges.amount} <> ${d.amount} AND ${paidOf("charges")} = 0`,
+            ),
+          )
       : [];
     if (unpaid.length > 0) {
       await tx

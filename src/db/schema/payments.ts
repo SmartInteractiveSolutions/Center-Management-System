@@ -115,6 +115,8 @@ export const charges = pgTable(
     requirementId: uuid("requirement_id"),
     // Snapshot of the fee when the charge was created.
     amount: integer("amount").notNull(),
+    // The desk changed this one's amount by hand: a requirement's new amount leaves it alone.
+    adjusted: boolean("adjusted").notNull().default(false),
     dueDate: date("due_date", { mode: "string" }).notNull(),
     waivedAt: timestamp("waived_at", { withTimezone: true }),
     waivedBy: userRef("waived_by"),

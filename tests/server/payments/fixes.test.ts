@@ -283,6 +283,16 @@ describe("adjustCharge", () => {
     expect(logs[0].details).toMatchObject({ chargeId: dec.id, from: 6000, to: 4000, reason: "خصم أخوات" });
   });
 
+  it("marks the charge as having its own amount; the same amount marks nothing", async () => {
+    const k = await kid();
+    const dec = await charge(k, "2026-12", 6000);
+    const marked = async () => (await fx.db.select().from(charges).where(eq(charges.id, dec.id)))[0].adjusted;
+    await adjustCharge(fx.db, editor, miami, dec.id, 6000, "نفسه");
+    expect(await marked()).toBe(false);
+    await adjustCharge(fx.db, editor, miami, dec.id, 5000, "خصم");
+    expect(await marked()).toBe(true);
+  });
+
   it("raising it re-applies credit", async () => {
     const k = await kid();
     const dec = await charge(k, "2026-12", 6000);

@@ -91,7 +91,14 @@ describe("who may run each action", () => {
     const { id, studentId, input } = await optional();
     const edits = {
       create: () => createRequirementAction(input),
-      update: () => updateRequirementAction(id, input),
+      update: () =>
+        updateRequirementAction(id, input, {
+          title: input.title,
+          amount: input.amount,
+          groupId: null,
+          levelId: null,
+          dueDate: input.dueDate,
+        }),
       optOut: () => optOutAction(id, studentId),
       remove: () => deleteRequirementAction(id),
     };

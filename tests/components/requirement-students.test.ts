@@ -2,6 +2,7 @@ import { createElement, type ComponentProps, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import ar from "@/i18n/dictionaries/ar.json";
+import en from "@/i18n/dictionaries/en.json";
 import { I18nProvider } from "@/i18n/I18nProvider";
 
 // One requirement's page. Static rendering runs no effects and no events: the tick boxes keep
@@ -253,6 +254,10 @@ describe("ticking", () => {
     expect(s).toMatchObject({ stale: true, failed: true });
     const html = page(s);
     expect(textOf(html)).toContain(r.students.unsure);
+    // The read failed here, so neither text may say the list was read again.
+    for (const said of [r.students.unsure, r.remove.unsure]) expect(said).not.toContain("اتقرت");
+    const english = en.client.payments.requirements;
+    for (const said of [english.students.unsure, english.remove.unsure]) expect(said).not.toContain("read again");
     expect(html).not.toContain(ar.client.errors.unknown);
     expect(html).toContain(r.students.failed);
     expect(html).not.toContain("ج.م");

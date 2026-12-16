@@ -32,6 +32,7 @@ import {
   requirementOptions,
   updateRequirement,
   type RequirementInput,
+  type RequirementOpened,
 } from "@/server/payments/requirements";
 import type { CenterScope } from "@/server/scope";
 import { endEnrollment, enrollStudent } from "@/server/students/enrollments";
@@ -122,6 +123,13 @@ const forStudents = (studentIds: string[], over?: Partial<RequirementInput>) =>
   input({ kind: "students", studentIds }, over);
 
 const create = (i: RequirementInput, actor = editor) => createRequirement(fx.db, actor, miami, i, NOW);
+
+/** What an edit form opened now would show. */
+async function opened(id: string): Promise<RequirementOpened> {
+  const [r] = await fx.db.select().from(paymentRequirements).where(eq(paymentRequirements.id, id));
+  const { title = "", amount = 1, groupId = null, levelId = null, dueDate = TODAY } = r ?? {};
+  return { title, amount, groupId, levelId, dueDate };
+}
 
 const chargesOf = (requirementId: string) =>
   fx.db.select().from(charges).where(eq(charges.requirementId, requirementId)).orderBy(asc(charges.studentId));
@@ -411,7 +419,8 @@ describe("a join and a new requirement at the same moment (ruling 19)", () => {
     const { id } = await createRequirement(spied(), editor, miami, forGroup(g.id), NOW);
     expect(order()).toEqual(["branch exclusive", "lock students", "charge"]);
     expect(statements.find((q) => q.includes("for update"))).toMatch(/order by "students"\."id" asc for update/);
-    await updateRequirement(spied(), editor, miami, id, forGroup(g2.id, { amount: 6000 }), NOW);
+    const form = await opened(id);
+    await updateRequirement(spied(), editor, miami, id, forGroup(g2.id, { amount: 6000 }), form, NOW);
     expect(order()).toEqual(["branch exclusive", "lock students", "charge"]);
     await deleteRequirement(spied(), editor, miami, id);
     expect(order()).toEqual(["branch exclusive", "lock students"]);
@@ -545,7 +554,8 @@ describe("optional: ticking and unticking", () => {
 });
 
 describe("updateRequirement", () => {
-  const update = (id: string, i: RequirementInput) => updateRequirement(fx.db, editor, miami, id, i, NOW);
+  const update = async (id: string, i: RequirementInput, form?: RequirementOpened) =>
+    updateRequirement(fx.db, editor, miami, id, i, form ?? (await opened(id)), NOW);
 
   it("a new amount changes unpaid charges only; a raise spends credit; title and due date change for all", async () => {
     const unpaid = await makeStudent(fx, "miami");
@@ -587,12 +597,79 @@ describe("updateRequirement", () => {
     expect((await chargesOf(id))[0].amount).toBe(4000);
   });
 
-  it("an amount changed for one student is replaced too while it is unpaid (§5.8)", async () => {
+  it("an amount changed for one student survives every new amount, even one equal to it (ruling 20)", async () => {
+    const s = await makeStudent(fx, "miami");
+    const other = await makeStudent(fx, "miami");
+    const { id } = await create(forStudents([s.id, other.id]));
+    const amounts = async () => {
+      const rows = await chargesOf(id);
+      return [s, other].map((k) => rows.find((c) => c.studentId === k.id)!.amount);
+    };
+    const own = (await chargesOf(id)).find((c) => c.studentId === s.id)!;
+    await adjustCharge(fx.db, owner, miami, own.id, 2500, "خصم");
+    await update(id, forStudents([], { amount: 6000 }));
+    expect(await amounts()).toEqual([2500, 6000]);
+    await update(id, forStudents([], { amount: 2500 }));
+    expect(await amounts()).toEqual([2500, 2500]);
+    await update(id, forStudents([], { amount: 7000, dueDate: "2026-12-25" }));
+    expect(await amounts()).toEqual([2500, 7000]);
+    // The date isn't theirs alone: it follows.
+    expect((await chargesOf(id)).map((c) => c.dueDate)).toEqual(["2026-12-25", "2026-12-25"]);
+    const log = (await logs("requirement.update", id)).find((l) => (l.details as { to?: number }).to === 7000);
+    expect(log?.details).toMatchObject({ repriced: 1 });
+  });
+
+  it("a charge paid during a price change follows the next one once its receipt is cancelled", async () => {
     const s = await makeStudent(fx, "miami");
     const { id } = await create(forStudents([s.id]));
-    await adjustCharge(fx.db, owner, miami, (await chargesOf(id))[0].id, 2500, "خصم");
-    await update(id, forStudents([s.id], { amount: 6000 }));
-    expect((await chargesOf(id))[0].amount).toBe(6000);
+    const { paymentId } = await pay(s.id, 5000);
+    await update(id, forStudents([], { amount: 7000 }));
+    expect((await chargesOf(id))[0].amount).toBe(5000);
+    await voidPayment(fx.db, owner, miami, paymentId, "غلطة", NOW);
+    await update(id, forStudents([], { amount: 8000 }));
+    expect((await chargesOf(id))[0].amount).toBe(8000);
+  });
+
+  it("a form opened before another edit is refused, and puts nothing old back", async () => {
+    const g = await group();
+    const g2 = await group("miami", g.levelId);
+    const s = await member(g.id);
+    const { id } = await create(forGroup(g.id));
+    const form = await opened(id);
+    const changes: Partial<RequirementInput>[] = [
+      { title: "اسم تاني" },
+      { amount: 7000 },
+      { dueDate: "2026-12-25" },
+      { target: { kind: "group", groupId: g2.id } },
+    ];
+    for (const change of changes) {
+      await update(id, forGroup(g.id)); // as the form was opened
+      await update(id, forGroup(g.id, change));
+      const saved = await opened(id);
+      const [before] = await chargesOf(id);
+      expect(await code(update(id, forGroup(g.id, { title: "تصحيح" }), form)), Object.keys(change)[0]).toBe(
+        "requirementChanged",
+      );
+      expect(await opened(id)).toEqual(saved);
+      expect((await chargesOf(id)).find((c) => c.studentId === s.id)).toEqual(before);
+    }
+  });
+
+  it("the same edit sent again by an old form changes nothing and isn't refused", async () => {
+    const s = await makeStudent(fx, "miami");
+    const { id } = await create(forStudents([s.id]));
+    const form = await opened(id);
+    const edit = forStudents([], { amount: 7000 });
+    await update(id, edit, form);
+    await update(id, edit, form);
+    expect(await logs("requirement.update", id)).toHaveLength(1);
+  });
+
+  it("refuses an edit that doesn't say what its form was opened with", async () => {
+    const s = await makeStudent(fx, "miami");
+    const { id } = await create(forStudents([s.id]));
+    expect(await code(update(id, forStudents([], { amount: 7000 }), {} as RequirementOpened))).toBe("invalid");
+    expect((await chargesOf(id))[0].amount).toBe(5000);
   });
 
   it("chosen students: new ones are charged, and leaving one out removes nobody", async () => {
@@ -803,7 +880,7 @@ describe("permissions and scope", () => {
       optIn: await allowed(optIn(fx.db, a, miami, id, s.id, NOW)),
       optOut: await allowed(optOut(fx.db, a, miami, id, s.id)),
       create: await allowed(create(forGroup(g.id, { optional: true }), a)),
-      update: await allowed(updateRequirement(fx.db, a, miami, id, forGroup(g.id, { optional: true }), NOW)),
+      update: await allowed(updateRequirement(fx.db, a, miami, id, forGroup(g.id, { optional: true }), await opened(id), NOW)),
     });
     const none = { list: false, get: false, optIn: false, optOut: false, create: false, update: false };
     expect(await run(nobody)).toEqual(none);
@@ -818,9 +895,10 @@ describe("permissions and scope", () => {
     const s = await member(g.id);
     const i = forGroup(g.id, { optional: true });
     const { id } = await create(i);
+    const form = await opened(id);
     for (const write of [
       () => createRequirement(fx.db, owner, all, i, NOW),
-      () => updateRequirement(fx.db, owner, all, id, i, NOW),
+      () => updateRequirement(fx.db, owner, all, id, i, form, NOW),
       () => deleteRequirement(fx.db, owner, all, id),
       () => optIn(fx.db, owner, all, id, s.id, NOW),
       () => optOut(fx.db, owner, all, id, s.id),
@@ -832,7 +910,8 @@ describe("permissions and scope", () => {
   it("another branch can't change or delete it", async () => {
     const { id } = await create(forGroup((await group()).id));
     const there = await group("seouf");
-    const change = updateRequirement(fx.db, owner, seouf, id, forGroup(there.id), NOW);
+    const form = await opened(id);
+    const change = updateRequirement(fx.db, owner, seouf, id, forGroup(there.id), form, NOW);
     expect(await failure(change)).toBeInstanceOf(NotFoundError);
     expect(await failure(deleteRequirement(fx.db, owner, seouf, id))).toBeInstanceOf(NotFoundError);
     expect(await fx.db.$count(paymentRequirements, eq(paymentRequirements.id, id))).toBe(1);

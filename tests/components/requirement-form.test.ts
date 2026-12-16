@@ -8,7 +8,8 @@ import { I18nProvider } from "@/i18n/I18nProvider";
 // answer does. Static rendering runs no effects or events, so a stand-in of the dialog keeps the
 // form's submit, and what the dialog dispatches is folded over its reducer.
 const h = vi.hoisted(() => ({
-  submit: null as null | ((input: unknown) => unknown),
+  submit: null as null | ((input: unknown, opened?: unknown) => unknown),
+  formSubmit: null as null | ((e: { preventDefault: () => void }) => void),
   dispatched: [] as unknown[],
   layout: [] as (() => unknown)[],
   refresh: vi.fn(),
@@ -25,6 +26,22 @@ vi.mock("react", async (original) => {
       return [s, (a: unknown) => void h.dispatched.push(a)];
     },
   };
+});
+// The real form's submit handler, by its element.
+const keepForm = vi.hoisted(
+  () => (jsx: (...a: unknown[]) => unknown) =>
+    (type: unknown, props: Record<string, unknown>, ...rest: unknown[]) => {
+      if (type === "form") h.formSubmit = props.onSubmit as typeof h.formSubmit;
+      return jsx(type, props, ...rest);
+    },
+);
+vi.mock("react/jsx-dev-runtime", async (original) => {
+  const real = await original<typeof import("react/jsx-dev-runtime")>();
+  return { ...real, jsxDEV: keepForm(real.jsxDEV as never) };
+});
+vi.mock("react/jsx-runtime", async (original) => {
+  const real = await original<typeof import("react/jsx-runtime")>();
+  return { ...real, jsxs: keepForm(real.jsxs as never) };
 });
 vi.mock("server-only", () => ({}));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -43,7 +60,7 @@ vi.mock("@/components/ui/dialog", async () => {
       open ? createElement("div", { role: "dialog" }, children as never) : null,
     DialogContent: ({ children }: { children?: unknown }) => {
       const form = [children].flat().find((c) => isValidElement(c) && "onSubmit" in (c.props as object));
-      h.submit = form ? (form as ReactElement<{ onSubmit: (input: unknown) => unknown }>).props.onSubmit : null;
+      h.submit = form ? (form as ReactElement<{ onSubmit: (input: unknown, opened?: unknown) => unknown }>).props.onSubmit : null;
       return createElement("div", null, children as never);
     },
     DialogHeader: part("div"),
@@ -209,6 +226,59 @@ describe("the form", () => {
     expect(html).toContain(`>${f.save}</button>`);
   });
 
+  it("sends what it was opened with beside what is typed; a new one sends nothing to compare", () => {
+    const onSubmit = vi.fn();
+    const e = { preventDefault: vi.fn() };
+    shownForm({ editing, initial: values({ groupId: G2, title: "اسم تاني" }), onSubmit });
+    h.formSubmit!(e);
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ title: "اسم تاني", amount: 5000 }), {
+      title: editing.title,
+      amount: editing.amount,
+      groupId: G2,
+      levelId: null,
+      dueDate: editing.dueDate,
+    });
+    shownForm({ initial: values(), onSubmit });
+    h.formSubmit!(e);
+    expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ amount: 5000 }), null);
+  });
+
+  describe("the due date's hint says who it charges", () => {
+    const late = { ...editing, groupId: G1, dueDate: "2026-12-10" };
+    const draft = (over: Partial<Values>) => values({ groupId: G1, ...over });
+    const [start, end] = f.dueHintMoved.split("{date}");
+
+    it("a group or a level: whoever joins from now up to it", () => {
+      expect(shownForm()).toContain(f.dueHint);
+      expect(shownForm({ initial: values({ kind: "level", levelId: L1 }) })).toContain(f.dueHint);
+    });
+
+    it("chosen students: only them, as nobody joins; optional: nothing, as nobody is charged by joining", () => {
+      const chosen = shownForm({ initial: values({ kind: "students" }) });
+      expect(chosen).toContain(f.dueHintStudents);
+      expect(chosen).not.toContain(f.dueHint);
+      const optional = shownForm({ initial: values({ optional: true }) });
+      for (const hint of [f.dueHint, f.dueHintStudents]) expect(optional).not.toContain(hint);
+    });
+
+    it("a past date moved later: those who joined in between stay uncharged", () => {
+      const moved = textOf(shownForm({ editing: late, initial: draft({ dueDate: "2026-12-20" }) }));
+      expect(moved).toContain(start);
+      expect(moved).toContain(end);
+      expect(moved).not.toContain(f.dueHint);
+      // Not moved; another group, charged whole; a date that hasn't passed, so nobody was left out.
+      const others = [
+        shownForm({ editing: late, initial: draft({ dueDate: "2026-12-10" }) }),
+        shownForm({ editing: late, initial: draft({ groupId: G2, dueDate: "2026-12-20" }) }),
+        shownForm({ editing: { ...late, dueDate: "2026-12-14" }, initial: draft({ dueDate: "2026-12-20" }) }),
+      ];
+      for (const html of others) {
+        expect(html).toContain(f.dueHint);
+        expect(textOf(html)).not.toContain(end);
+      }
+    });
+  });
+
   it("chosen students: the picked ones can be removed; without students.view it says why not", () => {
     const initial = values({ kind: "students", students: [S1] });
     const html = shownForm({ initial });
@@ -260,14 +330,34 @@ describe("saving", () => {
     expect(after(open)).toEqual(closedDialog);
   });
 
-  it("an edit goes to its own requirement, and the page reads it again", async () => {
+  const opened = {
+    title: editing.title,
+    amount: editing.amount,
+    groupId: editing.groupId,
+    levelId: editing.levelId,
+    dueDate: editing.dueDate,
+  };
+
+  it("an edit goes to its own requirement with what its form opened with, and the page reads it again", async () => {
     vi.mocked(actions.updateRequirementAction).mockResolvedValue({ ok: true, data: undefined });
     const onSettled = vi.fn();
     dialog({ editing, onSettled });
-    await send();
-    expect(actions.updateRequirementAction).toHaveBeenCalledWith(editing.id, input);
+    void h.submit!(input, opened);
+    await flush();
+    expect(actions.updateRequirementAction).toHaveBeenCalledWith(editing.id, input, opened);
     expect(actions.createRequirementAction).not.toHaveBeenCalled();
     expect(onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it("edited meanwhile: the form stays open and says to reload", async () => {
+    const refusal = { ok: false, error: { code: "requirementChanged" } } as const;
+    vi.mocked(actions.updateRequirementAction).mockResolvedValue(refusal);
+    dialog({ editing, onSettled: vi.fn() });
+    void h.submit!(input, opened);
+    await flush();
+    const s = after(open);
+    expect(s).toMatchObject({ open: true, refusal });
+    expect(dialog({ editing }, s)).toContain(ar.client.errors.requirementChanged);
   });
 
   it("a refused field keeps the form open with what was typed", async () => {

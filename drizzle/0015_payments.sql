@@ -7,6 +7,7 @@ CREATE TABLE "charges" (
 	"period" text,
 	"requirement_id" uuid,
 	"amount" integer NOT NULL,
+	"adjusted" boolean DEFAULT false NOT NULL,
 	"due_date" date NOT NULL,
 	"waived_at" timestamp with time zone,
 	"waived_by" text,

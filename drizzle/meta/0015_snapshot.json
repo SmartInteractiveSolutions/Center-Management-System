@@ -1,5 +1,5 @@
 {
-  "id": "a993c67f-25d7-4679-aeb2-2a0464ceeddd",
+  "id": "041aa127-08d3-4997-ab3b-37cbc07064cf",
   "prevId": "4affaa9d-fce4-42ed-ae17-22f0672a725d",
   "version": "7",
   "dialect": "postgresql",
@@ -4268,6 +4268,13 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true
+        },
+        "adjusted": {
+          "name": "adjusted",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "due_date": {
           "name": "due_date",

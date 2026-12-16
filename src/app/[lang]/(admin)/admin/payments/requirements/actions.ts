@@ -13,6 +13,7 @@ import {
   updateRequirement,
   type RequirementDetail,
   type RequirementInput,
+  type RequirementOpened,
 } from "@/server/payments/requirements";
 
 // One-off charges' actions (spec 2026-12-14-payments-design §5.8). The services check the
@@ -28,10 +29,15 @@ export async function createRequirementAction(
   });
 }
 
-export async function updateRequirementAction(id: string, input: RequirementInput): Promise<ActionResult> {
+/** Saves an edit; `opened` is what its form showed when opened, so an old form never undoes a newer edit. */
+export async function updateRequirementAction(
+  id: string,
+  input: RequirementInput,
+  opened: RequirementOpened,
+): Promise<ActionResult> {
   return runAction(async () => {
     const { actor, scope } = await authorize("payments.edit");
-    await updateRequirement(db, actor, scope, parseId(id), input);
+    await updateRequirement(db, actor, scope, parseId(id), input, opened);
   });
 }
 
