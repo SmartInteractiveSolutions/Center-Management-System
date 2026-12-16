@@ -61,9 +61,10 @@ const MAX_UNSURE_IN_A_ROW = 5;
 /**
  * After a lost answer the next batches look whether Hypersender is up before they send, so an
  * outage costs one number, not one a batch. This long after it they try a number anyway, so a
- * look that is wrong can't hold a campaign for good.
+ * look that is wrong can't hold a campaign for good; far enough apart that a day's outage
+ * doesn't reach the cap above, and the campaign carries on by itself.
  */
-const LOOK_FIRST_MS = 30 * MINUTE_MS;
+const LOOK_FIRST_MS = 6 * 60 * MINUTE_MS;
 
 export type WorkerSender = { client: Hypersender; perMinute: number };
 
@@ -144,18 +145,20 @@ export async function hasUnsentWork(db: Db, centerId: string): Promise<boolean> 
 }
 
 /** The campaign's latest numbers handed to WhatsApp all lost their answer, as many as the cap. */
-async function tooManyUnsure(db: Db, campaignId: string): Promise<boolean> {
+async function tooManyUnsure(db: Db, centerId: string, campaignId: string): Promise<boolean> {
   const latest = await db
-    .select({ error: campaignRecipients.error, partsSent: campaignRecipients.partsSent })
+    .select({ error: campaignRecipients.error })
     .from(campaignRecipients)
-    .where(and(eq(campaignRecipients.campaignId, campaignId), isNotNull(campaignRecipients.queuedAt)))
+    .where(
+      and(
+        eq(campaignRecipients.centerId, centerId),
+        eq(campaignRecipients.campaignId, campaignId),
+        isNotNull(campaignRecipients.queuedAt),
+      ),
+    )
     .orderBy(desc(campaignRecipients.queuedAt))
     .limit(MAX_UNSURE_IN_A_ROW);
-  // One that got some of its messages through breaks the row, unless it starts it.
-  const inARow = latest.filter(
-    (r, i) => isUnsureError(r.error) && (r.partsSent === 0 || i === MAX_UNSURE_IN_A_ROW - 1),
-  );
-  return inARow.length === MAX_UNSURE_IN_A_ROW;
+  return latest.length === MAX_UNSURE_IN_A_ROW && latest.every((r) => isUnsureError(r.error));
 }
 
 /** When the branch's latest number handed to WhatsApp lost its answer; null when it didn't. */
@@ -299,6 +302,7 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
         asc(campaignRecipients.id),
       )
       .limit(LOOKUPS_PER_BATCH);
+    let answered = 0;
     for (const q of queued) {
       if (now().getTime() > lastCallAt) break;
       const result = q.uuid ? await client.queuedResult(q.uuid) : ({ state: "retry" } as const);
@@ -306,6 +310,7 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
         await autoPause(db, centerId, "whatsappAuth");
         return paused;
       }
+      if (result.state !== "retry") answered++;
       const at = now();
       const stillQueued = and(eq(campaignRecipients.id, q.id), eq(campaignRecipients.status, "queued"));
       if (result.state === "sent") {
@@ -321,6 +326,8 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
       }
     }
     await giveUpStale(db, centerId, now());
+    // The lookups took the whole batch without one answer: Hypersender hangs, so wait longer.
+    let backoff = queued.length > 0 && answered === 0 && now().getTime() > lastCallAt;
 
     // 2. New sends, paced.
     const intervalMs = MINUTE_MS / perMinute;
@@ -367,12 +374,12 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
     };
 
     let sent = 0;
-    let backoff = false;
     /** Refused numbers in a row for `refusedIn`, with no success between them. */
     let refusals = 0;
     let refusedIn: string | null = null;
     const lostAt = await lastUnsureAt(db, centerId);
     if (
+      !backoff &&
       lostAt &&
       now().getTime() - lostAt.getTime() < LOOK_FIRST_MS &&
       now().getTime() <= lastCallAt &&
@@ -475,9 +482,10 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
 
         if (result.ok) {
           sent++;
-          refusals = 0;
           await logSend(callAt);
           const last = k + 1 === parts.length;
+          // Only a number that got all its messages: one bad attachment must not fail them all.
+          if (last) refusals = 0;
           const [still] = await db
             .update(campaignRecipients)
             .set(
@@ -517,7 +525,7 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
               attempts: sql`${campaignRecipients.attempts} + 1`,
             })
             .where(claimed);
-          if (await tooManyUnsure(db, campaign.id)) await autoPause(db, centerId, "repeatedRefusals", campaign.id);
+          if (await tooManyUnsure(db, centerId, campaign.id)) await autoPause(db, centerId, "repeatedRefusals", campaign.id);
           backoff = true; // most likely down: the next batch waits longer, and looks first
           break sending;
         }

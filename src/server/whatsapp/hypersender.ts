@@ -150,6 +150,9 @@ export function createHypersender(opts: HypersenderOptions): Hypersender {
           Authorization: `Bearer ${opts.token}`,
           Accept: "application/json",
           "Content-Type": "application/json",
+          // A send gets its own connection: a reused one the server had just closed loses the
+          // answer, and a lost answer costs the number.
+          ...(method === "POST" ? { Connection: "close" } : {}),
         },
         body: payload === undefined ? undefined : JSON.stringify(payload),
         signal: controller.signal,
@@ -187,8 +190,8 @@ export function createHypersender(opts: HypersenderOptions): Hypersender {
     if (status >= 200 && status < 300) {
       const uuid = isRecord(body) ? body.queued_request_uuid : undefined;
       if (typeof uuid === "string" && uuid) return { ok: true, queuedUuid: uuid };
-      // Accepted but with no id to follow: never resend (it may have gone out), so it fails.
-      return { ok: false, retry: false, error: "no queued request id in the reply" };
+      // Accepted but with no id to follow: it may have gone out.
+      return { ok: false, retry: false, unsure: true, error: "no queued request id in the reply" };
     }
     if (isAuthStatus(status)) return { ok: false, retry: false, auth: true, error: messageOf(body, `HTTP ${status}`) };
     // A 5xx can come after the message was taken (a gateway that gave up waiting).

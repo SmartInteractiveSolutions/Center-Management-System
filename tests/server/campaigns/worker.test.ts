@@ -601,14 +601,41 @@ describe("runWorkerBatch: WhatsApp's answer is lost (the message may have gone)"
     expect(later.checkedAt).toHaveLength(0);
   });
 
-  it("half an hour after the last lost answer it tries a number anyway, whatever the look says", async () => {
-    await makeCampaign({ recipients: many(3) });
+  it("a look that stays down for hours is not trusted for ever: one number is tried every 6 hours", async () => {
+    const id = await makeCampaign({ recipients: many(10) });
     const c = clock();
     await run(c, fakeSender(c, { replies: [unsure] }).sender);
-    c.advance(31 * MIN);
-    const f = fakeSender(c, { checks: ["down"], replies: [unsure] });
-    expect(await run(c, f.sender)).toMatchObject({ backoff: true });
-    expect(f.calls).toHaveLength(1);
+    const f = fakeSender(c, { checks: ["down"], replies: Array(9).fill(unsure) });
+    // A whole night down, a batch every 15 minutes.
+    for (let i = 0; i < 12 * 4; i++) {
+      c.advance(15 * MIN);
+      expect(await run(c, f.sender)).toMatchObject({ backoff: true, more: true });
+    }
+    expect(f.calls).toHaveLength(2);
+    // Still sending, so it carries on by itself when WhatsApp is back.
+    expect((await campaignRow(id)).status).toBe("sending");
+    c.advance(15 * MIN);
+    expect(await run(c, fakeSender(c).sender)).toMatchObject({ sent: 7 });
+  });
+
+  it("lookups that hang use up the batch: it backs off, rather than asking again at once", async () => {
+    await makeCampaign({
+      recipients: [
+        ...Array.from({ length: 4 }, (_, i) => ({ mobile: mobile(i + 1), queuedUuid: `h${i}`, ...queuedAgo(MIN) })),
+        { mobile: mobile(9) },
+      ],
+    });
+    const c = clock();
+    const f = fakeSender(c);
+    const hang = (state: QueuedResult) => async () => {
+      c.advance(10_000);
+      return state;
+    };
+    const slow = (state: QueuedResult) => ({ ...f.sender, client: { ...f.sender.client, queuedResult: hang(state) } });
+    expect(await run(c, slow({ state: "retry" }))).toMatchObject({ sent: 0, more: true, backoff: true });
+    // Slow but answering is progress, not an outage.
+    c.advance(MIN);
+    expect(await run(c, slow({ state: "sent" }))).toMatchObject({ backoff: false });
   });
 
   it("a look that finds the token refused pauses the branch's campaigns, sending nothing", async () => {
@@ -1139,6 +1166,30 @@ describe("runWorkerBatch: several attachments", () => {
     await run(c, g.sender);
     expect(new Set(g.calls.map((x) => x.chatId))).toEqual(new Set([chat(mobile(2))]));
   });
+
+  for (const [label, bad] of [
+    ["refused", { ok: false, retry: false, error: "Media too large" }],
+    ["lost", { ok: false, retry: false, unsure: true, error: "HTTP 500" }],
+  ] as [string, SendResult][]) {
+    it(`a later attachment ${label} for 5 numbers in a row pauses the campaign, though each got the first`, async () => {
+      const id = await makeCampaign({
+        message: "Hi",
+        attachments: [A(1), A(2)],
+        recipients: Array.from({ length: 8 }, (_, i) => ({ mobile: mobile(i + 1) })),
+      });
+      const c = clock();
+      let n = 0;
+      for (let i = 0; i < 8; i++) {
+        const f = fakeSender(c, { replies: Array(8).fill([{ ok: true, queuedUuid: `p${i}` }, bad]).flat() });
+        await run(c, f.sender);
+        n += f.calls.length;
+        c.advance(60_000);
+      }
+      expect(n).toBe(10);
+      expect(await campaignRow(id)).toMatchObject({ status: "paused", pausedReason: "repeatedRefusals" });
+      expect((await recipientsOf(id)).filter((r) => r.status === "pending")).toHaveLength(3);
+    });
+  }
 
   it("a claim left mid-way is failed after 2 minutes and none of its parts is ever sent again", async () => {
     const id = await makeCampaign({

@@ -40,6 +40,8 @@ describe("hypersender client", () => {
     expect(headers.Authorization).toBe(`Bearer ${TOKEN}`);
     expect(headers.Accept).toBe("application/json");
     expect(headers["Content-Type"]).toBe("application/json");
+    // Its own connection: a reused one the server had closed would lose the answer.
+    expect(headers.Connection).toBe("close");
     expect(JSON.parse(String(calls[0].init.body))).toEqual({ chatId: CHAT, text: "أهلا يا أحمد" });
   });
 
@@ -152,9 +154,9 @@ describe("hypersender client", () => {
     });
   });
 
-  it("a 2xx with no queued uuid fails without a retry (it may have gone out)", async () => {
+  it("a 2xx with no queued uuid is unsure (it may have gone out)", async () => {
     const { fn } = fakeFetch(json(201, { queued: true }));
-    expect(await client(fn).sendText(CHAT, "x")).toMatchObject({ ok: false, retry: false });
+    expect(await client(fn).sendText(CHAT, "x")).toMatchObject({ ok: false, retry: false, unsure: true });
   });
 
   it("a 201 whose body can't be read is never a retry (no double send)", async () => {
@@ -170,6 +172,7 @@ describe("hypersender client", () => {
     expect(await client(fn).sendText(CHAT, "x")).toEqual({
       ok: false,
       retry: false,
+      unsure: true,
       error: "no queued request id in the reply",
     });
 
@@ -190,6 +193,7 @@ describe("hypersender client", () => {
     expect(await client(slowBody, 20).sendText(CHAT, "x")).toEqual({
       ok: false,
       retry: false,
+      unsure: true,
       error: "no queued request id in the reply",
     });
   });
