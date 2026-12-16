@@ -43,11 +43,20 @@ describe("hypersender client", () => {
     expect(JSON.parse(String(calls[0].init.body))).toEqual({ chatId: CHAT, text: "أهلا يا أحمد" });
   });
 
-  it("a 429 or a 5xx is a retry", async () => {
-    const { fn } = fakeFetch(json(429, { message: "Too Many Attempts." }), json(503, { message: "down" }));
+  it("a 429 is a retry; a 5xx is unsure (it may have gone out), never a retry", async () => {
+    const { fn } = fakeFetch(
+      json(429, { message: "Too Many Attempts." }),
+      json(500, { message: "Server Error" }),
+      json(503, { message: "down" }),
+      new Response("<html>bad gateway</html>", { status: 502 }),
+      json(504, {}),
+    );
     const c = client(fn);
-    expect(await c.sendText(CHAT, "x")).toMatchObject({ ok: false, retry: true });
-    expect(await c.sendText(CHAT, "x")).toMatchObject({ ok: false, retry: true });
+    expect(await c.sendText(CHAT, "x")).toEqual({ ok: false, retry: true, error: "Too Many Attempts." });
+    // Only the status: a gateway's own page says nothing useful to a person.
+    for (const status of [500, 503, 502, 504]) {
+      expect(await c.sendText(CHAT, "x")).toEqual({ ok: false, retry: false, unsure: true, error: `HTTP ${status}` });
+    }
   });
 
   it("a 422 is a failure with the body's message", async () => {
@@ -83,16 +92,64 @@ describe("hypersender client", () => {
     expect(res.error.startsWith("bad token")).toBe(true);
   });
 
-  it("a thrown fetch or a timeout is a retry", async () => {
-    const { fn } = fakeFetch(new TypeError("fetch failed"));
-    expect(await client(fn).sendText(CHAT, "x")).toMatchObject({ ok: false, retry: true });
+  /** What Node's fetch throws: a TypeError with the socket's error as its cause. */
+  const fetchFailed = (cause?: unknown) => new TypeError("fetch failed", { cause });
+  const coded = (code: string, syscall?: string) => Object.assign(new Error(code), { code, syscall });
+
+  it("a connection that never opened is a retry: nothing was sent", async () => {
+    const neverOpened = [
+      coded("ENOTFOUND", "getaddrinfo"),
+      coded("EAI_AGAIN", "getaddrinfo"),
+      coded("ECONNREFUSED", "connect"),
+      coded("ETIMEDOUT", "connect"),
+      coded("ECONNRESET", "connect"),
+      coded("UND_ERR_CONNECT_TIMEOUT"),
+      // Several addresses tried, none opened.
+      Object.assign(new AggregateError([coded("ECONNREFUSED", "connect"), coded("ETIMEDOUT", "connect")]), {
+        code: "ECONNREFUSED",
+      }),
+    ];
+    const { fn } = fakeFetch(...neverOpened.map(fetchFailed));
+    const c = client(fn);
+    for (const e of neverOpened) {
+      expect(await c.sendText(CHAT, "x"), String(e)).toEqual({ ok: false, retry: true, error: "network error" });
+    }
+  });
+
+  it("a connection lost after the request may have left, or a timeout, is unsure, never a retry", async () => {
+    const lost = [
+      coded("UND_ERR_SOCKET"),
+      coded("ECONNRESET", "read"),
+      coded("EPIPE", "write"),
+      coded("ETIMEDOUT", "read"),
+      Object.assign(new AggregateError([coded("ECONNREFUSED", "connect"), coded("ECONNRESET", "read")]), {
+        code: "ECONNREFUSED",
+      }),
+      new AggregateError([]),
+      undefined,
+    ];
+    const { fn } = fakeFetch(...lost.map(fetchFailed), new Error("no idea"));
+    const c = client(fn);
+    for (let i = 0; i <= lost.length; i++) {
+      expect(await c.sendText(CHAT, "x"), String(i)).toEqual({
+        ok: false,
+        retry: false,
+        unsure: true,
+        error: "connection lost",
+      });
+    }
 
     // A fetch that only ends when aborted.
     const hanging = ((_: RequestInfo | URL, init?: RequestInit) =>
       new Promise((_resolve, reject) => {
         init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
       })) as typeof fetch;
-    expect(await client(hanging, 20).sendText(CHAT, "x")).toEqual({ ok: false, retry: true, error: "timeout" });
+    expect(await client(hanging, 20).sendText(CHAT, "x")).toEqual({
+      ok: false,
+      retry: false,
+      unsure: true,
+      error: "timeout",
+    });
   });
 
   it("a 2xx with no queued uuid fails without a retry (it may have gone out)", async () => {
@@ -217,20 +274,20 @@ describe("hypersender client", () => {
     expect(await c.queuedResult("q")).toEqual({ state: "failed", error: "Bad uuid." });
   });
 
-  it("checkConnection GETs contacts/get-all?per_page=1: true on 2xx, false on 401 / 403 / 404 or a network error", async () => {
+  it("checkConnection GETs contacts/get-all?per_page=1: ok on 2xx, auth on 401 / 403, down on 429 / 5xx or no answer, else refused", async () => {
     const { fn, calls } = fakeFetch(
       json(200, { data: [] }),
       json(401, { message: "Unauthenticated." }),
       json(403, {}),
       json(404, {}),
+      json(429, {}),
+      json(503, {}),
       new TypeError("fetch failed"),
     );
     const c = client(fn);
-    expect(await c.checkConnection()).toBe(true);
-    expect(await c.checkConnection()).toBe(false);
-    expect(await c.checkConnection()).toBe(false);
-    expect(await c.checkConnection()).toBe(false);
-    expect(await c.checkConnection()).toBe(false);
+    for (const state of ["ok", "auth", "auth", "refused", "down", "down", "down"]) {
+      expect(await c.checkConnection()).toBe(state);
+    }
     expect(calls[0].url).toBe(`${HYPERSENDER_BASE}/${INSTANCE}/contacts/get-all?per_page=1`);
     expect(calls[0].init.method).toBe("GET");
     expect((calls[0].init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
