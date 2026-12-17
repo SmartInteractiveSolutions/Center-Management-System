@@ -9,7 +9,8 @@ import { logServerError } from "../log";
 /**
  * Frees the Blob store once a campaign's pictures, videos and files aren't needed: the worker
  * calls `purgeFinishedMedia` after each batch, and the daily purge job calls `sweepCampaignMedia`
- * for the rest (cancelled and deleted campaigns, test messages, uploads never saved).
+ * for the rest (cancelled and deleted campaigns, test messages, uploads never saved). A done campaign
+ * with failed numbers keeps its files for a week, so a person can send to them again.
  *
  * A deleted file's attachment row stays with an empty `url`, so the campaign page still lists
  * what was sent.
@@ -22,6 +23,8 @@ export type MediaStore = {
 
 /** An upload no campaign uses is kept this long: its campaign may still be being written. */
 const UNUSED_KEEP_MS = 24 * 60 * 60 * 1000;
+/** A done campaign with failed numbers keeps its files this long, so it can be sent to them again. */
+const RESEND_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 const DELETE_CHUNK = 100;
 const CALL_TIMEOUT_MS = 5_000;
 
@@ -42,11 +45,24 @@ const blobStore: MediaStore = {
 /** The app's store, or null while Storage → Blob isn't turned on. */
 const defaultStore = () => (process.env.BLOB_READ_WRITE_TOKEN ? blobStore : null);
 
-/** Done or cancelled, with every message's result in: WhatsApp has fetched what it needs. */
-const overSql = sql`(${campaigns.status} IN ('done', 'cancelled') AND NOT EXISTS (
+const anyRecipient = (statuses: string) => sql`EXISTS (
   SELECT 1 FROM ${campaignRecipients}
-  WHERE ${campaignRecipients.campaignId} = ${campaigns.id} AND ${campaignRecipients.status} IN ('sending', 'queued')
-))`;
+  WHERE ${campaignRecipients.campaignId} = ${campaigns.id} AND ${campaignRecipients.status} IN (${sql.raw(statuses)})
+)`;
+
+/**
+ * Done or cancelled, with every message's result in (WhatsApp has fetched what it needs), and no
+ * failed numbers it could still be sent to again.
+ */
+const overSql = (now: Date) => sql`(
+  ${campaigns.status} IN ('done', 'cancelled')
+  AND NOT ${anyRecipient("'sending', 'queued'")}
+  AND NOT (
+    ${campaigns.status} = 'done'
+    AND ${campaigns.finishedAt} > ${new Date(now.getTime() - RESEND_KEEP_MS).toISOString()}::timestamptz
+    AND ${anyRecipient("'failed'")}
+  )
+)`;
 
 async function removeFiles(store: MediaStore, urls: string[], onRemoved?: (urls: string[]) => Promise<unknown>) {
   for (let i = 0; i < urls.length; i += DELETE_CHUNK) {
@@ -66,9 +82,11 @@ export async function purgeFinishedMedia(
   db: Db,
   centerId?: string,
   store: MediaStore | null = defaultStore(),
+  now: Date = new Date(),
 ): Promise<number> {
   if (!store) return 0;
   try {
+    const over = overSql(now);
     const rows = await db
       .selectDistinct({ url: campaignAttachments.url })
       .from(campaignAttachments)
@@ -77,7 +95,7 @@ export async function purgeFinishedMedia(
         and(
           centerId ? eq(campaignAttachments.centerId, centerId) : undefined,
           like(campaignAttachments.url, `https://%.public.blob.vercel-storage.com/${MEDIA_FOLDER}%`),
-          overSql,
+          over,
         ),
       );
     if (rows.length === 0) return 0;
@@ -85,7 +103,7 @@ export async function purgeFinishedMedia(
       .select({ url: campaignAttachments.url })
       .from(campaignAttachments)
       .innerJoin(campaigns, eq(campaigns.id, campaignAttachments.campaignId))
-      .where(and(inArray(campaignAttachments.url, rows.map((r) => r.url)), sql`NOT ${overSql}`));
+      .where(and(inArray(campaignAttachments.url, rows.map((r) => r.url)), sql`(${over}) IS NOT TRUE`));
     const keep = new Set(inUse.map((r) => r.url));
     return await removeFiles(
       store,
@@ -108,7 +126,7 @@ export async function sweepCampaignMedia(
   now: Date = new Date(),
 ): Promise<number> {
   if (!store) return 0;
-  const finished = await purgeFinishedMedia(db, undefined, store);
+  const finished = await purgeFinishedMedia(db, undefined, store, now);
   try {
     const old = (await store.list()).filter((f) => now.getTime() - f.uploadedAt.getTime() > UNUSED_KEEP_MS);
     if (old.length === 0) return finished;

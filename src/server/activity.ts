@@ -74,6 +74,7 @@ export type ActivityAction =
   | "campaign.create"
   | "campaign.start"
   | "campaign.resume"
+  | "campaign.resend"
   | "campaign.pause"
   | "campaign.autoPause"
   | "campaign.cancel"

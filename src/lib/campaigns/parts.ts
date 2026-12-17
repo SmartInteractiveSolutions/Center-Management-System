@@ -31,20 +31,29 @@ export const refusedError = (error: string, sent: number, total: number) =>
 /** A campaign cancelled while a number was mid-way through its messages. */
 export const cancelledError = (sent: number, total: number) => `cancelled ${afterParts(sent, total)}`;
 
-/** A send that died mid-way (its claim went stale): never resent, a person checks it. */
+const INTERRUPTED = "sending was interrupted";
+
+/** A send that died mid-way (its claim went stale): never resent by itself, a person checks it. */
 export const interruptedError = (sent: number, total: number) =>
-  total > 1
-    ? `sending was interrupted ${afterParts(sent, total)} — check this number by hand`
-    : "sending was interrupted — check this number by hand";
+  `${INTERRUPTED}${total > 1 ? ` ${afterParts(sent, total)}` : ""} — check this number by hand`;
+
+/** WhatsApp took the messages but never said what became of them. */
+export const NO_RESULT = "no result from WhatsApp";
 
 const UNSURE = "no clear answer from WhatsApp";
 
-/** A message whose answer was lost: it may have arrived, so it is never resent; a person checks it. */
+/** A message whose answer was lost: it may have arrived, so it is never resent by itself; a person checks it. */
 export const unsureError = (error: string, sent: number, total: number) =>
   `${UNSURE} (${error})${total > 1 ? ` ${afterParts(sent, total)}` : ""} — it may have arrived, check this number by hand`;
 
 /** Whether a number failed because its answer was lost. */
 export const isUnsureError = (error: string | null) => error?.startsWith(UNSURE) ?? false;
+
+/**
+ * How the errors start that leave it open whether the message arrived. Any other failure is WhatsApp's
+ * refusal, so sending again can't reach anyone twice.
+ */
+export const UNCLEAR_STARTS = [NO_RESULT, UNSURE, INTERRUPTED] as const;
 
 /** How many messages a number gets: one per attachment, or the text alone. */
 export const partCount = (attachments: number) => Math.max(1, attachments);

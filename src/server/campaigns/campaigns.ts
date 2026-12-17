@@ -1,6 +1,6 @@
 import "server-only";
 import { after } from "next/server";
-import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, like, not, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   RECIPIENT_STATUSES,
@@ -24,7 +24,7 @@ import {
   type MediaKind,
 } from "@/lib/campaigns/media";
 import { MESSAGE_MAX, personalize } from "@/lib/campaigns/message";
-import { campaignParts, cancelledError, partCount } from "@/lib/campaigns/parts";
+import { UNCLEAR_STARTS, campaignParts, cancelledError, partCount } from "@/lib/campaigns/parts";
 import { parseInternational } from "@/lib/campaigns/international";
 import { MAX_RECIPIENTS, checkCampaignMobile, toCampaignMobile } from "@/lib/campaigns/recipients";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
@@ -39,7 +39,7 @@ import { kickWorker, type KickMode } from "./kick";
 
 /**
  * WhatsApp campaigns of a branch (spec 2026-12-13-campaigns-design). Permissions: view to see;
- * add to create, test and start; edit to pause, resume and cancel; delete to delete a draft or
+ * add to create, test and start; edit to pause, resume, cancel and send again to failed numbers; delete to delete a draft or
  * a finished campaign. A campaign of another branch reads as not found.
  */
 
@@ -83,6 +83,8 @@ export type CampaignRecipientRow = {
 export type CampaignDetail = CampaignSummary & {
   /** Why it paused itself; null when it was paused by hand, or isn't paused. */
   pausedReason: CampaignPauseReason | null;
+  /** The failed numbers whose message may have arrived all the same (see `resendFailed`). */
+  failedUnclear: number;
   message: string;
   /** In sending order: the first goes with the message as its caption. */
   attachments: CampaignMedia[];
@@ -211,6 +213,15 @@ async function countsFor(db: Executor, ids: string[]): Promise<Map<string, Recip
   return out;
 }
 
+const failedIn = (campaignId: string) =>
+  and(eq(campaignRecipients.campaignId, campaignId), eq(campaignRecipients.status, "failed"));
+
+/** A failed number whose message may have arrived: WhatsApp never said. The rest were refused. */
+const unclearSql = or(
+  isNull(campaignRecipients.error),
+  ...UNCLEAR_STARTS.map((start) => like(campaignRecipients.error, `${start}%`)),
+)!;
+
 const total = (c: RecipientCounts) => c.pending + c.sending + c.queued + c.sent + c.failed + c.skipped;
 
 const summaryColumns = {
@@ -292,12 +303,14 @@ export async function getCampaign(
     .limit(RECIPIENTS_PER_PAGE)
     .offset((page - 1) * RECIPIENTS_PER_PAGE);
 
+  const failedUnclear = counts.failed > 0 ? await db.$count(campaignRecipients, and(failedIn(id), unclearSql)) : 0;
   const attachments = await attachmentsOf(db, id);
   const { message, ...summary } = row;
   return {
     ...summary,
     counts,
     total: total(counts),
+    failedUnclear,
     message,
     attachments,
     recipients,
@@ -431,6 +444,61 @@ export async function startCampaign(db: Db, actor: Actor, scope: CenterScope, id
     return row.centerId;
   });
   kickAfterResponse(centerId, "start");
+}
+
+/**
+ * Sends a campaign again to its failed numbers: they go back in line and it becomes `sending`
+ * (paused or done before), so whoever was still waiting gets it too. By default only the numbers
+ * WhatsApp refused; with `unclear`, also those whose message may have arrived, which a person
+ * chooses knowing some may get it twice. A number cut short between its messages carries on from
+ * the one that failed; one that was handed them all gets them all again. Refused once the
+ * campaign's files are deleted. Returns how many numbers. Needs edit.
+ */
+export async function resendFailed(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  id: string,
+  opts: { unclear: boolean },
+): Promise<{ count: number }> {
+  requirePermission(actor, "campaigns.edit");
+  const { centerId, count } = await db.transaction(async (tx) => {
+    const row = await lockCampaign(tx, scope, id);
+    if (row.status !== "sending" && row.status !== "paused" && row.status !== "done") throw stateError();
+    if (!(await branchHasWhatsApp(tx, row.centerId))) throw new ValidationError("whatsAppNotConnected");
+    const attachments = await attachmentsOf(tx, row.id);
+    if (attachments.some((a) => !a.url)) throw new ValidationError("campaignFilesGone");
+    const parts = partCount(attachments.length);
+    const again = await tx
+      .update(campaignRecipients)
+      .set({
+        status: "pending",
+        error: null,
+        queuedUuid: null,
+        queuedAt: null,
+        sentAt: null,
+        lastCheckedAt: null,
+        partsSent: sql`CASE WHEN ${campaignRecipients.partsSent} >= ${parts} THEN 0 ELSE ${campaignRecipients.partsSent} END`,
+      })
+      .where(and(failedIn(row.id), opts.unclear ? undefined : not(unclearSql)))
+      .returning({ id: campaignRecipients.id });
+    if (again.length === 0) throw new ValidationError("nothingToResend");
+    await tx
+      .update(campaigns)
+      .set({ status: "sending", pausedReason: null, finishedAt: null })
+      .where(eq(campaigns.id, row.id));
+    await recordActivity(tx, {
+      actor,
+      centerId: row.centerId,
+      action: "campaign.resend",
+      entity: "campaign",
+      entityId: row.id,
+      details: { name: row.name, numbers: again.length, unclear: opts.unclear },
+    });
+    return { centerId: row.centerId, count: again.length };
+  });
+  kickAfterResponse(centerId, "start");
+  return { count };
 }
 
 /** Pauses a sending campaign; the worker stops before its next send. Needs edit. */

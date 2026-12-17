@@ -9,6 +9,7 @@ import {
   deleteCampaignAction,
   nudgeCampaignAction,
   pauseCampaignAction,
+  resendFailedAction,
   startCampaignAction,
 } from "@/app/[lang]/(admin)/admin/campaigns/actions";
 import { ConfirmDialog } from "@/components/forms/ConfirmDialog";
@@ -22,6 +23,7 @@ import { interpolate } from "@/i18n/interpolate";
 import type { ActionResult } from "@/lib/action-result";
 import type { CampaignMedia, RecipientCounts } from "@/server/campaigns/campaigns";
 import { CampaignStatusBadge } from "./CampaignStatusBadge";
+import { ResendDialog } from "./ResendDialog";
 
 /** How often the page refreshes (and nudges the worker) while the campaign is sending. */
 export const REFRESH_MS = 10_000;
@@ -43,6 +45,8 @@ export type CampaignViewData = {
   finishedAt: Date | null;
   /** Why it paused itself; null for a pause by hand. */
   pausedReason: CampaignPauseReason | null;
+  /** The failed numbers whose message may have arrived all the same. */
+  failedUnclear: number;
 };
 
 export type CampaignRights = { add: boolean; edit: boolean; delete: boolean };
@@ -52,6 +56,7 @@ export function campaignActions(status: CampaignStatus, rights: CampaignRights) 
   return {
     start: status === "draft" && rights.add,
     resume: status === "paused" && rights.edit,
+    resend: (status === "sending" || status === "paused" || status === "done") && rights.edit,
     pause: status === "sending" && rights.edit,
     cancel: (status === "draft" || status === "sending" || status === "paused") && rights.edit,
     delete: (status === "draft" || status === "done" || status === "cancelled") && rights.delete,
@@ -93,8 +98,22 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
       else router.refresh();
     });
 
+  const resend = (unclear: boolean) =>
+    start(async () => {
+      const res = await resendFailedAction(id, unclear);
+      if (!res.ok) {
+        toast.error(formatError(t.errors, locale, res.error));
+        return;
+      }
+      toast.success(interpolate(c.resent, { count: formatNumber(res.data.count, locale) }));
+      router.refresh();
+    });
+
   const allowed = campaignActions(status, rights);
   const disabled = pending;
+  const hasFailed = allowed.resend && campaign.counts.failed > 0;
+  const filesGone = campaign.attachments.some((a) => !a.url);
+  const canResend = hasFailed && !filesGone;
   const processed = campaign.counts.sent + campaign.counts.failed + campaign.counts.skipped;
   const percent = campaign.total > 0 ? Math.round((processed / campaign.total) * 100) : 0;
 
@@ -157,7 +176,9 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
         </dl>
         {status === "sending" && <p className="text-xs text-muted-foreground">{c.autoRefresh}</p>}
 
-        {(allowed.start || allowed.resume || allowed.pause || allowed.cancel || allowed.delete) && (
+        {hasFailed && filesGone && <p className="text-sm text-muted-foreground">{c.resendFilesGone}</p>}
+
+        {(allowed.start || allowed.resume || canResend || allowed.pause || allowed.cancel || allowed.delete) && (
           <div className="flex flex-wrap gap-2">
             {allowed.start && (
               <Button type="button" disabled={disabled} onClick={() => run(startCampaignAction, c.started)}>
@@ -168,6 +189,15 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
               <Button type="button" disabled={disabled} onClick={() => run(startCampaignAction, c.resumed)}>
                 {c.resume}
               </Button>
+            )}
+            {canResend && (
+              <ResendDialog
+                refused={campaign.counts.failed - campaign.failedUnclear}
+                unclear={campaign.failedUnclear}
+                alsoWaiting={status === "paused" && campaign.counts.pending > 0}
+                disabled={disabled}
+                onConfirm={resend}
+              />
             )}
             {allowed.pause && (
               <Button type="button" variant="outline" disabled={disabled} onClick={() => run(pauseCampaignAction, c.paused)}>

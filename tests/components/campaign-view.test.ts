@@ -17,6 +17,7 @@ vi.mock("@/app/[lang]/(admin)/admin/campaigns/actions", () => ({
   cancelCampaignAction: vi.fn(),
   deleteCampaignAction: vi.fn(),
   nudgeCampaignAction: vi.fn(),
+  resendFailedAction: vi.fn(),
 }));
 
 const base: CampaignViewData = {
@@ -31,6 +32,7 @@ const base: CampaignViewData = {
   startedAt: null,
   finishedAt: null,
   pausedReason: null,
+  failedUnclear: 0,
 };
 const ALL = { add: true, edit: true, delete: true };
 
@@ -66,7 +68,14 @@ describe("campaign view", () => {
   it("offers Delete only for a draft, done or cancelled campaign, to someone with delete", () => {
     expect(campaignActions("sending", ALL).delete).toBe(false);
     expect(campaignActions("paused", ALL).delete).toBe(false);
-    expect(campaignActions("done", ALL)).toEqual({ start: false, resume: false, pause: false, cancel: false, delete: true });
+    expect(campaignActions("done", ALL)).toEqual({
+      start: false,
+      resume: false,
+      resend: true,
+      pause: false,
+      cancel: false,
+      delete: true,
+    });
     expect(campaignActions("draft", { add: true, edit: true, delete: false }).delete).toBe(false);
     expect(campaignActions("draft", ALL).cancel).toBe(true);
     expect(button(render({ status: "done" }), c.delete)).toBe(true);
@@ -99,6 +108,21 @@ describe("campaign view", () => {
     for (const text of Object.values(c.pauseReasons)) expect(manual).not.toContain(text);
     // Only while paused: a reason left on a cancelled campaign isn't shown.
     expect(render({ status: "cancelled", pausedReason: "branchDeleted" })).not.toContain(c.pauseReasons.branchDeleted);
+  });
+
+  it("offers to send again to failed numbers, while sending, paused or done, to someone with edit", () => {
+    for (const status of ["sending", "paused", "done"] as const) expect(render({ status }), status).toContain(c.resend);
+    for (const status of ["draft", "cancelled"] as const) expect(render({ status }), status).not.toContain(c.resend);
+    expect(render({ status: "done" }, { add: true, edit: false, delete: true })).not.toContain(c.resend);
+    expect(render({ status: "done", counts: { ...base.counts, failed: 0 } })).not.toContain(c.resend);
+  });
+
+  it("once the files are deleted, says why the failed numbers can't be sent again", () => {
+    const attachments = [{ url: "", kind: "image" as const, mimetype: "image/jpeg", fileName: "offer.jpg" }];
+    const html = render({ status: "done", attachments });
+    expect(html).not.toContain(c.resend);
+    expect(html).toContain(c.resendFilesGone);
+    expect(render({ status: "done", attachments, counts: { ...base.counts, failed: 0 } })).not.toContain(c.resendFilesGone);
   });
 
   it("names a file deleted after the campaign finished, without a link", () => {

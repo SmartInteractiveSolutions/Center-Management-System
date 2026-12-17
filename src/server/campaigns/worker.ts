@@ -12,6 +12,7 @@ import {
 import type { Db } from "@/db/types";
 import { personalize } from "@/lib/campaigns/message";
 import {
+  NO_RESULT,
   campaignParts,
   cancelledError,
   interruptedError,
@@ -50,7 +51,6 @@ const LOOKUPS_PER_BATCH = 50;
 const QUEUED_GIVE_UP_MS = 24 * 60 * 60 * 1000;
 /** A claim this old belongs to a send that died midway. */
 const INTERRUPTED_AFTER_MS = 2 * 60 * 1000;
-const NO_RESULT = "no result from WhatsApp";
 const MINUTE_MS = 60_000;
 /** The send log keeps this much; the pace only reads the last minute. */
 const SEND_LOG_KEEP_MS = 60 * 60 * 1000;
@@ -93,11 +93,12 @@ const recipientIn = (statuses: string) =>
   sql`EXISTS (SELECT 1 FROM ${campaignRecipients} WHERE ${campaignRecipients.campaignId} = ${campaigns.id} AND ${campaignRecipients.status} IN (${sql.raw(statuses)}))`;
 
 /**
- * Work for a campaign: a sending campaign with numbers waiting, mid-send or queued, or a paused
- * or cancelled one with numbers mid-send or queued (their results still matter).
+ * Work for a campaign: a sending one (with nothing left to send, a batch still has to finish it:
+ * its last results may have come in while it was paused), or a paused or cancelled one with numbers
+ * mid-send or queued (their results still matter).
  */
 const hasWorkSql = sql`(
-  (${campaigns.status} = 'sending' AND ${recipientIn("'pending', 'sending', 'queued'")})
+  ${campaigns.status} = 'sending'
   OR (${campaigns.status} IN ('paused', 'cancelled') AND ${recipientIn("'sending', 'queued'")})
 )`;
 
@@ -232,18 +233,29 @@ async function giveUpStale(db: Db, centerId: string, at: Date): Promise<void> {
     );
 }
 
-/** Sending campaigns with nothing waiting, mid-send or queued are done. */
+/**
+ * Sending campaigns with nothing waiting, mid-send or queued are done. They are locked first, so
+ * the numbers are read after a "send again" in flight has put its own back in line.
+ */
 async function finishDone(db: Db, centerId: string, at: Date): Promise<void> {
-  await db
-    .update(campaigns)
-    .set({ status: "done", finishedAt: at })
-    .where(
-      and(
-        eq(campaigns.centerId, centerId),
-        eq(campaigns.status, "sending"),
-        sql`NOT ${recipientIn("'pending', 'sending', 'queued'")}`,
-      ),
-    );
+  await db.transaction(async (tx) => {
+    const sending = await tx
+      .select({ id: campaigns.id })
+      .from(campaigns)
+      .where(and(eq(campaigns.centerId, centerId), eq(campaigns.status, "sending")))
+      .orderBy(asc(campaigns.id))
+      .for("update");
+    if (sending.length === 0) return;
+    await tx
+      .update(campaigns)
+      .set({ status: "done", finishedAt: at })
+      .where(
+        and(
+          inArray(campaigns.id, sending.map((c) => c.id)),
+          sql`NOT ${recipientIn("'pending', 'sending', 'queued'")}`,
+        ),
+      );
+  });
 }
 
 /** A branch with no WhatsApp connection: its sending campaigns pause; stale numbers are given up. */

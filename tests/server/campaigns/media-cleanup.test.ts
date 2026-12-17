@@ -81,6 +81,23 @@ describe("purgeFinishedMedia", () => {
     expect(removed).toEqual([url("a")]);
   });
 
+  it("keeps a done campaign's files for 7 days while it has failed numbers, so they can be sent again", async () => {
+    const id = await campaign("done", "failed", [url("a")]);
+    const finished = (daysAgo: number) =>
+      fx.db.update(campaigns).set({ finishedAt: new Date(NOW.getTime() - daysAgo * 24 * HOUR) }).where(eq(campaigns.id, id));
+    const { store, removed } = fakeStore();
+    await finished(6.9);
+    expect(await purgeFinishedMedia(fx.db, undefined, store, NOW)).toBe(0);
+    await finished(7.1);
+    expect(await sweepCampaignMedia(fx.db, store, NOW)).toBe(1);
+    expect(removed).toEqual([url("a")]);
+  });
+
+  it("doesn't wait for a cancelled campaign's failed numbers: they can't be sent again", async () => {
+    await campaign("cancelled", "failed", [url("a")]);
+    expect(await purgeFinishedMedia(fx.db, undefined, fakeStore().store, NOW)).toBe(1);
+  });
+
   it("keeps a file another unfinished campaign still uses", async () => {
     await campaign("done", "sent", [url("shared"), url("own")]);
     await campaign("paused", "pending", [url("shared")], fx.seoufId);

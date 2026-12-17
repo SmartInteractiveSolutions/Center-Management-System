@@ -90,10 +90,16 @@ describe("kickWorker", () => {
     await makeCampaign(fx.miamiId, "done", [{ status: "sent" }]);
     await makeCampaign(fx.miamiId, "paused", [{ status: "pending" }]);
     await makeCampaign(fx.miamiId, "draft", [{ status: "pending" }]);
-    await makeCampaign(fx.miamiId, "sending", [{ status: "failed" }]);
+    await makeCampaign(fx.miamiId, "cancelled", [{ status: "failed" }]);
     await kickWorker(fx.miamiId, "start", deps());
     await kickWorker(undefined, "replace", deps());
     expect(h.start).not.toHaveBeenCalled();
+  });
+
+  it("starts one for a sending campaign with nothing left to send: something has to finish it", async () => {
+    await makeCampaign(fx.miamiId, "sending", [{ status: "failed" }]);
+    await kickWorker(fx.miamiId, "nudge", deps());
+    expect(h.start).toHaveBeenCalledTimes(1);
   });
 
   it("ignores a branch id that is not a uuid", async () => {
