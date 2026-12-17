@@ -52,9 +52,9 @@ describe("whole campaigns with random trouble", () => {
     await fx.db.insert(campaignRecipients).values(Array.from({ length: N }, (_, i) => ({ campaignId: c.id, centerId: fx.miamiId, position: i, mobile: `010${String(i).padStart(8, "0")}` })));
     const mode = [0.02, 0.1, 0.25][seed % 3];
     const taken: string[] = []; const maybe = new Set<string>(); const results = new Map<string, { at: number; r: QueuedResult }>();
-    let n = 0, calls = 0; const lookAt: number[] = [];
+    let n = 0; const lookAt: number[] = [];
     const send = async (key: string): Promise<SendResult> => {
-      calls++; t += 300;
+      t += 300;
       const x = rand();
       if (x < mode * 0.3) return { ok: false, retry: true, error: "HTTP 429" };
       if (x < mode * 0.5) { maybe.add(key); return { ok: false, retry: false, unsure: true, error: "timeout" }; }
@@ -71,7 +71,6 @@ describe("whole campaigns with random trouble", () => {
       checkConnection: async () => (rand() < 0.2 ? "down" : "ok"),
     };
     let quiet = 0, rounds = 0, resumes = 0; chaos.on = true;
-    const started = t;
     for (; rounds < 3000; rounds++) {
       let end: "more" | "backoff" | "waiting" | "busy" | "failed" | "done"; let sent = 0;
       try {
