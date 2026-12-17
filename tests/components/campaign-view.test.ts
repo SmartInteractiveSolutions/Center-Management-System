@@ -5,6 +5,7 @@ import { CampaignView, campaignActions, type CampaignViewData } from "@/componen
 import { I18nProvider } from "@/i18n/I18nProvider";
 import ar from "@/i18n/dictionaries/ar.json";
 import en from "@/i18n/dictionaries/en.json";
+import { interpolate } from "@/i18n/interpolate";
 
 // The view imports server actions (database, session); a render test needs none of them.
 vi.mock("server-only", () => ({}));
@@ -51,6 +52,11 @@ const button = (html: string, label: string) => new RegExp(`<button[^>]*>${label
 describe("campaign view", () => {
   const c = ar.client.campaigns;
 
+  it("hides Delete while WhatsApp is still sending a finished campaign's messages", () => {
+    expect(button(render({ status: "done", counts: { ...base.counts, pending: 0, queued: 3 } }), c.delete)).toBe(false);
+    expect(button(render({ status: "done", counts: { ...base.counts, pending: 0, queued: 0 } }), c.delete)).toBe(true);
+  });
+
   it("hides Start without campaigns.add", () => {
     expect(button(render({ status: "draft" }), c.start)).toBe(true);
     expect(button(render({ status: "draft" }, { add: false, edit: true, delete: true }), c.start)).toBe(false);
@@ -79,7 +85,7 @@ describe("campaign view", () => {
     });
     expect(campaignActions("draft", { add: true, edit: true, delete: false }).delete).toBe(false);
     expect(campaignActions("draft", ALL).cancel).toBe(true);
-    expect(button(render({ status: "done" }), c.delete)).toBe(true);
+    expect(button(render({ status: "done", counts: { ...base.counts, queued: 0 } }), c.delete)).toBe(true);
   });
 
   it("shows the counts, the progress, the name and message in <bdi>, and the refresh note while sending", () => {
@@ -91,7 +97,7 @@ describe("campaign view", () => {
     expect(html).toMatch(/<bdi[^>]*>أهلاً يا جماعة<\/bdi>/);
     for (const s of Object.values(c.recipientStatus)) expect(html).toContain(s);
     expect(html).toContain(c.autoRefresh);
-    expect(render({ status: "paused" })).not.toContain(c.autoRefresh);
+    expect(render({ status: "paused", counts: { ...base.counts, queued: 0 } })).not.toContain(c.autoRefresh);
   });
 
   it("says why a campaign paused itself, in both languages; nothing for a pause by hand", () => {
@@ -101,7 +107,7 @@ describe("campaign view", () => {
     for (const reason of reasons) {
       expect(render({ status: "paused", pausedReason: reason })).toContain(c.pauseReasons[reason]);
       expect(render({ status: "paused", pausedReason: reason }, ALL, "en")).toContain(
-        en.client.campaigns.pauseReasons[reason],
+        en.client.campaigns.pauseReasons[reason].replace("'", "&#x27;"),
       );
     }
     expect(c.pauseReasons.whatsappAuth).toBe("واتساب رفض التوكن — خلّي المالك يراجع الاتصال في صفحة الفروع.");
@@ -116,6 +122,21 @@ describe("campaign view", () => {
     for (const status of ["draft", "cancelled"] as const) expect(render({ status }), status).not.toContain(c.resend);
     expect(render({ status: "done" }, { add: true, edit: false, delete: true })).not.toContain(c.resend);
     expect(render({ status: "done", counts: { ...base.counts, failed: 0 } })).not.toContain(c.resend);
+  });
+
+  it("says it only waits for results once everything is handed over, so it doesn't look stuck", () => {
+    const counts = { ...base.counts, pending: 0, sending: 0 };
+    for (const status of ["done", "sending"] as const) {
+      const html = render({ status, counts });
+      expect(html).toContain(interpolate(c.waitingResults, { count: "10" }));
+      expect(html).toContain(c.autoRefresh);
+    }
+    expect(render({ status: "sending" })).not.toContain(c.waitingResults.slice(0, 15));
+    // A cancelled one's skipped numbers never went.
+    expect(render({ status: "cancelled", counts })).not.toContain(c.waitingResults.slice(0, 15));
+    const settled = render({ status: "done", counts: { ...counts, queued: 0 } });
+    expect(settled).not.toContain(c.waitingResults.slice(0, 15));
+    expect(settled).not.toContain(c.autoRefresh);
   });
 
   it("asks apart about the numbers that may have got it, and explains what unconfirmed means", () => {

@@ -10,7 +10,8 @@ import { branchesWithWork, settleWithoutSender } from "./worker";
 
 /**
  * What to do when the branch already has a run:
- * - `start` (a campaign was started or resumed): wake it, so it doesn't sit out a long pause;
+ * - `start` (a campaign was started or resumed): wake it, so it doesn't sit out a long pause, or
+ *   replace it when it belongs to another version of the app;
  * - `nudge` (the open page, every 10 s): nothing; it only looks, which records no event;
  * - `replace` (the nightly job): end it and start a fresh one. A run stays on the deployment it
  *   started on, so this is also what frees a branch whose run was left on a deleted one.
@@ -33,6 +34,22 @@ async function hasRun(token: string): Promise<boolean> {
   }
 }
 
+/**
+ * Whether the branch's run belongs to another version of the app than the live site's own. Only
+ * the live site answers yes (a preview or an old deployment's address never replaces the run),
+ * and only when it can tell: otherwise the run is just woken.
+ */
+async function isOtherVersion(token: string): Promise<boolean> {
+  const current = process.env.VERCEL_DEPLOYMENT_ID;
+  if (!current || process.env.VERCEL_ENV !== "production") return false;
+  try {
+    const of = (await getHookByToken(token)).resumeContext?.deploymentId;
+    return of !== undefined && of !== current;
+  } catch {
+    return false;
+  }
+}
+
 async function kickBranch(centerId: string, mode: KickMode): Promise<void> {
   const token = senderToken(centerId);
   if (mode === "nudge" && (await hasRun(token))) return;
@@ -46,9 +63,10 @@ async function kickBranch(centerId: string, mode: KickMode): Promise<void> {
       owner = err.conflictingRunId;
     }
     if (mode === "nudge") return;
-    if (mode === "replace") {
+    // Never on a nudge: pages left open on two versions would keep replacing each other's run.
+    if (mode === "replace" || (await isOtherVersion(token))) {
       try {
-        if (owner) await getRun(owner).cancel({ cancelReason: "replaced by the nightly job" });
+        if (owner) await getRun(owner).cancel({ cancelReason: "replaced by a fresh run" });
       } catch {
         // It ended by itself meanwhile; if not, the next start is refused again.
       }
@@ -77,6 +95,8 @@ export async function kickWorker(
 ): Promise<void> {
   try {
     if (centerId !== undefined && !isUuid(centerId)) return;
+    // A developer's computer may be on the live database: looking at a page there must not send.
+    if (mode === "nudge" && process.env.NODE_ENV === "development") return;
     const db = deps.db ?? appDb;
     for (const b of await branchesWithWork(db, centerId)) {
       try {

@@ -180,6 +180,65 @@ describe("kickWorker", () => {
     });
   });
 
+  describe("a newer version of the app went live since the branch's run started", () => {
+    beforeEach(async () => {
+      await makeCampaign(fx.miamiId, "sending", [{ status: "pending" }]);
+      vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_new");
+      vi.stubEnv("VERCEL_ENV", "production");
+      h.start.mockRejectedValueOnce(conflict(fx.miamiId, "wrun_old"));
+    });
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("starting or resuming replaces the old run, so the new version sends", async () => {
+      h.getHookByToken.mockResolvedValue({ runId: "wrun_old", resumeContext: { deploymentId: "dpl_old" } });
+      await kickWorker(fx.miamiId, "start", deps());
+      expect(h.getRun).toHaveBeenCalledExactlyOnceWith("wrun_old");
+      expect(h.cancel).toHaveBeenCalledTimes(1);
+      expect(h.start).toHaveBeenCalledTimes(2);
+      expect(h.resumeHook).not.toHaveBeenCalled();
+      expect(errors).not.toHaveBeenCalled();
+    });
+
+    it("only on the live site: a preview or an old address never replaces it", async () => {
+      vi.stubEnv("VERCEL_ENV", "preview");
+      h.getHookByToken.mockResolvedValue({ runId: "wrun_old", resumeContext: { deploymentId: "dpl_old" } });
+      await kickWorker(fx.miamiId, "start", deps());
+      expect(h.cancel).not.toHaveBeenCalled();
+      expect(h.resumeHook).toHaveBeenCalledTimes(1);
+    });
+
+    it("when its version can't be read, the run is woken as before", async () => {
+      h.getHookByToken.mockRejectedValue(new Error("service down"));
+      await kickWorker(fx.miamiId, "start", deps());
+      expect(h.cancel).not.toHaveBeenCalled();
+      expect(h.resumeHook).toHaveBeenCalledTimes(1);
+      expect(errors).not.toHaveBeenCalled();
+    });
+
+    it("a run of this same version is only woken; so is one that doesn't say", async () => {
+      h.getHookByToken.mockResolvedValue({ runId: "wrun_old", resumeContext: { deploymentId: "dpl_new" } });
+      await kickWorker(fx.miamiId, "start", deps());
+      h.start.mockRejectedValueOnce(conflict(fx.miamiId, "wrun_old"));
+      h.getHookByToken.mockResolvedValue({ runId: "wrun_old" });
+      await kickWorker(fx.miamiId, "start", deps());
+      expect(h.cancel).not.toHaveBeenCalled();
+      expect(h.resumeHook).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("opening the page on a developer's computer sends nothing; pressing start there still does", async () => {
+    await makeCampaign(fx.miamiId, "sending", [{ status: "pending" }]);
+    vi.stubEnv("NODE_ENV", "development");
+    try {
+      await kickWorker(fx.miamiId, "nudge", deps());
+      expect(h.start).not.toHaveBeenCalled();
+      await kickWorker(fx.miamiId, "start", deps());
+      expect(h.start).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   describe("the open page's nudge", () => {
     beforeEach(() => makeCampaign(fx.miamiId, "sending", [{ status: "pending" }]));
 

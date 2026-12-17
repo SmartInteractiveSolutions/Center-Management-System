@@ -4,7 +4,7 @@ import { HookConflictError } from "workflow/errors";
 import { db } from "@/db/client";
 import { nextMove, type Slice } from "@/server/campaigns/send-policy";
 import { runSendSlice } from "@/server/campaigns/send-slice";
-import { hasUnsentWork } from "@/server/campaigns/worker";
+import { branchesWithWork, hasUnsentWork } from "@/server/campaigns/worker";
 
 /**
  * A branch's campaign sender, as a Vercel Workflow: it sends slice after slice and sleeps
@@ -22,6 +22,13 @@ import { hasUnsentWork } from "@/server/campaigns/worker";
 /** How long the run waits before it tries its very last step again. */
 const LAST_LOOK_PAUSE_MS = 5 * 60_000;
 
+/**
+ * After this many slices the run hands over to a fresh one, as its history grows with every step.
+ * The fresh one is on the same version of the app: a run moves to a newer version when a campaign
+ * is started or resumed on the live site, or by the nightly job (see `kickWorker`).
+ */
+const MAX_SLICES = 60;
+
 /** The token a branch's run holds; starting a campaign wakes the run through it. */
 export const senderToken = (centerId: string): string => `campaigns:${centerId}`;
 
@@ -35,6 +42,12 @@ async function unsentWork(centerId: string): Promise<boolean> {
   return hasUnsentWork(db, centerId);
 }
 
+/** Whether the branch has anything left to do, results to wait for included. */
+async function workLeft(centerId: string): Promise<boolean> {
+  "use step";
+  return (await branchesWithWork(db, centerId)).some((b) => b.connected);
+}
+
 export async function sendCampaigns(centerId: string): Promise<void> {
   "use workflow";
   const token = senderToken(centerId);
@@ -43,8 +56,9 @@ export async function sendCampaigns(centerId: string): Promise<void> {
   let wake = nextWake();
   /** Pauses since a message was sent: they grow with it. */
   let quiet = 0;
+  let handOver = false;
 
-  for (;;) {
+  for (let slices = 1; ; slices++) {
     let slice: Slice;
     try {
       slice = await sendSlice(centerId);
@@ -55,6 +69,10 @@ export async function sendCampaigns(centerId: string): Promise<void> {
     const move = nextMove(slice, quiet);
     if (!move) break;
     quiet = move.quiet;
+    if (slices >= MAX_SLICES) {
+      handOver = true;
+      break;
+    }
     // A campaign started meanwhile (during the slice too) ends the pause at once.
     if ((await Promise.race([wake, sleep(move.pauseMs)])) === "woken") {
       wake = nextWake();
@@ -67,7 +85,7 @@ export async function sendCampaigns(centerId: string): Promise<void> {
   wakes.dispose();
   for (;;) {
     try {
-      if (!(await unsentWork(centerId))) return;
+      if (!(await (handOver ? workLeft(centerId) : unsentWork(centerId)))) return;
       await start(sendCampaigns, [centerId], { hook: { token } });
       return;
     } catch (err) {

@@ -201,6 +201,7 @@
       "tooManyRecipients": "A campaign takes up to {max} numbers.",
       "campaignState": "The campaign can't do that in its current state. Refresh the page.",
       "campaignFilesGone": "This campaign's files were deleted, so it can't be sent again. Make a new campaign with the failed numbers.",
+      "campaignStillSending": "WhatsApp is still sending this campaign's messages. Delete it once the numbers have their result (15 minutes at most).",
       "resendChanged": "The numbers changed since you opened the page. Check them and try again.",
       "nothingToResend": "There are no failed numbers to send to. Refresh the page.",
       "whatsAppSendFailed": "WhatsApp refused the message: {message}",
@@ -1041,7 +1042,7 @@
       "recipientStatus": {
         "pending": "Waiting",
         "sending": "Sending",
-        "queued": "In queue",
+        "queued": "Awaiting WhatsApp",
         "sent": "Sent",
         "unconfirmed": "Not confirmed",
         "failed": "Failed",
@@ -1171,16 +1172,25 @@
       "resendFilesGone": "The campaign's files were deleted, so it can't be sent again to the failed numbers. Make a new campaign with them.",
       "deleteTitle": "Delete this campaign?",
       "deleteBody": "The campaign and all its numbers are erased.",
-      "autoRefresh": "This page refreshes itself every 10 seconds while the campaign is sending.",
+      "autoRefresh": "This page refreshes itself every 10 seconds.",
+      "waitingResults": "Every message went to WhatsApp. Waiting for its answer on this many numbers: {count}. It can take up to 15 minutes; there is nothing you need to do.",
       "pauseReasons": {
         "whatsappAuth": "WhatsApp refused the token — ask the owner to check the connection on the Branches page.",
         "notConnected": "This branch is no longer connected to WhatsApp — connect it on the Branches page, then resume.",
         "branchDeleted": "The campaign stopped because its branch was deleted — if you restore the branch, resume it here.",
-        "repeatedRefusals": "5 numbers in a row failed on WhatsApp — check the failed numbers before you resume."
+        "repeatedRefusals": "5 numbers in a row failed on WhatsApp — check that the branch's phone is on and online, and look at the failed numbers, before you resume."
       },
       "recipientsTitle": "Numbers",
       "filterLabel": "Filter the numbers by status",
       "filterAll": "All",
+      "results": {
+        "download": "Download these numbers (Excel)",
+        "hint": "The file holds each name, number and result. You can upload it as it is into a new campaign.",
+        "sheet": "Results",
+        "result": "Result",
+        "reason": "Reason",
+        "time": "Delivered at"
+      },
       "colMobile": "Mobile",
       "colName": "Name",
       "colStatus": "Status",

@@ -32,6 +32,7 @@ import {
   getCampaign,
   listCampaigns,
   nudgeCampaign,
+  nudgeSending,
   pauseCampaign,
   resendFailed,
   sendTestMessage,
@@ -580,6 +581,19 @@ describe("the campaign's states", () => {
     expect((await logs()).filter((l) => l.action === "campaign.delete")).toHaveLength(3);
   });
 
+  it("delete: never a done campaign whose messages WhatsApp is still sending; once they have their result it may go", async () => {
+    const deleter = await staff("deleter2", ["campaigns.view", "campaigns.delete"]);
+    const { id } = await make();
+    await setStatus(id, "done");
+    const [one] = await fx.db.select().from(campaignRecipients).where(eq(campaignRecipients.campaignId, id)).limit(1);
+    await fx.db.update(campaignRecipients).set({ status: "queued", queuedAt: new Date() }).where(eq(campaignRecipients.id, one.id));
+    expect(await codeOf(deleteCampaign(fx.db, deleter, miami, id))).toBe("campaignStillSending");
+    expect(await statusOf(id)).toBe("done");
+    await fx.db.update(campaignRecipients).set({ status: "sent" }).where(eq(campaignRecipients.id, one.id));
+    await deleteCampaign(fx.db, deleter, miami, id);
+    expect(await statusOf(id)).toBeUndefined();
+  });
+
   it("every write on another branch's campaign is not found", async () => {
     const { id } = await make();
     const seoufManager = await makeActor(fx, { role: "manager", center: "seouf", username: "smgr2" });
@@ -608,6 +622,27 @@ describe("the campaign's states", () => {
       "campaign.start",
     ]);
     for (const l of log) expect(l).toMatchObject({ entity: "campaign", entityId: id, centerId: fx.miamiId, userId: manager.userId });
+  });
+
+  it("the list wakes each branch that is sending, once", async () => {
+    const [a, b] = [await make(), await make()];
+    nudgeSending(await listCampaigns(fx.db, staffView, miami));
+    expect(h.afters).toHaveLength(0);
+    for (const { id } of [a, b]) await setStatus(id, "sending");
+    nudgeSending(await listCampaigns(fx.db, staffView, miami));
+    expect(h.afters).toHaveLength(1);
+    await h.afters[0]();
+    expect(h.kicks).toEqual([[fx.miamiId, "nudge"]]);
+  });
+
+  it("the nudge also wakes the worker for a finished campaign whose results are still to come", async () => {
+    const { id } = await make();
+    await setStatus(id, "done");
+    await nudgeCampaign(fx.db, staffView, miami, id);
+    expect(h.afters).toHaveLength(0);
+    await fx.db.update(campaignRecipients).set({ status: "queued", queuedAt: new Date() }).where(eq(campaignRecipients.campaignId, id));
+    await nudgeCampaign(fx.db, staffView, miami, id);
+    expect(h.afters).toHaveLength(1);
   });
 
   it("the nudge wakes the worker only while sending", async () => {
