@@ -478,9 +478,10 @@ export async function startCampaign(db: Db, actor: Actor, scope: CenterScope, id
  * (paused or done before), so whoever was still waiting gets it too. By default only the numbers
  * WhatsApp refused; with `unclear`, only those that may have got some of it, which a person chooses
  * knowing they may get it twice: `expected` is how many the person was shown, and any other number
- * is refused, as more may have been given up since. One with no result waits a day first. A number cut short between its messages carries on from the one
- * that failed; one that was handed them all gets them all again. Refused once the campaign's files
- * are deleted. Returns how many numbers. Needs edit.
+ * is refused, as more may have been given up since. One with no result waits a day first. A number
+ * cut short between its messages carries on from the one that failed; one that was handed them all
+ * gets them all again. Refused once the campaign's files are deleted. Returns how many numbers.
+ * Needs edit.
  */
 export async function resendFailed(
   db: Db,
@@ -608,8 +609,8 @@ export async function deleteCampaign(db: Db, actor: Actor, scope: CenterScope, i
 }
 
 /**
- * The campaign page's nudge: when the campaign is sending, the worker is woken after the
- * response. Read-only; needs view.
+ * The campaign page's nudge: when the campaign is sending, or still waits for results, the worker
+ * is woken after the response. Read-only; needs view.
  */
 export async function nudgeCampaign(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<void> {
   requirePermission(actor, "campaigns.view");
@@ -619,7 +620,16 @@ export async function nudgeCampaign(db: Db, actor: Actor, scope: CenterScope, id
     .from(campaigns)
     .where(and(eq(campaigns.id, id), centerFilter(campaigns.centerId, scope)));
   if (!row) throw new NotFoundError();
-  if (row.status === "sending") kickAfterResponse(row.centerId, "nudge");
+  const waiting =
+    row.status !== "sending" &&
+    (await db.$count(campaignRecipients, and(eq(campaignRecipients.campaignId, id), eq(campaignRecipients.status, "queued")))) > 0;
+  if (row.status === "sending" || waiting) kickAfterResponse(row.centerId, "nudge");
+}
+
+/** The campaigns list's nudge: the worker of each branch that is sending is woken after the response. */
+export function nudgeSending(rows: Pick<CampaignSummary, "centerId" | "status">[]): void {
+  const branches = new Set(rows.filter((r) => r.status === "sending").map((r) => r.centerId));
+  for (const centerId of branches) kickAfterResponse(centerId, "nudge");
 }
 
 /** The WhatsApp messages the branch handed over in the last 60 seconds (campaign parts and tests). */

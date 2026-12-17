@@ -66,7 +66,7 @@ export function campaignActions(status: CampaignStatus, rights: CampaignRights) 
 /**
  * One campaign: its state (and, when it paused itself, why), counts, a progress bar, the
  * message and attachment, and the buttons its state and the viewer's rights allow. While it is
- * sending, the page refreshes every 10 seconds and nudges the worker.
+ * sending or waits for results, the page refreshes every 10 seconds and nudges the worker.
  */
 export function CampaignView({ campaign, rights }: { campaign: CampaignViewData; rights: CampaignRights }) {
   const { t, locale } = useI18n();
@@ -75,8 +75,11 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
   const [pending, start] = useTransition();
   const { id, status } = campaign;
 
+  const { pending: toSend, sending: inSend, queued } = campaign.counts;
+  const live = status === "sending" || queued > 0;
+
   useEffect(() => {
-    if (status !== "sending") return;
+    if (!live) return;
     // The worker keeps going on its own; this only wakes it if it stalled.
     void nudgeCampaignAction(id);
     const timer = setInterval(() => {
@@ -84,7 +87,7 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
       void nudgeCampaignAction(id);
     }, REFRESH_MS);
     return () => clearInterval(timer);
-  }, [id, status, router]);
+  }, [id, live, router]);
 
   const run = (action: (id: string) => Promise<ActionResult>, done: string, after?: () => void) =>
     start(async () => {
@@ -181,7 +184,12 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
             </>
           )}
         </dl>
-        {status === "sending" && <p className="text-xs text-muted-foreground">{c.autoRefresh}</p>}
+        {queued > 0 && toSend + inSend === 0 && (
+          <p role="status" className="rounded-lg bg-muted/50 px-3 py-2 text-sm">
+            {interpolate(c.waitingResults, { count: formatNumber(queued, locale) })}
+          </p>
+        )}
+        {live && <p className="text-xs text-muted-foreground">{c.autoRefresh}</p>}
 
         {hasFailed && filesGone && <p className="text-sm text-muted-foreground">{c.resendFilesGone}</p>}
 

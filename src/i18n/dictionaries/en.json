@@ -1041,7 +1041,7 @@
       "recipientStatus": {
         "pending": "Waiting",
         "sending": "Sending",
-        "queued": "In queue",
+        "queued": "Awaiting WhatsApp",
         "sent": "Sent",
         "unconfirmed": "Not confirmed",
         "failed": "Failed",
@@ -1171,12 +1171,13 @@
       "resendFilesGone": "The campaign's files were deleted, so it can't be sent again to the failed numbers. Make a new campaign with them.",
       "deleteTitle": "Delete this campaign?",
       "deleteBody": "The campaign and all its numbers are erased.",
-      "autoRefresh": "This page refreshes itself every 10 seconds while the campaign is sending.",
+      "autoRefresh": "This page refreshes itself every 10 seconds.",
+      "waitingResults": "Every message went to WhatsApp. Waiting for its answer on this many numbers: {count}. It can take up to 15 minutes; there is nothing you need to do.",
       "pauseReasons": {
         "whatsappAuth": "WhatsApp refused the token — ask the owner to check the connection on the Branches page.",
         "notConnected": "This branch is no longer connected to WhatsApp — connect it on the Branches page, then resume.",
         "branchDeleted": "The campaign stopped because its branch was deleted — if you restore the branch, resume it here.",
-        "repeatedRefusals": "5 numbers in a row failed on WhatsApp — check the failed numbers before you resume."
+        "repeatedRefusals": "5 numbers in a row failed on WhatsApp — check that the branch's phone is on and online, and look at the failed numbers, before you resume."
       },
       "recipientsTitle": "Numbers",
       "filterLabel": "Filter the numbers by status",

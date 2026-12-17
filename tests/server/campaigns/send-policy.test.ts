@@ -17,7 +17,7 @@ function pauses(end: Exclude<SliceEnd, "done">, n: number, sent = 0): number[] {
   return out;
 }
 
-const GROWING = [...Array(20).fill(30 * SEC), ...Array(12).fill(5 * MIN), ...Array(8).fill(15 * MIN)];
+const GROWING = [...Array(30).fill(30 * SEC), ...Array(12).fill(5 * MIN), ...Array(8).fill(15 * MIN)];
 
 describe("nextMove", () => {
   it("stops only when nothing is left", () => {
@@ -35,24 +35,24 @@ describe("nextMove", () => {
     expect(nextMove({ end: "busy", sent: 0 }, 3)).toEqual({ pauseMs: 30 * SEC, quiet: 3 });
   });
 
-  it("waits for results with growing pauses: 30 s for 10 minutes, 5 min for an hour, then 15 min", () => {
-    expect(pauses("waiting", 40)).toEqual(GROWING);
+  it("waits for results with growing pauses: 30 s for 15 minutes, 5 min for an hour, then 15 min", () => {
+    expect(pauses("waiting", 50)).toEqual(GROWING);
   });
 
-  it("looks at most about 125 times in a day", () => {
+  it("looks at most about 135 times in a day", () => {
     let spent = 0;
     const rounds = pauses("waiting", 500).findIndex((ms) => (spent += ms) >= 24 * HOUR) + 1;
     expect(rounds).toBeGreaterThan(100);
-    expect(rounds).toBeLessThanOrEqual(125);
+    expect(rounds).toBeLessThanOrEqual(135);
   });
 
   it("backs off 30 s each time while messages still get through, longer when none do", () => {
     expect(pauses("backoff", 40, 5)).toEqual(Array(40).fill(30 * SEC));
-    expect(pauses("backoff", 40)).toEqual(GROWING);
+    expect(pauses("backoff", 50)).toEqual(GROWING);
   });
 
   it("after a failure tries again in 5 s, twice, then with the growing pauses: an outage never ends a run", () => {
-    expect(pauses("failed", 40)).toEqual([5 * SEC, 5 * SEC, ...GROWING.slice(2)]);
+    expect(pauses("failed", 50)).toEqual([5 * SEC, 5 * SEC, ...GROWING.slice(2)]);
   });
 
   it("a slice that sent something before failing starts the count again", () => {

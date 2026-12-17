@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   log: [] as string[],
   slices: [] as unknown[],
   unsent: [] as (boolean | Error)[],
+  work: [] as { centerId: string; connected: boolean }[],
   /** Called with each sleep's length; `"hang"` leaves it sleeping (something else must wake it). */
   onSleep: (() => undefined) as (ms: number) => "hang" | undefined,
   wakes: [] as unknown[],
@@ -27,6 +28,10 @@ vi.mock("@/server/campaigns/send-slice", () => ({
   },
 }));
 vi.mock("@/server/campaigns/worker", () => ({
+  branchesWithWork: async () => {
+    h.log.push("check work");
+    return h.work;
+  },
   hasUnsentWork: async () => {
     h.log.push("check");
     const next = h.unsent.shift() ?? false;
@@ -70,6 +75,7 @@ beforeEach(() => {
   h.log.length = 0;
   h.slices = [];
   h.unsent = [];
+  h.work = [];
   h.wakes = [];
   h.waiting = null;
   h.token = null;
@@ -79,10 +85,32 @@ beforeEach(() => {
 
 describe("sendCampaigns", () => {
   it("sends slice after slice until nothing is left, however long it takes", async () => {
-    h.slices = [...Array(60).fill(slice("more")), slice("done")];
+    h.slices = [...Array(50).fill(slice("more")), slice("done")];
     await sendCampaigns(CENTER);
-    expect(h.log.filter((l) => l === `slice ${CENTER}`)).toHaveLength(61);
-    expect(h.log.filter((l) => l === "sleep 4")).toHaveLength(60);
+    expect(h.log.filter((l) => l === `slice ${CENTER}`)).toHaveLength(51);
+    expect(h.log.filter((l) => l === "sleep 4")).toHaveLength(50);
+    expect(h.start).not.toHaveBeenCalled();
+  });
+
+  it("a long campaign is handed to a fresh run of the newest version after 60 slices, even with only results to wait for", async () => {
+    for (const end of ["more", "waiting"]) {
+      h.log.length = 0;
+      h.start.mockClear();
+      h.slices = Array(100).fill(slice(end));
+      h.work = [{ centerId: CENTER, connected: true }];
+      await sendCampaigns(CENTER);
+      expect(h.log.filter((l) => l.startsWith("slice"))).toHaveLength(60);
+      expect(h.log.slice(-2)).toEqual(["release", "check work"]);
+      expect(h.start).toHaveBeenCalledExactlyOnceWith(sendCampaigns, [CENTER], {
+        hook: { token: senderToken(CENTER) },
+        deploymentId: "latest",
+      });
+    }
+  });
+
+  it("hands over nothing when the work is gone by then", async () => {
+    h.slices = Array(60).fill(slice("more"));
+    await sendCampaigns(CENTER);
     expect(h.start).not.toHaveBeenCalled();
   });
 
@@ -94,14 +122,14 @@ describe("sendCampaigns", () => {
   });
 
   it("pauses by the rules: a backoff, then results, with the waits counted across slices", async () => {
-    h.slices = [slice("backoff", 2), ...Array(20).fill(slice("waiting")), slice("done")];
+    h.slices = [slice("backoff", 2), ...Array(30).fill(slice("waiting")), slice("done")];
     await sendCampaigns(CENTER);
     const sleeps = h.log.filter((l) => l.startsWith("sleep"));
-    expect(sleeps).toEqual([...Array(20).fill("sleep 30"), "sleep 300"]);
+    expect(sleeps).toEqual([...Array(30).fill("sleep 30"), "sleep 300"]);
   });
 
   it("a campaign started during a long wait is sent at once, and the waits start short again", async () => {
-    h.slices = [...Array(33).fill(slice("waiting")), slice("waiting"), slice("done")];
+    h.slices = [...Array(43).fill(slice("waiting")), slice("waiting"), slice("done")];
     h.onSleep = (ms) => {
       if (ms !== 15 * 60_000) return undefined;
       queueMicrotask(wake);
@@ -164,6 +192,7 @@ describe("sendCampaigns", () => {
     await sendCampaigns(CENTER);
     expect(h.start).toHaveBeenCalledExactlyOnceWith(sendCampaigns, [CENTER], {
       hook: { token: senderToken(CENTER) },
+      deploymentId: "latest",
     });
 
     h.slices = [slice("done")];
@@ -173,7 +202,7 @@ describe("sendCampaigns", () => {
   });
 
   it("an outage never ends the run: it keeps trying, with longer pauses, until the work is done", async () => {
-    h.slices = [...Array(25).fill(slice("failed")), slice("more", 5), slice("done")];
+    h.slices = [...Array(35).fill(slice("failed")), slice("more", 5), slice("done")];
     await sendCampaigns(CENTER);
     const sleeps = h.log.filter((l) => l.startsWith("sleep"));
     expect(sleeps.slice(0, 3)).toEqual(["sleep 5", "sleep 5", "sleep 30"]);
@@ -183,10 +212,20 @@ describe("sendCampaigns", () => {
   it("when the last look or the new run's start fails, tries again after 5 min instead of losing the campaign", async () => {
     h.slices = [slice("done")];
     h.unsent = [new Error("database down"), true, true];
-    h.start.mockRejectedValueOnce(new Error("service down"));
+    h.start.mockRejectedValueOnce(new Error("service down")).mockRejectedValueOnce(new Error("service down"));
     await sendCampaigns(CENTER);
     expect(h.log.slice(-6)).toEqual(["release", "check", "sleep 300", "check", "sleep 300", "check"]);
+    expect(h.start).toHaveBeenCalledTimes(3);
+  });
+
+  it("when the newest version can't be reached, the fresh run starts on this one at once", async () => {
+    h.slices = [slice("done")];
+    h.unsent = [true];
+    h.start.mockRejectedValueOnce(new Error("no newest version"));
+    await sendCampaigns(CENTER);
     expect(h.start).toHaveBeenCalledTimes(2);
+    expect(h.start).toHaveBeenLastCalledWith(sendCampaigns, [CENTER], { hook: { token: senderToken(CENTER) } });
+    expect(h.log).not.toContain("sleep 300");
   });
 
   it("a step that was lost for good (its function died on every try) counts as a failure", async () => {

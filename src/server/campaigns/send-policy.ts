@@ -33,13 +33,13 @@ const FAILURE_PAUSE_MS = 5 * SECOND;
 const QUICK_FAILURES = 2;
 
 /**
- * 30 s for the first 10 minutes, 5 min for the next hour, then 15 min. Sleeping costs no
+ * 30 s for the first 15 minutes (as long as a result is waited for), 5 min for the next hour, then 15 min. Sleeping costs no
  * function time, so waiting for results and outages never end a run. A message with no result
- * is failed by the worker after half an hour, and that ends the wait.
+ * is given up by the worker by then, and that ends the wait.
  */
 function growingPause(quiet: number): number {
-  if (quiet <= 20) return LONG_PAUSE_MS;
-  if (quiet <= 32) return 5 * MINUTE;
+  if (quiet <= 30) return LONG_PAUSE_MS;
+  if (quiet <= 42) return 5 * MINUTE;
   return 15 * MINUTE;
 }
 

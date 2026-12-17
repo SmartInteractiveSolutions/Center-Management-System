@@ -100,7 +100,7 @@ export function RecipientsTable({
                     <Badge variant={STATUS_VARIANT[r.status]}>{t.recipientStatus[r.status]}</Badge>
                   </TableCell>
                   <TableCell className="max-w-72 whitespace-normal text-sm text-muted-foreground">
-                    {(r.status === "failed" || r.status === "unconfirmed") && r.error ? <bdi>{r.error}</bdi> : null}
+                    {(r.status === "failed" || r.status === "unconfirmed" || r.status === "queued") && r.error ? <bdi>{r.error}</bdi> : null}
                   </TableCell>
                   <TableCell className="text-sm text-muted-foreground">
                     {r.sentAt ? formatDate(r.sentAt, locale) : null}
