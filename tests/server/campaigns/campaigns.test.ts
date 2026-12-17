@@ -368,7 +368,7 @@ describe("reading campaigns", () => {
 
     const list = await listCampaigns(fx.db, staffView, miami);
     expect(list.map((c) => c.name)).toEqual(["second", "first"]);
-    expect(list[0].counts).toEqual({ pending: 1, sending: 0, queued: 0, sent: 1, failed: 0, skipped: 0 });
+    expect(list[0].counts).toEqual({ pending: 1, sending: 0, queued: 0, sent: 1, unconfirmed: 0, failed: 0, skipped: 0 });
     expect(list[0].total).toBe(2);
     expect((await listCampaigns(fx.db, owner, all)).map((c) => c.name).sort()).toEqual(["first", "second", "seouf"]);
     await expect(listCampaigns(fx.db, await staff("nope", ["students.view"]), miami)).rejects.toBeInstanceOf(ForbiddenError);
@@ -673,15 +673,15 @@ describe("resendFailed", () => {
     expect((await logs()).find((l) => l.action === "campaign.resend")?.details).toMatchObject({ numbers: 1, unclear: false });
   });
 
-  it("also sends to the numbers with no clear answer, only when asked", async () => {
+  it("sends to the numbers with no clear answer only when asked, and then only to them", async () => {
     const id = await sentCampaign([
       failed("number does not exist"),
       failed(NO_RESULT),
       failed(unsureError("timed out", 0, 1), { partsSent: 0 }),
       failed(interruptedError(0, 1), { partsSent: 0 }),
     ]);
-    expect(await resendFailed(fx.db, manager, miami, id, { unclear: true })).toEqual({ count: 4 });
-    expect((await rowsOf(id)).every((r) => r.status === "pending")).toBe(true);
+    expect(await resendFailed(fx.db, manager, miami, id, { unclear: true })).toEqual({ count: 3 });
+    expect((await rowsOf(id)).map((r) => r.status)).toEqual(["failed", "pending", "pending", "pending"]);
   });
 
   it("a number stopped between its messages carries on from the one that failed", async () => {
@@ -710,8 +710,33 @@ describe("resendFailed", () => {
   it("counts the failed numbers with no clear answer, for the question on the page", async () => {
     const id = await sentCampaign([failed("number does not exist"), failed(NO_RESULT), failed(interruptedError(0, 1)), { status: "sent" }]);
     const c = await getCampaign(fx.db, manager, miami, id);
-    expect(c.counts.failed).toBe(3);
+    expect(c.counts).toMatchObject({ failed: 1, unconfirmed: 2, sent: 1 });
     expect(c.failedUnclear).toBe(2);
+  });
+
+  it("shows those that may have arrived as unconfirmed, apart from the refused: counts, rows and filter", async () => {
+    const id = await sentCampaign([
+      failed("number does not exist"),
+      failed(`${NO_RESULT} (Instance is offline)`),
+      failed(interruptedError(0, 1)),
+      { status: "sent" },
+    ]);
+    const c = await getCampaign(fx.db, manager, miami, id);
+    expect(c.total).toBe(4);
+    expect(c.recipients.map((r) => r.status)).toEqual(["failed", "unconfirmed", "unconfirmed", "sent"]);
+    const only = async (status: "failed" | "unconfirmed") =>
+      (await getCampaign(fx.db, manager, miami, id, { status })).recipients.map((r) => r.mobile);
+    expect(await only("failed")).toEqual([PHONES[0]]);
+    expect(await only("unconfirmed")).toEqual([PHONES[1], PHONES[2]]);
+    const [inList] = await listCampaigns(fx.db, manager, miami);
+    expect(inList.counts).toMatchObject({ failed: 1, unconfirmed: 2, sent: 1 });
+  });
+
+  it("a number refused after it was handed all its messages is still shown as failed", async () => {
+    const id = await sentCampaign([failed("could not resolve this recipient", { partsSent: 2 })], { attachments: TWO });
+    const c = await getCampaign(fx.db, manager, miami, id);
+    expect(c.counts).toMatchObject({ failed: 1, unconfirmed: 0 });
+    expect(c.failedUnclear).toBe(1);
   });
 
   it("works while sending and while paused (it carries on); never on a draft or a cancelled campaign", async () => {

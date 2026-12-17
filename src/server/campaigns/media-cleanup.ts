@@ -4,6 +4,7 @@ import { and, asc, eq, inArray, like, ne, sql } from "drizzle-orm";
 import { campaignAttachments, campaignRecipients, campaigns } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { MEDIA_FOLDER } from "@/lib/campaigns/media";
+import { NO_RESULT } from "@/lib/campaigns/parts";
 import { logServerError } from "../log";
 
 /**
@@ -25,6 +26,8 @@ export type MediaStore = {
 const UNUSED_KEEP_MS = 24 * 60 * 60 * 1000;
 /** A done campaign with failed numbers keeps its files this long, so it can be sent to them again. */
 const RESEND_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+/** A message with no result may still wait at Hypersender, which then needs its files: kept this long. */
+const FETCH_MS = 24 * 60 * 60 * 1000;
 const DELETE_CHUNK = 100;
 const CALL_TIMEOUT_MS = 5_000;
 
@@ -51,12 +54,18 @@ const anyRecipient = (statuses: string) => sql`EXISTS (
 )`;
 
 /**
- * Done or cancelled, with every message's result in (WhatsApp has fetched what it needs), and no
- * failed numbers it could still be sent to again.
+ * Done or cancelled, with every message's result in, or given up a day after it was handed over
+ * (WhatsApp has fetched what it needs), and no failed numbers it could still be sent to again.
  */
 const overSql = (now: Date) => sql`(
   ${campaigns.status} IN ('done', 'cancelled')
   AND NOT ${anyRecipient("'sending', 'queued'")}
+  AND NOT EXISTS (
+    SELECT 1 FROM ${campaignRecipients}
+    WHERE ${campaignRecipients.campaignId} = ${campaigns.id} AND ${campaignRecipients.status} = 'failed'
+      AND ${campaignRecipients.error} LIKE ${`${NO_RESULT}%`}
+      AND ${campaignRecipients.queuedAt} > ${new Date(now.getTime() - FETCH_MS).toISOString()}::timestamptz
+  )
   AND NOT (
     ${campaigns.status} = 'done'
     AND coalesce(${campaigns.finishedAt} > ${new Date(now.getTime() - RESEND_KEEP_MS).toISOString()}::timestamptz, false)

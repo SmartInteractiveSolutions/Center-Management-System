@@ -110,7 +110,7 @@ export const campaigns = pgTable(
 /**
  * One number of a campaign and how its message went. `position` is its place in the uploaded
  * list (sending follows it); `queued_at` is when it was handed to WhatsApp (the pace and the
- * 24-hour give-up read it); `sent_at` is when WhatsApp reported it sent; `last_checked_at` is
+ * give-up of one with no result read it); `sent_at` is when WhatsApp reported it sent; `last_checked_at` is
  * the last result lookup (the least recently checked are looked up first).
  */
 export const campaignRecipients = pgTable(

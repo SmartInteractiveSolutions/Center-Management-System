@@ -339,18 +339,73 @@ describe("runWorkerBatch: sending", () => {
     expect((await campaignRow(id)).status).toBe("sending");
   });
 
-  it("looks up the least recently checked first", async () => {
+  it("looks up those never checked first, the newest of them first but not one only just sent; then the least recently checked", async () => {
     await makeCampaign({
       recipients: [
-        { mobile: mobile(1), queuedUuid: "checked-late", ...queuedAgo(HOUR), lastCheckedAt: new Date(T0 - 1_000) },
-        { mobile: mobile(2), queuedUuid: "never", ...queuedAgo(60_000) },
-        { mobile: mobile(3), queuedUuid: "checked-early", ...queuedAgo(30_000), lastCheckedAt: new Date(T0 - 50_000) },
+        { mobile: mobile(1), queuedUuid: "checked-late", ...queuedAgo(10 * 60_000), lastCheckedAt: new Date(T0 - 2 * 60_000) },
+        { mobile: mobile(2), queuedUuid: "checked-early", ...queuedAgo(9 * 60_000), lastCheckedAt: new Date(T0 - 3 * 60_000) },
+        { mobile: mobile(3), queuedUuid: "never-old", ...queuedAgo(11 * 60_000) },
+        { mobile: mobile(4), queuedUuid: "never-new", ...queuedAgo(60_000) },
+        { mobile: mobile(5), queuedUuid: "just-sent", ...queuedAgo(5_000) },
       ],
     });
     const c = clock();
     const f = fakeSender(c);
     await run(c, f.sender);
-    expect(f.lookups).toEqual(["never", "checked-early", "checked-late"]);
+    expect(f.lookups).toEqual(["never-new", "never-old", "checked-early"]);
+    c.advance(60_000);
+    await run(c, f.sender);
+    expect(f.lookups.slice(3)).toEqual(["just-sent", "checked-late", "never-new"]);
+  });
+
+  it("asks for at most 3 results in any minute, across batches, and never for one twice in a minute", async () => {
+    await makeCampaign({
+      recipients: Array.from({ length: 10 }, (_, i) => ({ mobile: mobile(i + 1), queuedUuid: `r${i}`, ...queuedAgo(60_000) })),
+    });
+    const c = clock();
+    const at: number[] = [];
+    const f = fakeSender(c, { defaultResult: { state: "sent" } });
+    const { queuedResult } = f.sender.client;
+    f.sender.client.queuedResult = async (uuid) => {
+      at.push(c.t);
+      return queuedResult(uuid);
+    };
+    for (let i = 0; i < 12; i++) {
+      await run(c, f.sender);
+      c.advance(20_000);
+    }
+    expect(new Set(f.lookups).size).toBe(10);
+    expect(f.lookups).toHaveLength(10);
+    for (const t of at) expect(at.filter((x) => x > t - 60_000 && x <= t).length).toBeLessThanOrEqual(3);
+  });
+
+  it("doesn't ask again within a minute about the only number left", async () => {
+    await makeCampaign({ recipients: [{ mobile: mobile(1), queuedUuid: "one", ...queuedAgo(60_000) }] });
+    const c = clock();
+    const f = fakeSender(c);
+    await run(c, f.sender);
+    c.advance(30_000);
+    await run(c, f.sender);
+    expect(f.lookups).toHaveLength(1);
+    c.advance(31_000);
+    await run(c, f.sender);
+    expect(f.lookups).toHaveLength(2);
+  });
+
+  it("a rate-limited lookup stops the lookups, leaves the number unchecked, and sending goes on", async () => {
+    const id = await makeCampaign({
+      recipients: [
+        { mobile: mobile(1), queuedUuid: "a", ...queuedAgo(60_000) },
+        { mobile: mobile(2), queuedUuid: "b", ...queuedAgo(60_000) },
+        { mobile: mobile(3) },
+      ],
+    });
+    const c = clock();
+    const f = fakeSender(c, { defaultResult: { state: "limited" } });
+    expect(await run(c, f.sender)).toMatchObject({ sent: 1, backoff: false });
+    expect(f.lookups).toHaveLength(1);
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "queued", lastCheckedAt: null });
+    expect(await recipient(id, mobile(2))).toMatchObject({ status: "queued", lastCheckedAt: null });
   });
 
   it("sends an attachment to the right endpoint with the personalized caption", async () => {
@@ -839,26 +894,47 @@ describe("runWorkerBatch: nothing left to send", () => {
 });
 
 describe("runWorkerBatch: queued lookups that find nothing", () => {
-  it("a 404 lookup leaves the number queued; after 24 hours it fails with no result", async () => {
-    const id = await makeCampaign({ recipients: [{ mobile: mobile(1), queuedUuid: "q-404", ...queuedAgo(HOUR) }] });
+  it("a 404 lookup leaves the number queued; after 30 minutes it is given up with no result", async () => {
+    const id = await makeCampaign({ recipients: [{ mobile: mobile(1), queuedUuid: "q-404", ...queuedAgo(10 * 60_000) }] });
     const c = clock();
     const first = realSender([json(404, { message: "Not found." })]);
     expect(await run(c, first.sender)).toMatchObject({ sent: 0, more: true, onlyQueued: true });
     expect(first.urls).toEqual([`https://app.hypersender.com/api/whatsapp/v2/${INSTANCE}/queued-requests/q-404`]);
     expect(await recipient(id, mobile(1))).toMatchObject({ status: "queued", error: null });
 
-    c.advance(23 * HOUR + 1);
+    c.advance(20 * 60_000 + 1);
     const second = realSender([json(404, { message: "Not found." })]);
     await run(c, second.sender);
     expect(await recipient(id, mobile(1))).toMatchObject({ status: "failed", error: NO_RESULT });
     expect((await campaignRow(id)).status).toBe("done");
   });
 
-  it("a request still processing after 24 hours fails too", async () => {
-    const id = await makeCampaign({ recipients: [{ mobile: mobile(1), queuedUuid: "q-slow", ...queuedAgo(25 * HOUR) }] });
+  it("past 30 minutes a number is given up without asking: the result is no longer kept", async () => {
+    const id = await makeCampaign({ recipients: [{ mobile: mobile(1), queuedUuid: "q-slow", ...queuedAgo(31 * 60_000) }] });
     const c = clock();
-    await run(c, fakeSender(c).sender);
+    const f = fakeSender(c);
+    await run(c, f.sender);
+    expect(f.lookups).toEqual([]);
     expect(await recipient(id, mobile(1))).toMatchObject({ status: "failed", error: NO_RESULT });
+    expect((await campaignRow(id)).status).toBe("done");
+  });
+
+  it("keeps the reason of a Hypersender error: shown if the number is given up, gone if it is sent after all", async () => {
+    const id = await makeCampaign({
+      recipients: [
+        { mobile: mobile(1), queuedUuid: "a", ...queuedAgo(60_000) },
+        { mobile: mobile(2), queuedUuid: "b", ...queuedAgo(60_000) },
+      ],
+    });
+    const c = clock();
+    await run(c, fakeSender(c, { defaultResult: { state: "retry", error: "Instance is offline" } }).sender);
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "queued" });
+    c.advance(2 * 60_000);
+    await run(c, fakeSender(c, { results: { a: { state: "sent" } } }).sender);
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "sent", error: null });
+    c.advance(30 * 60_000);
+    await run(c, fakeSender(c).sender);
+    expect(await recipient(id, mobile(2))).toMatchObject({ status: "failed", error: `${NO_RESULT} (Instance is offline)` });
   });
 });
 
@@ -910,12 +986,12 @@ describe("runWorkerBatch: lost or refused connection", () => {
     expect(logs[0]).toMatchObject({ entityId: id, details: { reason: "notConnected" } });
   });
 
-  it("without a sender, still gives up a day-old queued number and an interrupted send", async () => {
+  it("without a sender, still gives up an old queued number and an interrupted send", async () => {
     const id = await makeCampaign({
       status: "paused",
       recipients: [
         { mobile: mobile(1), queuedUuid: "old", ...queuedAgo(25 * HOUR) },
-        { mobile: mobile(2), queuedUuid: "new", ...queuedAgo(HOUR) },
+        { mobile: mobile(2), queuedUuid: "new", ...queuedAgo(10 * 60_000) },
         { mobile: mobile(3), status: "sending", queuedAt: new Date(T0 - 5 * 60_000) },
       ],
     });

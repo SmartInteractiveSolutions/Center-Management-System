@@ -41,6 +41,9 @@ export function CampaignsList({
               <span>
                 {interpolate(t.progress, { sent: formatNumber(c.counts.sent, locale), total: formatNumber(c.total, locale) })}
               </span>
+              {c.counts.unconfirmed > 0 && (
+                <span>{interpolate(t.unconfirmedCount, { count: formatNumber(c.counts.unconfirmed, locale) })}</span>
+              )}
               {c.counts.failed > 0 && (
                 <span className="text-destructive">
                   {interpolate(t.failedCount, { count: formatNumber(c.counts.failed, locale) })}
