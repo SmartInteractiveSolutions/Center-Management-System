@@ -77,6 +77,7 @@ async function Campaign({ params, searchParams }: Pick<Props, "params" | "search
           startedAt: campaign.startedAt,
           finishedAt: campaign.finishedAt,
           pausedReason: campaign.pausedReason,
+          failedUnclear: campaign.failedUnclear,
         }}
         rights={{
           add: can(actor, "campaigns.add"),

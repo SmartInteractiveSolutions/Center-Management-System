@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { activityLog, campaignAttachments, campaignRecipients, campaignSends, campaigns, whatsappConnections } from "@/db/schema";
 import { NAME_TOKENS } from "@/lib/campaigns/message";
+import { NO_RESULT, interruptedError, refusedError, unsureError } from "@/lib/campaigns/parts";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { PERMISSIONS, type Permission } from "@/lib/permissions";
 import type { Actor } from "@/server/actor";
@@ -32,6 +33,7 @@ import {
   listCampaigns,
   nudgeCampaign,
   pauseCampaign,
+  resendFailed,
   sendTestMessage,
   startCampaign,
 } from "@/server/campaigns/campaigns";
@@ -618,6 +620,137 @@ describe("the campaign's states", () => {
     await h.afters[0]();
     expect(h.kicks).toEqual([[fx.miamiId, "nudge"]]);
     expect(await logs()).toHaveLength(1); // only the create: the nudge writes nothing
+  });
+});
+
+describe("resendFailed", () => {
+  const PHONES = ["01000000001", "01000000002", "01000000003", "01000000004", "01000000005", "01000000006"];
+  type Row = Partial<typeof campaignRecipients.$inferInsert>;
+  const TWO = [MEDIA, { ...MEDIA, url: MEDIA.url.replace("flyer", "second") }];
+
+  /** A campaign whose numbers are in the given states, as a finished send leaves them. */
+  async function sentCampaign(rows: Row[], over: Record<string, unknown> = {}) {
+    const { id } = await make({ recipients: rows.map((_, i) => ({ mobile: PHONES[i], name: null })), ...over });
+    await fx.db
+      .update(campaigns)
+      .set({ status: "done", startedAt: new Date("2026-12-16T10:00:00Z"), finishedAt: new Date("2026-12-16T12:00:00Z") })
+      .where(eq(campaigns.id, id));
+    for (const [i, row] of rows.entries()) {
+      await fx.db
+        .update(campaignRecipients)
+        .set({ queuedAt: new Date("2026-12-16T10:05:00Z"), queuedUuid: `q-${i}`, attempts: 1, ...row })
+        .where(and(eq(campaignRecipients.campaignId, id), eq(campaignRecipients.mobile, PHONES[i])));
+    }
+    h.kicks.length = 0;
+    h.afters.length = 0;
+    return id;
+  }
+  const rowsOf = async (id: string) =>
+    fx.db.select().from(campaignRecipients).where(eq(campaignRecipients.campaignId, id)).orderBy(campaignRecipients.position);
+  const failed = (error: string, over: Row = {}): Row => ({ status: "failed", error, partsSent: 1, ...over });
+
+  it("puts the refused numbers back in line and sends again; the others are left alone", async () => {
+    const id = await sentCampaign([
+      { status: "sent", partsSent: 1, sentAt: new Date("2026-12-16T10:06:00Z") },
+      failed("number does not exist", { lastCheckedAt: new Date("2026-12-16T10:07:00Z") }),
+      failed(NO_RESULT),
+      failed(unsureError("timed out", 0, 1), { partsSent: 0 }),
+      failed(interruptedError(0, 1), { partsSent: 0 }),
+    ]);
+    expect(await resendFailed(fx.db, manager, miami, id, { unclear: false })).toEqual({ count: 1 });
+
+    const rows = await rowsOf(id);
+    expect(rows.map((r) => r.status)).toEqual(["sent", "pending", "failed", "failed", "failed"]);
+    // As if it had never been handed over: all its messages go again. The tries are still counted.
+    expect(rows[1]).toMatchObject({
+      error: null, queuedUuid: null, queuedAt: null, sentAt: null, lastCheckedAt: null, partsSent: 0, attempts: 1,
+    });
+    const [c] = await fx.db.select().from(campaigns).where(eq(campaigns.id, id));
+    expect(c).toMatchObject({ status: "sending", finishedAt: null, pausedReason: null });
+    expect(c.startedAt).toEqual(new Date("2026-12-16T10:00:00Z"));
+    await h.afters[0]();
+    expect(h.kicks).toEqual([[fx.miamiId, "start"]]);
+    expect((await logs()).find((l) => l.action === "campaign.resend")?.details).toMatchObject({ numbers: 1, unclear: false });
+  });
+
+  it("also sends to the numbers with no clear answer, only when asked", async () => {
+    const id = await sentCampaign([
+      failed("number does not exist"),
+      failed(NO_RESULT),
+      failed(unsureError("timed out", 0, 1), { partsSent: 0 }),
+      failed(interruptedError(0, 1), { partsSent: 0 }),
+    ]);
+    expect(await resendFailed(fx.db, manager, miami, id, { unclear: true })).toEqual({ count: 4 });
+    expect((await rowsOf(id)).every((r) => r.status === "pending")).toBe(true);
+  });
+
+  it("a number stopped between its messages carries on from the one that failed", async () => {
+    const id = await sentCampaign([failed(refusedError("too big", 1, 2), { partsSent: 1 })], { attachments: TWO });
+    await resendFailed(fx.db, manager, miami, id, { unclear: false });
+    expect((await rowsOf(id)).map((r) => [r.status, r.partsSent])).toEqual([["pending", 1]]);
+  });
+
+  it("a number handed all its messages whose last one failed may have the earlier ones: only when asked, all again", async () => {
+    const id = await sentCampaign(
+      [failed("file could not be fetched", { partsSent: 2 }), failed("too big", { partsSent: 0 })],
+      { attachments: TWO },
+    );
+    expect((await getCampaign(fx.db, manager, miami, id)).failedUnclear).toBe(1);
+    await resendFailed(fx.db, manager, miami, id, { unclear: false });
+    expect((await rowsOf(id)).map((r) => [r.status, r.partsSent])).toEqual([["failed", 2], ["pending", 0]]);
+    await resendFailed(fx.db, manager, miami, id, { unclear: true });
+    expect((await rowsOf(id)).map((r) => [r.status, r.partsSent])).toEqual([["pending", 0], ["pending", 0]]);
+  });
+
+  it("an accepted message whose reply had no id may have arrived too", async () => {
+    const id = await sentCampaign([failed("no queued request id in the reply", { partsSent: 0 })]);
+    expect((await getCampaign(fx.db, manager, miami, id)).failedUnclear).toBe(1);
+  });
+
+  it("counts the failed numbers with no clear answer, for the question on the page", async () => {
+    const id = await sentCampaign([failed("number does not exist"), failed(NO_RESULT), failed(interruptedError(0, 1)), { status: "sent" }]);
+    const c = await getCampaign(fx.db, manager, miami, id);
+    expect(c.counts.failed).toBe(3);
+    expect(c.failedUnclear).toBe(2);
+  });
+
+  it("works while sending and while paused (it carries on); never on a draft or a cancelled campaign", async () => {
+    for (const s of ["sending", "paused"] as const) {
+      const id = await sentCampaign([failed("no")]);
+      await fx.db.update(campaigns).set({ status: s, finishedAt: null }).where(eq(campaigns.id, id));
+      await resendFailed(fx.db, manager, miami, id, { unclear: false });
+      expect(await statusOf(id), s).toBe("sending");
+    }
+    for (const s of ["draft", "cancelled"] as const) {
+      const id = await sentCampaign([failed("no")]);
+      await setStatus(id, s);
+      expect(await codeOf(resendFailed(fx.db, manager, miami, id, { unclear: true })), s).toBe("campaignState");
+    }
+  });
+
+  it("with nothing to send again, changes nothing: a second click sends nobody twice", async () => {
+    const id = await sentCampaign([failed(NO_RESULT), { status: "sent" }]);
+    expect(await codeOf(resendFailed(fx.db, manager, miami, id, { unclear: false }))).toBe("nothingToResend");
+    expect(await statusOf(id)).toBe("done");
+    expect(h.afters).toEqual([]);
+    await resendFailed(fx.db, manager, miami, id, { unclear: true });
+    expect(await codeOf(resendFailed(fx.db, manager, miami, id, { unclear: true }))).toBe("nothingToResend");
+  });
+
+  it("is refused once the campaign's files are deleted", async () => {
+    const id = await sentCampaign([failed("no")], { attachments: [MEDIA] });
+    await fx.db.update(campaignAttachments).set({ url: "" }).where(eq(campaignAttachments.campaignId, id));
+    expect(await codeOf(resendFailed(fx.db, manager, miami, id, { unclear: false }))).toBe("campaignFilesGone");
+    expect((await rowsOf(id))[0].status).toBe("failed");
+  });
+
+  it("needs edit, the branch and its WhatsApp connection", async () => {
+    const id = await sentCampaign([failed("no")]);
+    await expect(resendFailed(fx.db, staffView, miami, id, { unclear: false })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(resendFailed(fx.db, owner, seouf, id, { unclear: false })).rejects.toBeInstanceOf(NotFoundError);
+    await fx.db.delete(whatsappConnections);
+    expect(await codeOf(resendFailed(fx.db, manager, miami, id, { unclear: false }))).toBe("whatsAppNotConnected");
+    expect((await rowsOf(id))[0].status).toBe("failed");
   });
 });
 

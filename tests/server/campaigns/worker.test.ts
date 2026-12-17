@@ -24,7 +24,7 @@ import { createFixture, type Fixture } from "../../helpers/fixtures";
 
 vi.mock("server-only", () => ({}));
 
-import { hasUnsentWork, runWorkerBatch } from "@/server/campaigns/worker";
+import { branchesWithWork, hasUnsentWork, runWorkerBatch } from "@/server/campaigns/worker";
 
 const INSTANCE = "9f1c2b3a-4d5e-4f60-8a7b-1c2d3e4f5a6b";
 const TOKEN = "fake-token-worker-0001";
@@ -822,6 +822,19 @@ describe("runWorkerBatch: pause and cancel (Review Focus 4)", () => {
     await makeCampaign({ status: "paused", recipients: [{ mobile: mobile(1), queuedUuid: "p-1", ...queuedAgo(60_000) }] });
     const c = clock();
     expect(await run(c, fakeSender(c).sender)).toEqual({ sent: 0, more: true, leased: true, backoff: false, onlyQueued: true });
+  });
+});
+
+describe("runWorkerBatch: nothing left to send", () => {
+  it("finishes a campaign resumed after its last result came in, instead of leaving it sending for ever", async () => {
+    const c = clock();
+    const id = await makeCampaign({ recipients: [{ mobile: mobile(1), status: "sent" }, { mobile: mobile(2), status: "failed", error: "no" }] });
+    expect(await branchesWithWork(fx.db, fx.miamiId)).toEqual([{ centerId: fx.miamiId, connected: true }]);
+    const { sender, calls } = fakeSender(c);
+    expect(await run(c, sender)).toMatchObject({ sent: 0, more: false });
+    expect(calls).toEqual([]);
+    expect((await campaignRow(id)).status).toBe("done");
+    expect(await branchesWithWork(fx.db, fx.miamiId)).toEqual([]);
   });
 });
 
