@@ -12,6 +12,7 @@ import {
   deleteCampaign,
   nudgeCampaign,
   pauseCampaign,
+  resendFailed,
   sendTestMessage,
   startCampaign,
 } from "@/server/campaigns/campaigns";
@@ -89,6 +90,14 @@ export async function startCampaignAction(id: string): Promise<ActionResult> {
   return runAction(async () => {
     const { actor, scope } = await authorize((a) => canAny(a, ["campaigns.add", "campaigns.edit"]));
     await startCampaign(db, actor, scope, parseId(id));
+  });
+}
+
+/** Sends again to the failed numbers; `unclear` also to those that may have got it already. */
+export async function resendFailedAction(id: string, unclear: boolean): Promise<ActionResult<{ count: number }>> {
+  return runAction(async () => {
+    const { actor, scope } = await authorize("campaigns.edit");
+    return resendFailed(db, actor, scope, parseId(id), { unclear: unclear === true });
   });
 }
 

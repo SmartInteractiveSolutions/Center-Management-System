@@ -266,7 +266,7 @@ describe("hypersender client", () => {
     expect(await c.queuedResult("q")).toEqual({ state: "retry" });
   });
 
-  it("queuedResult: a 401 / 403 lookup is auth, a 404 is a retry (not found yet), another 4xx fails", async () => {
+  it("queuedResult: a 401 / 403 lookup is auth, any other refused lookup is a retry: it says nothing of the message", async () => {
     const { fn } = fakeFetch(
       json(401, { message: "Unauthenticated." }),
       json(403, {}),
@@ -277,7 +277,7 @@ describe("hypersender client", () => {
     expect(await c.queuedResult("q")).toEqual({ state: "auth" });
     expect(await c.queuedResult("q")).toEqual({ state: "auth" });
     expect(await c.queuedResult("q")).toEqual({ state: "retry" });
-    expect(await c.queuedResult("q")).toEqual({ state: "failed", error: "Bad uuid." });
+    expect(await c.queuedResult("q")).toEqual({ state: "retry" });
   });
 
   it("checkConnection GETs contacts/get-all?per_page=1: ok on 2xx, auth on 401 / 403, down on 429 / 5xx or no answer, else refused", async () => {
