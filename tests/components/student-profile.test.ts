@@ -37,6 +37,14 @@ vi.mock("@/app/[lang]/(admin)/admin/groups/[id]/roster-actions", () => ({
   setEnrollmentFeeAction: vi.fn(),
 }));
 
+vi.mock("@/app/[lang]/(admin)/admin/payments/actions", () => ({
+  studentMoneyAction: vi.fn(),
+  voidPaymentAction: vi.fn(),
+  waiveChargeAction: vi.fn(),
+  adjustChargeAction: vi.fn(),
+  refundCreditAction: vi.fn(),
+}));
+
 const DICTS = { ar, en } as const;
 
 const group = {
@@ -154,29 +162,35 @@ describe.each(["ar", "en"] as const)("StudentProfile (%s)", (locale) => {
   it("StudentProfile shows the soon tabs disabled, IDs in <bdi>, and hides actions without permission", () => {
     const html = render(locale);
     const tabList = tabs(html);
-    // No attendance history passed (no attendance.view): no «الحضور» tab.
+    // No attendance or money passed (no attendance.view, no payments.view): neither tab.
     expect(tabList.map(([label]) => label.replace(/<[^>]+>/g, ""))).toEqual([
       t.tabDetails,
       t.tabGroups,
       t.tabCard,
       t.tabHistory,
-      `${t.tabPayments}${t.soon}`,
       `${t.tabGrades}${t.soon}`,
     ]);
-    expect(tabList.map(([, disabled]) => disabled)).toEqual([false, false, false, false, true, true]);
-    const withAttendance = tabs(
-      render(locale, { attendance: { rows: [], counts: { present: 0, late: 0, absent: 0, excused: 0 } } }),
+    expect(tabList.map(([, disabled]) => disabled)).toEqual([false, false, false, false, true]);
+    const withBoth = tabs(
+      render(locale, {
+        attendance: { rows: [], counts: { present: 0, late: 0, absent: 0, excused: 0 } },
+        payments: {
+          money: { ledger: { charges: [], credit: 0, dueNow: 0, owes: 0 }, receipts: [], refunds: [] },
+          rights: { add: false, edit: false, delete: false },
+          chooseBranch: false,
+        },
+      }),
     );
-    expect(withAttendance.map(([label]) => label.replace(/<[^>]+>/g, ""))).toEqual([
+    expect(withBoth.map(([label]) => label.replace(/<[^>]+>/g, ""))).toEqual([
       t.tabDetails,
       t.tabGroups,
       t.tabCard,
       t.tabHistory,
       t.tabAttendance,
-      `${t.tabPayments}${t.soon}`,
+      t.tabPayments,
       `${t.tabGrades}${t.soon}`,
     ]);
-    expect(withAttendance.map(([, disabled]) => disabled)).toEqual([false, false, false, false, false, true, true]);
+    expect(withBoth.map(([, disabled]) => disabled)).toEqual([false, false, false, false, false, false, true]);
 
     // User data in <bdi>: the name, the IDs (the header's, a sibling's, the cards'), the username.
     expect(html).toContain("<bdi>يوسف أحمد علي</bdi>");

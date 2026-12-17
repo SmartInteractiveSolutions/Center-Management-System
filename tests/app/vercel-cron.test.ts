@@ -11,10 +11,11 @@ const config = JSON.parse(readFileSync(join(root, "vercel.json"), "utf8")) as {
 };
 
 describe("vercel.json crons", () => {
-  it("runs the purge job daily at 03:00 UTC and closes forgotten sessions at 22:00 UTC (Cairo midnight in winter)", () => {
+  it("runs the purge job daily at 03:00 UTC and closes forgotten sessions at 22:00 UTC (Cairo midnight in winter), then creates the month's fees at 22:30 UTC", () => {
     expect(config.crons).toEqual([
       { path: "/api/cron/purge-branches", schedule: "0 3 * * *" },
       { path: "/api/cron/close-sessions", schedule: "0 22 * * *" },
+      { path: "/api/cron/monthly-charges", schedule: "30 22 * * *" },
     ]);
   });
 

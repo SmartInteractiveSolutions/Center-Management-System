@@ -1,11 +1,12 @@
 import ExcelJS from "exceljs";
 import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { enrollments, parents, students, termCleanups } from "@/db/schema";
+import { charges, enrollments, parents, paymentRequirements, students, termCleanups } from "@/db/schema";
 import ar from "@/i18n/dictionaries/ar.json";
 import { cairoDate } from "@/lib/cairo-today";
 import type { Actor } from "@/server/actor";
 import type { CenterScope } from "@/server/scope";
+import { collectPayment } from "@/server/payments/collect";
 import { deleteStudent, setStudentActive } from "@/server/students/students";
 import { PERMISSIONS } from "@/lib/permissions";
 import { createFixture, makeActor, makeGroup, makeParent, makeStudent, type Fixture } from "../helpers/fixtures";
@@ -59,7 +60,20 @@ beforeAll(async () => {
   await fx.db
     .insert(enrollments)
     .values({ centerId: fx.miamiId, studentId: ahmed.id, groupId: group.id, startDate: "2026-09-01" });
+  const [book] = await fx.db
+    .insert(paymentRequirements)
+    .values({ centerId: fx.miamiId, title: "كتاب", amount: 6000, target: "students", dueDate: "2026-09-01" })
+    .returning();
+  await fx.db.insert(charges).values({
+    centerId: fx.miamiId,
+    studentId: ahmed.id,
+    kind: "requirement",
+    requirementId: book.id,
+    amount: 6000,
+    dueDate: "2026-09-01",
+  });
   const inactive = await makeStudent(fx, "miami", { name: "إيمان", parentId: family.id, levelId: group.levelId });
+  await collectPayment(fx.db, owner, miami, { studentId: inactive.id, amount: 2550 });
   await setStudentActive(fx.db, owner, miami, inactive.id, false);
   const deleted = await makeStudent(fx, "miami", { name: "داليا" });
   await deleteStudent(fx.db, owner, miami, deleted.id);
@@ -116,6 +130,15 @@ describe("GET /api/students/export", () => {
       t.parentPhone2,
       t.studentPhone,
       t.status,
+      t.owes,
+      t.credit,
+    ]);
+    expect([t.owes, t.credit]).toEqual(["عليه", "رصيد"]);
+    // In pounds, as numbers: what each owes and the credit they hold.
+    expect(studentRows.slice(1).map((r) => [r[9], r[10]])).toEqual([
+      [60, 0],
+      [0, 25.5],
+      [0, 0],
     ]);
     // By name: inactive and deleted ones included and marked (what the clean-up hides);
     // a student an earlier clean-up hid is left out.

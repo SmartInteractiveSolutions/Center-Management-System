@@ -224,6 +224,7 @@ export const enrollments = pgTable(
       foreignColumns: [groups.id, groups.centerId],
       name: "enrollments_group_fk",
     }).onDelete("restrict"),
+    unique("enrollments_id_center_unique").on(t.id, t.centerId),
     check("enrollments_dates_check", sql`${t.endDate} IS NULL OR ${t.endDate} >= ${t.startDate}`),
     check(
       "enrollments_fee_override_check",

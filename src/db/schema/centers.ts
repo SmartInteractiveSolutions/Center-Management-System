@@ -24,6 +24,9 @@ export const centers = pgTable(
     addressEn: text("address_en"),
     mapUrl: text("map_url"),
     phones: text("phones"),
+    // The first month billed, `YYYY-MM` (Cairo): no monthly fee is created for an earlier one.
+    // Null means no limit. No screen sets it.
+    feesFrom: text("fees_from"),
     active: boolean("active").notNull().default(true),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     deletedBy: text("deleted_by").references((): AnyPgColumn => user.id, { onDelete: "set null" }),
@@ -33,6 +36,7 @@ export const centers = pgTable(
   (table) => [
     check("centers_code_format_check", sql`${table.code} ~ '^[a-z][a-z0-9-]{1,29}$'`),
     check("centers_code_prefix_format_check", sql`${table.codePrefix} ~ '^[A-Z]{1,3}$'`),
+    check("centers_fees_from_format_check", sql`${table.feesFrom} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
     check("centers_deleted_check", sql`(${table.deletedAt} IS NULL) = (${table.purgeAfter} IS NULL)`),
   ],
 );

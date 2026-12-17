@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useId, useState, useTransition } from "react";
+import { useActionState, useId, useState, useTransition, type ReactNode } from "react";
 import Link from "next/link";
 import { CalendarSyncIcon, DownloadIcon, TriangleAlertIcon, Undo2Icon } from "lucide-react";
 import { startTermCleanupAction, undoTermCleanupAction } from "@/app/[lang]/(admin)/admin/new-term/actions";
@@ -17,16 +17,18 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { interpolate } from "@/i18n/interpolate";
 import { localName } from "@/i18n/local-name";
 import type { ActionResult } from "@/lib/action-result";
+import { formatMoneyPiasters } from "@/lib/money";
 import type { TermCleanupCounts, TermCleanupRow } from "@/server/students/term-cleanup";
 
-const COUNT_KEYS: readonly (keyof TermCleanupCounts)[] = [
+/** The plain counts; what is owed is shown after them. */
+const COUNT_KEYS = [
   "students",
   "parents",
   "enrollments",
   "cards",
   "studentLogins",
   "parentLogins",
-];
+] as const;
 
 export type TermCleanupBranch = {
   id: string;
@@ -76,16 +78,21 @@ export function TermCleanupPanel({ branch }: { branch: TermCleanupBranch | null 
   );
 }
 
+/** The counts; what was owed is left out when a clean-up never counted it. */
 function CountsList({ counts, label }: { counts: TermCleanupCounts; label: string }) {
   const { t, locale } = useI18n();
+  const line = (key: keyof TermCleanupCounts, value: ReactNode) => (
+    <li key={key} className="flex justify-between gap-4 rounded-md bg-muted/50 px-3 py-1.5">
+      <span>{t.newTerm.counts[key]}</span>
+      <span className="font-bold tabular-nums">{value}</span>
+    </li>
+  );
   return (
     <ul aria-label={label} className="grid gap-1 text-sm">
-      {COUNT_KEYS.map((k) => (
-        <li key={k} className="flex justify-between gap-4 rounded-md bg-muted/50 px-3 py-1.5">
-          <span>{t.newTerm.counts[k]}</span>
-          <span className="font-bold tabular-nums">{formatNumber(counts[k], locale)}</span>
-        </li>
-      ))}
+      {COUNT_KEYS.map((k) => line(k, formatNumber(counts[k], locale)))}
+      {counts.owing !== null && line("owing", formatNumber(counts.owing, locale))}
+      {counts.owingTotal !== null &&
+        line("owingTotal", <bdi>{formatMoneyPiasters(counts.owingTotal, locale)}</bdi>)}
     </ul>
   );
 }

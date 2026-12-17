@@ -3,10 +3,14 @@ import { enrollments, groups, levels, parents, studentCards, students } from "@/
 import type { Db, Executor } from "@/db/types";
 import { cairoDate } from "@/lib/cairo-today";
 import { NotFoundError } from "@/lib/errors";
+import { periodOf } from "@/lib/payments/period";
 import { requirePermission } from "@/lib/permissions";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
 import { pgErrorInfo, translateDbError } from "../db-errors";
+import { holdBranch } from "../payments/ledger";
+import { ensureMonthlyCharges, forgiveEnded } from "../payments/monthly";
+import { chargeRequirementsOnJoin, holdRequirements, holdRequirementsOf } from "../payments/requirements";
 import { assertInScope, centerFilter, isUuid, requireWriteCenter, type CenterScope } from "../scope";
 import { cardError, readScannedCode } from "./cards";
 import { liftDeletedParentBan, syncStudentLoginBan } from "./login-bans";
@@ -75,15 +79,37 @@ async function lockStudent(ex: Executor, scope: CenterScope, id: string) {
 }
 
 /**
- * Ends the student's open enrolments today (Cairo); one that starts later ends on its own
- * start date, never before it. Ended enrolments are never touched.
+ * Locks a student about to leave (`lockStudent`), holding their branch first as every money write
+ * does: leaving can forgive fees and give credit back.
  */
-async function endOpenEnrollments(ex: Executor, s: { id: string; centerId: string }): Promise<void> {
+async function lockLeaver(ex: Executor, scope: CenterScope, id: string) {
+  if (!isUuid(id)) throw new NotFoundError();
+  const [s] = await ex
+    .select({ centerId: students.centerId })
+    .from(students)
+    .where(and(eq(students.id, id), centerFilter(students.centerId, scope)));
+  if (!s) throw new NotFoundError();
+  await holdBranch(ex, s.centerId);
+  return lockStudent(ex, scope, id);
+}
+
+/**
+ * Ends the student's open enrolments today (Cairo); one that starts later ends on its own
+ * start date, never before it. Ended enrolments are never touched. Fees they turn out not to
+ * owe are forgiven (payments §5.4, `forgiveEnded`).
+ */
+async function endOpenEnrollments(
+  ex: Executor,
+  s: { id: string; centerId: string },
+  actor: Actor,
+): Promise<void> {
   const today = cairoDate(new Date());
-  await ex
+  const ended = await ex
     .update(enrollments)
     .set({ endDate: sql`greatest(${enrollments.startDate}, ${today}::date)` })
-    .where(and(eq(enrollments.studentId, s.id), eq(enrollments.centerId, s.centerId), isNull(enrollments.endDate)));
+    .where(and(eq(enrollments.studentId, s.id), eq(enrollments.centerId, s.centerId), isNull(enrollments.endDate)))
+    .returning({ id: enrollments.id });
+  await forgiveEnded(ex, s.centerId, s.id, ended.map((e) => e.id), actor.userId);
 }
 
 // ---- Writes ----
@@ -93,8 +119,9 @@ async function endOpenEnrollments(ex: Executor, s: { id: string; centerId: strin
  * card row is locked `FOR UPDATE` (two desks scanning one card queue up, and the second gets
  * `cardInUse`); the level, the groups (active, same branch) and a linked parent must be the
  * branch's (else not found); a new parent is created; the card goes active; each group gets
- * an enrolment starting today (Cairo). Records `student.register`, and `parent.create` for a
- * new parent.
+ * an enrolment starting today (Cairo). This month's fees, and the level's and the groups'
+ * one-off charges still due, are created at once (payments §5.4, §5.8). Records
+ * `student.register`, and `parent.create` for a new parent.
  */
 export async function registerStudent(
   db: Db,
@@ -107,6 +134,7 @@ export async function registerStudent(
   const { data, parent } = parseRegistration(input);
   try {
     return await db.transaction(async (tx) => {
+      await holdRequirements(tx, centerId);
       const scanned = await readScannedCode(tx, centerId, data.code);
       if (scanned.kind === "invalid") throw cardError("invalid");
       // Told by the letter alone: nothing about another branch's cards is read.
@@ -148,8 +176,8 @@ export async function registerStudent(
         .returning({ id: studentCards.id });
       if (!activated) throw cardError("cardInUse");
 
+      const startDate = cairoDate(new Date());
       if (data.groups.length > 0) {
-        const startDate = cairoDate(new Date());
         await tx.insert(enrollments).values(
           data.groups.map((g) => ({
             centerId,
@@ -160,6 +188,12 @@ export async function registerStudent(
             createdBy: actor.userId,
           })),
         );
+        // This month's fees, if eligible (payments §5.4); the new student row is ours alone.
+        await ensureMonthlyCharges(tx, { period: periodOf(startDate), centerId, studentId: student.id });
+      }
+      await chargeRequirementsOnJoin(tx, centerId, student.id, startDate, { levelId: data.levelId });
+      for (const { groupId } of data.groups) {
+        await chargeRequirementsOnJoin(tx, centerId, student.id, startDate, { groupId });
       }
 
       await recordActivity(tx, {
@@ -180,6 +214,7 @@ export async function registerStudent(
 /**
  * Edits a student's details and parent link (`{ mode }`, as in registration). The ID is never
  * editable: a `code` in the input is ignored. A new parent is created under `students.edit`.
+ * Another level brings its one-off charges still due (payments §5.8).
  */
 export async function updateStudent(
   db: Db,
@@ -192,6 +227,7 @@ export async function updateStudent(
   const { data, parent } = parseStudentUpdate(input);
   try {
     await db.transaction(async (tx) => {
+      await holdRequirementsOf(tx, scope, id);
       const s = await lockStudent(tx, scope, id);
       await assertLevel(tx, s.centerId, data.levelId);
       const parentId = await resolveParentChoice(tx, actor, s.centerId, parent, s.parentId);
@@ -216,6 +252,9 @@ export async function updateStudent(
         entityId: s.id,
         details: { code: s.code, name: data.fullName },
       });
+      if (data.levelId !== s.levelId) {
+        await chargeRequirementsOnJoin(tx, s.centerId, s.id, cairoDate(new Date()), { levelId: data.levelId });
+      }
     });
   } catch (err) {
     return translateDbError(err, STUDENT_DB_ERRORS);
@@ -235,7 +274,7 @@ export async function setStudentActive(
 ): Promise<void> {
   requirePermission(actor, "students.edit");
   await db.transaction(async (tx) => {
-    const s = await lockStudent(tx, scope, id);
+    const s = await lockLeaver(tx, scope, id);
     const status = active ? "active" : "inactive";
     // Already so: nothing to change, nothing to record.
     if (s.status === status) return;
@@ -243,7 +282,7 @@ export async function setStudentActive(
       .update(students)
       .set({ status })
       .where(and(eq(students.id, s.id), eq(students.centerId, s.centerId)));
-    if (!active) await endOpenEnrollments(tx, s);
+    if (!active) await endOpenEnrollments(tx, s, actor);
     await syncStudentLoginBan(tx, { userId: s.userId, status, deleted: s.deletedAt !== null });
     await recordActivity(tx, {
       actor,
@@ -263,14 +302,14 @@ export async function setStudentActive(
 export async function deleteStudent(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<void> {
   requirePermission(actor, "students.delete");
   await db.transaction(async (tx) => {
-    const s = await lockStudent(tx, scope, id);
+    const s = await lockLeaver(tx, scope, id);
     // Already deleted: nothing to change, nothing to record.
     if (s.deletedAt !== null) return;
     await tx
       .update(students)
       .set({ deletedAt: sql`now()` })
       .where(and(eq(students.id, s.id), eq(students.centerId, s.centerId)));
-    await endOpenEnrollments(tx, s);
+    await endOpenEnrollments(tx, s, actor);
     await syncStudentLoginBan(tx, { userId: s.userId, status: s.status, deleted: true });
     await recordActivity(tx, {
       actor,

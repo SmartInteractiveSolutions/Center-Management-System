@@ -5,10 +5,14 @@ import type { Db, Executor } from "@/db/types";
 import { cairoDate } from "@/lib/cairo-today";
 import { NotFoundError, ValidationError } from "@/lib/errors";
 import { parseMoneyToPiasters } from "@/lib/money";
+import { periodOf } from "@/lib/payments/period";
 import { requirePermission } from "@/lib/permissions";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
 import { translateDbError } from "../db-errors";
+import { lockStudent } from "../payments/ledger";
+import { ensureMonthlyCharges, forgiveEnded } from "../payments/monthly";
+import { chargeRequirementsOnJoin, holdRequirementsOf } from "../payments/requirements";
 import { hhmm } from "../setup/groups";
 import { assertInScope, centerFilter, isUuid, type CenterScope } from "../scope";
 import { parseInput } from "../validate";
@@ -138,7 +142,7 @@ export async function studentEnrollments(
 // ---- Input ----
 
 /** A real calendar date as `YYYY-MM-DD` (years 2000–2099). */
-function isIsoDate(v: string): boolean {
+export function isIsoDate(v: string): boolean {
   const m = /^(20\d{2})-(\d{2})-(\d{2})$/.exec(v);
   if (!m) return false;
   const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
@@ -222,7 +226,11 @@ export async function groupCenter(ex: Executor, scope: CenterScope, groupId: str
  * concurrent deactivation can't leave an open enrolment behind. The group must be the
  * student's branch's (else not found) and active (`groupInactive`). The start date defaults
  * to today (Cairo); a second open enrolment in the same group is `alreadyEnrolled`.
- * Records `enrollment.create` on the student.
+ * Records `enrollment.create` on the student. If the enrolment is eligible for the current
+ * Cairo month, that month's fee is created at once and paid from the student's credit
+ * (payments spec §5.4), under the student lock already held, unless the student changed group this
+ * month and the first group covers it; so are the group's one-off
+ * charges still due (§5.8).
  */
 export async function enrollStudent(
   db: Db,
@@ -230,6 +238,7 @@ export async function enrollStudent(
   scope: CenterScope,
   studentId: string,
   input: unknown,
+  now: Date = new Date(),
 ): Promise<{ id: string }> {
   requirePermission(actor, "students.edit");
   const d = parseInput(enrollSchema, input);
@@ -237,6 +246,7 @@ export async function enrollStudent(
   const groupId = d.groupId;
   try {
     return await db.transaction(async (tx) => {
+      await holdRequirementsOf(tx, scope, studentId);
       const [s] = await tx
         .select({ id: students.id, centerId: students.centerId, code: students.code, status: students.status, deletedAt: students.deletedAt })
         .from(students)
@@ -266,7 +276,8 @@ export async function enrollStudent(
         );
       if (open) throw new ValidationError("alreadyEnrolled");
 
-      const startDate = d.startDate ?? cairoDate(new Date());
+      const today = cairoDate(now);
+      const startDate = d.startDate ?? today;
       const [row] = await tx
         .insert(enrollments)
         .values({
@@ -286,6 +297,8 @@ export async function enrollStudent(
         entityId: s.id,
         details: { code: s.code, groupId: g.id, startDate, monthlyFeeOverride: d.monthlyFeeOverride },
       });
+      await ensureMonthlyCharges(tx, { period: periodOf(today), centerId: s.centerId, studentId: s.id });
+      await chargeRequirementsOnJoin(tx, s.centerId, s.id, today, { groupId: g.id });
       return row;
     });
   } catch (err) {
@@ -297,7 +310,10 @@ export async function enrollStudent(
  * Ends an open enrolment (`students.edit`) on `endDate`, by default today (Cairo); an
  * enrolment that starts later ends on its own start date, as deactivation does. An end
  * before the start is `endBeforeStart`. Already ended: nothing changes, nothing is recorded.
- * Records `enrollment.end` on the student.
+ * Records `enrollment.end` on the student. Fees it turns out not to owe are forgiven (payments
+ * spec §5.4, `forgiveEnded`): all of one that never ran (ended on its start date), else those of
+ * months that begin on or after the end; and this month's of the group the student moved to.
+ * The student row is locked first, as every money write does, then the enrolment.
  */
 export async function endEnrollment(
   db: Db,
@@ -305,16 +321,24 @@ export async function endEnrollment(
   scope: CenterScope,
   enrollmentId: string,
   input: unknown = {},
+  now: Date = new Date(),
 ): Promise<void> {
   requirePermission(actor, "students.edit");
   const d = parseInput(endSchema, input);
+  if (!isUuid(enrollmentId)) throw new NotFoundError();
   try {
     await db.transaction(async (tx) => {
+      const [owner] = await tx
+        .select({ studentId: enrollments.studentId, centerId: enrollments.centerId })
+        .from(enrollments)
+        .where(and(eq(enrollments.id, enrollmentId), centerFilter(enrollments.centerId, scope)));
+      if (!owner) throw new NotFoundError();
+      await lockStudent(tx, owner.centerId, owner.studentId);
       const e = await lockEnrollment(tx, scope, enrollmentId);
       if (e.endDate !== null) return;
       let endDate = d.endDate;
       if (endDate == null) {
-        const today = cairoDate(new Date());
+        const today = cairoDate(now);
         endDate = today < e.startDate ? e.startDate : today;
       }
       if (endDate < e.startDate) {
@@ -332,6 +356,7 @@ export async function endEnrollment(
         entityId: e.studentId,
         details: { code: e.studentCode, groupId: e.groupId, endDate },
       });
+      await forgiveEnded(tx, e.centerId, e.studentId, [e.id], actor.userId);
     });
   } catch (err) {
     return translateDbError(err, ENROLLMENT_DB_ERRORS);

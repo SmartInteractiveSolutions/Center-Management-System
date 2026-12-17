@@ -65,6 +65,37 @@ describe("studentHistory", () => {
     expect(h[0].details.n).toBe(HISTORY_LIMIT + 4);
   });
 
+  it("money entries: listed for everyone, their details only with payments.view, whatever the action", async () => {
+    const s = await makeStudent(fx, "miami");
+    const g = await makeGroup(fx, "miami");
+    const details = { code: s.code, amount: 6000, from: 6000, to: 5000, reason: "ظروف خاصة", groupId: g.id };
+    const money = [
+      "payment.collect", "payment.void", "payment.refund",
+      "charge.waive", "charge.adjust", "charge.autoWaive",
+      // Not recorded yet: a later action of these families is covered too.
+      "payments.later", "charges.bulk", "refund.create", "requirement.update", "requirementCharge.add",
+    ];
+    const other = ["student.update", "enrollment.create"];
+    await fx.db.insert(activityLog).values(
+      [...money, ...other].map((action) => ({
+        centerId: fx.miamiId, action, entity: "student", entityId: s.id, details,
+      })),
+    );
+    const cashier = await makeActor(fx, {
+      role: "staff", center: "miami", username: "mcashier", permissions: ["students.view", "payments.view"],
+    });
+
+    const hidden = await studentHistory(fx.db, viewer, miami, s.id);
+    expect(hidden.map((e) => e.action).sort()).toEqual([...money, ...other].sort());
+    for (const e of hidden) {
+      if (money.includes(e.action)) expect(e, e.action).toMatchObject({ details: {}, group: null });
+      else expect(e.details, e.action).toEqual(details);
+    }
+    expect(hidden.filter((e) => JSON.stringify(e).includes("ظروف")).map((e) => e.action).sort()).toEqual([...other].sort());
+
+    for (const e of await studentHistory(fx.db, cashier, miami, s.id)) expect(e.details, e.action).toEqual(details);
+  });
+
   it("another branch's student is not found; needs students.view", async () => {
     const s = await makeStudent(fx, "seouf");
     expect(await failure(studentHistory(fx.db, owner, miami, s.id))).toBeInstanceOf(NotFoundError);

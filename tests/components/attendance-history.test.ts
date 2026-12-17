@@ -34,6 +34,13 @@ vi.mock("@/app/[lang]/(admin)/admin/students/actions", () => ({
   registerStudentAction: vi.fn(),
   restoreStudentAction: vi.fn(),
 }));
+vi.mock("@/app/[lang]/(admin)/admin/payments/actions", () => ({
+  studentMoneyAction: vi.fn(),
+  voidPaymentAction: vi.fn(),
+  waiveChargeAction: vi.fn(),
+  adjustChargeAction: vi.fn(),
+  refundCreditAction: vi.fn(),
+}));
 vi.mock("@/app/[lang]/(admin)/admin/cards/actions", () => ({
   getBatchPrintDataAction: vi.fn(),
   lookupCardAction: vi.fn(),

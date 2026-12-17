@@ -14,7 +14,7 @@ import {
 } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { ForbiddenError, NotFoundError } from "@/lib/errors";
-import { canAny, requirePermission } from "@/lib/permissions";
+import { can, canAny, requirePermission } from "@/lib/permissions";
 import { formatStudentCode, parseScannedCode } from "@/lib/student-code";
 import type { Actor } from "../actor";
 import { assertInScope, centerFilter, isUuid, requireWriteCenter, type CenterScope } from "../scope";
@@ -201,7 +201,7 @@ export async function getStudent(db: Db, actor: Actor, scope: CenterScope, id: s
 }
 
 /** `q` as a student code (any accepted form), matched against the ID and every card the student ever held. */
-function codeMatches(q: string): SQL | null {
+export function codeMatches(q: string): SQL | null {
   const parsed = parseScannedCode(q);
   if (!parsed) return null;
   const code = formatStudentCode(parsed.prefix, parsed.number);
@@ -383,8 +383,8 @@ export type GroupOption = { id: string; levelId: string; active: boolean; group:
 /** A group the profile's «+ مجموعة» offers, with its monthly fee in piasters (the fee field's hint). */
 export type BranchGroupOption = GroupOption & { monthlyFee: number };
 
-/** One branch's levels (in the branch's sort order) and groups (by level, then subject and time). */
-async function branchOptions(db: Db, centerId: string): Promise<{ levels: LevelOption[]; groups: BranchGroupOption[] }> {
+/** One branch's levels (in the branch's sort order) and groups (by level, then subject and time). No permission check. */
+export async function branchOptions(db: Db, centerId: string): Promise<{ levels: LevelOption[]; groups: BranchGroupOption[] }> {
   const [lv, gs] = await Promise.all([
     db
       .select({ id: levels.id, name: levels.name, nameEn: levels.nameEn })
@@ -460,12 +460,19 @@ export type HistoryEntry = {
   createdAt: Date;
   /** Who did it; null for a removed account. */
   actorName: string | null;
+  /** Empty for a money entry when the viewer lacks `payments.view`. */
   details: HistoryDetails;
   /** The group an enrolment entry is about, when it still exists. */
   group: GroupNameParts | null;
 };
 
 export const HISTORY_LIMIT = 50;
+
+/**
+ * Money actions, by the start of their name so a later one is covered without a change here:
+ * `payment.collect`, `charge.waive`, `refund…`, `requirement…`.
+ */
+const MONEY_ACTION = /^(payment|charge|refund|requirement)/i;
 
 function plainDetails(raw: unknown): HistoryDetails {
   const out: HistoryDetails = {};
@@ -478,8 +485,9 @@ function plainDetails(raw: unknown): HistoryDetails {
 
 /**
  * The student's activity, newest first, at most 50 (`students.view`): every entry recorded on
- * the student (registration, edits, enrolments, cards and its login). A student hidden by a
- * clean-up, or outside the scope, is not found.
+ * the student (registration, edits, enrolments, cards, its login and its money). Without
+ * `payments.view` a money entry comes with no details: amounts and reasons never leave the
+ * server. A student hidden by a clean-up, or outside the scope, is not found.
  */
 export async function studentHistory(
   db: Db,
@@ -516,7 +524,11 @@ export async function studentHistory(
     .orderBy(desc(activityLog.createdAt), desc(activityLog.id))
     .limit(HISTORY_LIMIT);
 
-  const entries = rows.map((r) => ({ ...r, details: plainDetails(r.details) }));
+  const seesMoney = can(actor, "payments.view");
+  const entries = rows.map((r) => ({
+    ...r,
+    details: seesMoney || !MONEY_ACTION.test(r.action) ? plainDetails(r.details) : {},
+  }));
   const groupIds = [
     ...new Set(entries.map((e) => e.details.groupId).filter((g): g is string => isUuid(g))),
   ];
