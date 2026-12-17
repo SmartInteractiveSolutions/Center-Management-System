@@ -184,6 +184,7 @@ describe("kickWorker", () => {
     beforeEach(async () => {
       await makeCampaign(fx.miamiId, "sending", [{ status: "pending" }]);
       vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_new");
+      vi.stubEnv("VERCEL_ENV", "production");
       h.start.mockRejectedValueOnce(conflict(fx.miamiId, "wrun_old"));
     });
     afterEach(() => vi.unstubAllEnvs());
@@ -195,6 +196,22 @@ describe("kickWorker", () => {
       expect(h.cancel).toHaveBeenCalledTimes(1);
       expect(h.start).toHaveBeenCalledTimes(2);
       expect(h.resumeHook).not.toHaveBeenCalled();
+      expect(errors).not.toHaveBeenCalled();
+    });
+
+    it("only on the live site: a preview or an old address never replaces it", async () => {
+      vi.stubEnv("VERCEL_ENV", "preview");
+      h.getHookByToken.mockResolvedValue({ runId: "wrun_old", resumeContext: { deploymentId: "dpl_old" } });
+      await kickWorker(fx.miamiId, "start", deps());
+      expect(h.cancel).not.toHaveBeenCalled();
+      expect(h.resumeHook).toHaveBeenCalledTimes(1);
+    });
+
+    it("when its version can't be read, the run is woken as before", async () => {
+      h.getHookByToken.mockRejectedValue(new Error("service down"));
+      await kickWorker(fx.miamiId, "start", deps());
+      expect(h.cancel).not.toHaveBeenCalled();
+      expect(h.resumeHook).toHaveBeenCalledTimes(1);
       expect(errors).not.toHaveBeenCalled();
     });
 

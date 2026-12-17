@@ -637,6 +637,12 @@ export async function deleteCampaign(db: Db, actor: Actor, scope: CenterScope, i
   await db.transaction(async (tx) => {
     const row = await lockCampaign(tx, scope, id);
     if (row.status !== "draft" && row.status !== "done" && row.status !== "cancelled") throw stateError();
+    // Its messages may still be going out (and need its files); their results would be lost.
+    const inFlight = await tx.$count(
+      campaignRecipients,
+      and(eq(campaignRecipients.campaignId, row.id), inArray(campaignRecipients.status, ["sending", "queued"])),
+    );
+    if (inFlight > 0) throw new ValidationError("campaignStillSending");
     await tx.delete(campaigns).where(eq(campaigns.id, row.id));
     await recordActivity(tx, {
       actor,

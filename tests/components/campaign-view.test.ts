@@ -52,6 +52,11 @@ const button = (html: string, label: string) => new RegExp(`<button[^>]*>${label
 describe("campaign view", () => {
   const c = ar.client.campaigns;
 
+  it("hides Delete while WhatsApp is still sending a finished campaign's messages", () => {
+    expect(button(render({ status: "done", counts: { ...base.counts, pending: 0, queued: 3 } }), c.delete)).toBe(false);
+    expect(button(render({ status: "done", counts: { ...base.counts, pending: 0, queued: 0 } }), c.delete)).toBe(true);
+  });
+
   it("hides Start without campaigns.add", () => {
     expect(button(render({ status: "draft" }), c.start)).toBe(true);
     expect(button(render({ status: "draft" }, { add: false, edit: true, delete: true }), c.start)).toBe(false);
@@ -80,7 +85,7 @@ describe("campaign view", () => {
     });
     expect(campaignActions("draft", { add: true, edit: true, delete: false }).delete).toBe(false);
     expect(campaignActions("draft", ALL).cancel).toBe(true);
-    expect(button(render({ status: "done" }), c.delete)).toBe(true);
+    expect(button(render({ status: "done", counts: { ...base.counts, queued: 0 } }), c.delete)).toBe(true);
   });
 
   it("shows the counts, the progress, the name and message in <bdi>, and the refresh note while sending", () => {
@@ -127,6 +132,8 @@ describe("campaign view", () => {
       expect(html).toContain(c.autoRefresh);
     }
     expect(render({ status: "sending" })).not.toContain(c.waitingResults.slice(0, 15));
+    // A cancelled one's skipped numbers never went.
+    expect(render({ status: "cancelled", counts })).not.toContain(c.waitingResults.slice(0, 15));
     const settled = render({ status: "done", counts: { ...counts, queued: 0 } });
     expect(settled).not.toContain(c.waitingResults.slice(0, 15));
     expect(settled).not.toContain(c.autoRefresh);

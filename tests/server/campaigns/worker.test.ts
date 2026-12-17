@@ -968,6 +968,35 @@ describe("runWorkerBatch: Hypersender answers with its own errors", () => {
     expect(await campaignRow(id)).toMatchObject({ status: "paused", pausedReason: "repeatedRefusals" });
   });
 
+  it("a real answer in between breaks the row, even when the old errors are looked up again after it", async () => {
+    const old = (i: number) => ({ mobile: mobile(i), queuedUuid: `old${i}`, ...queuedAgo(10 * 60_000 + i), error: "Instance is offline", lastCheckedAt: new Date(T0 - 5 * 60_000) });
+    const id = await makeCampaign({
+      recipients: [
+        ...[1, 2, 3, 4].map(old),
+        { mobile: mobile(5), status: "sent", queuedAt: new Date(T0 - 8 * 60_000), lastCheckedAt: new Date(T0 - 4 * 60_000) },
+        { mobile: mobile(7) }, // still to send: WhatsApp keeps answering "too many" for it
+      ],
+    });
+    const c = clock();
+    const busy: SendResult = { ok: false, retry: true, error: "HTTP 429" };
+    const f = fakeSender(c, { defaultResult: error, replies: [busy, busy] });
+    await run(c, f.sender); // the old ones are looked up again: after the answer
+    c.advance(61_000);
+    // A new number handed over now comes back with an error too: 4 old + 1 new, but not in a row.
+    await fx.db.insert(campaignRecipients).values({
+      campaignId: id,
+      centerId: fx.miamiId,
+      position: 99,
+      mobile: mobile(6),
+      status: "queued",
+      queuedUuid: "new",
+      queuedAt: new Date(c.t - 2 * 60_000),
+    });
+    await run(c, f.sender);
+    expect(f.lookups).toEqual(["old1", "old2", "old3", "new", "old4", "old1"]);
+    expect((await campaignRow(id)).status).toBe("sending");
+  });
+
   it("one that got through in between breaks the row", async () => {
     const id = await makeCampaign({ recipients: [...five(), ...Array.from({ length: 40 }, (_, i) => ({ mobile: mobile(i + 10) }))] });
     const c = clock();
@@ -981,6 +1010,94 @@ describe("runWorkerBatch: Hypersender answers with its own errors", () => {
 
 describe("runWorkerBatch: the database connection drops right after a send", () => {
   const lost = () => new Error("Connection terminated unexpectedly");
+  /** `fx.db`, except that `transaction` and `update` go through the test's own hooks while they are set. */
+  const hooked = (hooks: { transaction?: () => (typeof fx.db)["transaction"] | null; update?: () => (typeof fx.db)["update"] | null }) =>
+    new Proxy(fx.db, {
+      get(target, prop) {
+        const hook = prop === "transaction" ? hooks.transaction?.() : prop === "update" ? hooks.update?.() : null;
+        if (hook) return hook;
+        const v = Reflect.get(target, prop, target);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+
+  it("a release whose answer was lost, tried again late, never undoes the claim of a batch that came after", async () => {
+    const id = await makeCampaign({ recipients: [{ mobile: mobile(1) }] });
+    const c = clock();
+    let lose = true;
+    let stolen = false;
+    const db = hooked({
+      transaction: () =>
+        lose
+          ? (async (fn: never) => {
+              lose = false;
+              await fx.db.transaction(fn);
+              // Meanwhile the lease ran out and the next batch claimed the number again.
+              c.onSleep = async () => {
+                if (stolen) return;
+                stolen = true;
+                await fx.db
+                  .update(campaignRecipients)
+                  .set({ status: "sending", queuedAt: new Date(c.t + 1) })
+                  .where(eq(campaignRecipients.campaignId, id));
+              };
+              throw lost();
+            }) as never
+          : null,
+    });
+    const f = fakeSender(c, { replies: [{ ok: false, retry: true, error: "HTTP 429" }] });
+    await runWorkerBatch(db, fx.miamiId, { sender: f.sender, now: c.now, sleep: c.sleep });
+    expect(stolen).toBe(true);
+    expect((await recipient(id, mobile(1))).status).toBe("sending"); // still the other batch's
+  });
+
+  it("nothing went (rate-limited) and putting it back failed a few times: it still goes back in line", async () => {
+    const id = await makeCampaign({ recipients: [{ mobile: mobile(1) }] });
+    const c = clock();
+    let fails = 5;
+    const db = hooked({
+      transaction: () =>
+        fails > 0
+          ? ((async () => {
+              fails--;
+              throw lost();
+            }) as never)
+          : null,
+    });
+    const f = fakeSender(c, { replies: [{ ok: false, retry: true, error: "HTTP 429" }] });
+    // The batch still reports the database trouble; the number is back in line all the same.
+    await expect(runWorkerBatch(db, fx.miamiId, { sender: f.sender, now: c.now, sleep: c.sleep })).rejects.toThrow("terminated");
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "pending", partsSent: 0 });
+  });
+
+  it("a claim whose answer was lost while the campaign was cancelled: the number is skipped, as the cancel would have", async () => {
+    const id = await makeCampaign({ recipients: [{ mobile: mobile(1) }] });
+    const c = clock();
+    let first = true;
+    const db = hooked({
+      update: () =>
+        first
+          ? (((table: typeof campaignRecipients) => ({
+              set: (v: object) => ({
+                where: (w: never) => ({
+                  returning: (cols: never) => ({
+                    catch: async (onLost: (e: unknown) => unknown) => {
+                      first = false;
+                      await fx.db.update(table).set(v).where(w).returning(cols);
+                      await fx.db.update(campaigns).set({ status: "cancelled" }).where(eq(campaigns.id, id));
+                      return onLost(lost());
+                    },
+                  }),
+                }),
+              }),
+            })) as never)
+          : null,
+    });
+    const f = fakeSender(c);
+    await runWorkerBatch(db, fx.miamiId, { sender: f.sender, now: c.now, sleep: c.sleep }).catch(() => {});
+    expect(f.calls).toHaveLength(0);
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "skipped", queuedAt: null });
+  });
 
   it("what was sent is still recorded, and everything goes exactly once", async () => {
     const id = await makeCampaign({ recipients: [{ mobile: mobile(1) }, { mobile: mobile(2) }] });

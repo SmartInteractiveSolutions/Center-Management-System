@@ -92,7 +92,7 @@ describe("sendCampaigns", () => {
     expect(h.start).not.toHaveBeenCalled();
   });
 
-  it("a long campaign is handed to a fresh run of the newest version after 60 slices, even with only results to wait for", async () => {
+  it("a long campaign is handed to a fresh run after 60 slices, even with only results to wait for", async () => {
     for (const end of ["more", "waiting"]) {
       h.log.length = 0;
       h.start.mockClear();
@@ -101,10 +101,7 @@ describe("sendCampaigns", () => {
       await sendCampaigns(CENTER);
       expect(h.log.filter((l) => l.startsWith("slice"))).toHaveLength(60);
       expect(h.log.slice(-2)).toEqual(["release", "check work"]);
-      expect(h.start).toHaveBeenCalledExactlyOnceWith(sendCampaigns, [CENTER], {
-        hook: { token: senderToken(CENTER) },
-        deploymentId: "latest",
-      });
+      expect(h.start).toHaveBeenCalledExactlyOnceWith(sendCampaigns, [CENTER], { hook: { token: senderToken(CENTER) } });
     }
   });
 
@@ -190,10 +187,7 @@ describe("sendCampaigns", () => {
     h.slices = [slice("done")];
     h.unsent = [true];
     await sendCampaigns(CENTER);
-    expect(h.start).toHaveBeenCalledExactlyOnceWith(sendCampaigns, [CENTER], {
-      hook: { token: senderToken(CENTER) },
-      deploymentId: "latest",
-    });
+    expect(h.start).toHaveBeenCalledExactlyOnceWith(sendCampaigns, [CENTER], { hook: { token: senderToken(CENTER) } });
 
     h.slices = [slice("done")];
     h.unsent = [true];
@@ -212,20 +206,10 @@ describe("sendCampaigns", () => {
   it("when the last look or the new run's start fails, tries again after 5 min instead of losing the campaign", async () => {
     h.slices = [slice("done")];
     h.unsent = [new Error("database down"), true, true];
-    h.start.mockRejectedValueOnce(new Error("service down")).mockRejectedValueOnce(new Error("service down"));
+    h.start.mockRejectedValueOnce(new Error("service down"));
     await sendCampaigns(CENTER);
     expect(h.log.slice(-6)).toEqual(["release", "check", "sleep 300", "check", "sleep 300", "check"]);
-    expect(h.start).toHaveBeenCalledTimes(3);
-  });
-
-  it("when the newest version can't be reached, the fresh run starts on this one at once", async () => {
-    h.slices = [slice("done")];
-    h.unsent = [true];
-    h.start.mockRejectedValueOnce(new Error("no newest version"));
-    await sendCampaigns(CENTER);
     expect(h.start).toHaveBeenCalledTimes(2);
-    expect(h.start).toHaveBeenLastCalledWith(sendCampaigns, [CENTER], { hook: { token: senderToken(CENTER) } });
-    expect(h.log).not.toContain("sleep 300");
   });
 
   it("a step that was lost for good (its function died on every try) counts as a failure", async () => {

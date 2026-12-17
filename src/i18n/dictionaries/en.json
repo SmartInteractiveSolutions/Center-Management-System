@@ -201,6 +201,7 @@
       "tooManyRecipients": "A campaign takes up to {max} numbers.",
       "campaignState": "The campaign can't do that in its current state. Refresh the page.",
       "campaignFilesGone": "This campaign's files were deleted, so it can't be sent again. Make a new campaign with the failed numbers.",
+      "campaignStillSending": "WhatsApp is still sending this campaign's messages. Delete it once the numbers have their result (15 minutes at most).",
       "resendChanged": "The numbers changed since you opened the page. Check them and try again.",
       "nothingToResend": "There are no failed numbers to send to. Refresh the page.",
       "whatsAppSendFailed": "WhatsApp refused the message: {message}",

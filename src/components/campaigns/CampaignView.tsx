@@ -114,6 +114,8 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
     });
 
   const allowed = campaignActions(status, rights);
+  // WhatsApp is still sending its messages: deleting would lose their results (and their files).
+  if (queued + inSend > 0) allowed.delete = false;
   const disabled = pending;
   const failed = campaign.counts.failed + campaign.counts.unconfirmed;
   const refused = failed - campaign.failedUnclear;
@@ -184,7 +186,7 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
             </>
           )}
         </dl>
-        {queued > 0 && toSend + inSend === 0 && (
+        {queued > 0 && toSend + inSend === 0 && (status === "done" || status === "sending") && (
           <p role="status" className="rounded-lg bg-muted/50 px-3 py-2 text-sm">
             {interpolate(c.waitingResults, { count: formatNumber(queued, locale) })}
           </p>

@@ -581,6 +581,19 @@ describe("the campaign's states", () => {
     expect((await logs()).filter((l) => l.action === "campaign.delete")).toHaveLength(3);
   });
 
+  it("delete: never a done campaign whose messages WhatsApp is still sending; once they have their result it may go", async () => {
+    const deleter = await staff("deleter2", ["campaigns.view", "campaigns.delete"]);
+    const { id } = await make();
+    await setStatus(id, "done");
+    const [one] = await fx.db.select().from(campaignRecipients).where(eq(campaignRecipients.campaignId, id)).limit(1);
+    await fx.db.update(campaignRecipients).set({ status: "queued", queuedAt: new Date() }).where(eq(campaignRecipients.id, one.id));
+    expect(await codeOf(deleteCampaign(fx.db, deleter, miami, id))).toBe("campaignStillSending");
+    expect(await statusOf(id)).toBe("done");
+    await fx.db.update(campaignRecipients).set({ status: "sent" }).where(eq(campaignRecipients.id, one.id));
+    await deleteCampaign(fx.db, deleter, miami, id);
+    expect(await statusOf(id)).toBeUndefined();
+  });
+
   it("every write on another branch's campaign is not found", async () => {
     const { id } = await make();
     const seoufManager = await makeActor(fx, { role: "manager", center: "seouf", username: "smgr2" });

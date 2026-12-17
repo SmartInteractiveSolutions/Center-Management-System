@@ -178,26 +178,28 @@ async function failedTooOften(db: Db, centerId: string, campaignId: string, part
 
 /**
  * Whether `fresh` numbers of a campaign whose look-up just came back with an error of Hypersender's
- * own, for the first time, complete a row of as many as the cap with no answer from WhatsApp since:
+ * own, for the first time, complete a row of as many as the cap, in the order they were handed
+ * over, with no number that got a real answer from WhatsApp handed over since:
  * most likely the branch's phone is off, and the rest would only be taken and go nowhere. Only new
  * ones count, so after a resume the old ones don't pause the campaign again.
  */
 async function onlyErrors(db: Db, centerId: string, campaignId: string, fresh: number): Promise<boolean> {
   const ofCampaign = and(eq(campaignRecipients.centerId, centerId), eq(campaignRecipients.campaignId, campaignId));
   const [answer] = await db
-    .select({ at: campaignRecipients.lastCheckedAt })
+    .select({ at: campaignRecipients.queuedAt })
     .from(campaignRecipients)
     .where(
       and(
         ofCampaign,
         isNotNull(campaignRecipients.lastCheckedAt),
+        isNotNull(campaignRecipients.queuedAt),
         or(
           eq(campaignRecipients.status, "sent"),
           and(eq(campaignRecipients.status, "failed"), not(like(campaignRecipients.error, `${NO_RESULT}%`))),
         ),
       ),
     )
-    .orderBy(desc(campaignRecipients.lastCheckedAt))
+    .orderBy(desc(campaignRecipients.queuedAt))
     .limit(1);
   const n = await db.$count(
     campaignRecipients,
@@ -205,7 +207,7 @@ async function onlyErrors(db: Db, centerId: string, campaignId: string, fresh: n
       ofCampaign,
       eq(campaignRecipients.status, "queued"),
       isNotNull(campaignRecipients.error),
-      answer?.at ? gt(campaignRecipients.lastCheckedAt, answer.at) : undefined,
+      answer?.at ? gt(campaignRecipients.queuedAt, answer.at) : undefined,
     ),
   );
   const rows = (count: number) => Math.floor(count / MAX_FAILED_IN_A_ROW);
@@ -479,19 +481,25 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
       }
     };
 
-    /** Puts back in line a number claimed at `at` whose claim's answer was lost: nothing went to it. */
-    const unclaim = (at: Date) =>
-      db
+    /**
+     * Undoes a claim made at `at` whose answer was lost: nothing went to that number. Back in line,
+     * or skipped if its campaign was cancelled meanwhile and none of its messages went (one cut
+     * short is left for a person to check).
+     */
+    const unclaim = (at: Date) => {
+      const live = sql`EXISTS (SELECT 1 FROM ${campaigns} WHERE ${campaigns.id} = ${campaignRecipients.campaignId} AND ${campaigns.status} IN ('sending', 'paused'))`;
+      return db
         .update(campaignRecipients)
-        .set({ status: "pending", queuedAt: null })
+        .set({ status: sql`CASE WHEN ${live} THEN 'pending' ELSE 'skipped' END`, queuedAt: null })
         .where(
           and(
             eq(campaignRecipients.centerId, centerId),
             eq(campaignRecipients.status, "sending"),
             eq(campaignRecipients.queuedAt, at),
-            sql`EXISTS (SELECT 1 FROM ${campaigns} WHERE ${campaigns.id} = ${campaignRecipients.campaignId} AND ${campaigns.status} IN ('sending', 'paused'))`,
+            or(live, eq(campaignRecipients.partsSent, 0)),
           ),
         );
+    };
     /** Logs one message handed to WhatsApp (sent or refused) for the pace. */
     const logSend = (at: Date) => {
       const id = randomUUID(); // the same on a second try, so it counts once
@@ -571,7 +579,17 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
           throw err;
         });
       if (!recipient) break;
-      const claimed = and(eq(campaignRecipients.id, recipient.id), eq(campaignRecipients.status, "sending"));
+      /**
+       * This batch's own claim: the number, still mid-send, stamped by this batch. A write tried
+       * again late (its first answer lost) never touches a claim a later batch made.
+       */
+      let stamp = claimedAt;
+      const claimed = () =>
+        and(
+          eq(campaignRecipients.id, recipient.id),
+          eq(campaignRecipients.status, "sending"),
+          eq(campaignRecipients.queuedAt, stamp),
+        );
 
       let parts: CampaignPart[] = [];
       /** A part is out with Hypersender and what became of it isn't written yet. */
@@ -593,7 +611,7 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
           const [held] = await tx
             .select({ partsSent: campaignRecipients.partsSent })
             .from(campaignRecipients)
-            .where(claimed)
+            .where(claimed())
             .for("update");
           if (!held) return;
           const live = row?.status === "sending" || row?.status === "paused";
@@ -606,7 +624,7 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
                   ? { status: "skipped", queuedAt: null }
                   : { status: "failed", error: cancelledError(held.partsSent, parts.length || held.partsSent + 1) },
             )
-            .where(claimed);
+            .where(claimed());
         });
       /**
        * Too many in a row: something is wrong with this list or this message, so a person should
@@ -635,6 +653,7 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
           if (result.ok) {
             sent++;
             const last = k + 1 === parts.length;
+            const at = now(); // the same on every try
             const still = await persist(async () => {
               const [row] = await db
                 .update(campaignRecipients)
@@ -644,12 +663,12 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
                         status: "queued",
                         partsSent: k + 1,
                         queuedUuid: result.queuedUuid,
-                        queuedAt: now(),
+                        queuedAt: at,
                         attempts: sql`${campaignRecipients.attempts} + 1`,
                       }
-                    : { partsSent: k + 1, queuedUuid: result.queuedUuid, queuedAt: now() },
+                    : { partsSent: k + 1, queuedUuid: result.queuedUuid, queuedAt: at },
                 )
-                .where(claimed)
+                .where(claimed())
                 .returning({ id: campaignRecipients.id });
               if (row) return true;
               // A try before this one may have been written though its answer was lost.
@@ -660,14 +679,15 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
               return held?.uuid === result.queuedUuid;
             });
             inSend = false;
+            stamp = at;
             await logSend(callAt);
             // The claim was taken away mid-send (failed as interrupted): no further part goes.
             if (!still) break;
             continue;
           }
           if (result.auth || result.retry) {
+            inSend = false; // nothing went
             await persist(release);
-            inSend = false;
             if (result.auth) return await stopRefused(sent);
             backoff = true; // rate-limited or down: the next batch waits longer
             break sending;
@@ -682,7 +702,7 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
                   error: unsureError(result.error, k, parts.length),
                   attempts: sql`${campaignRecipients.attempts} + 1`,
                 })
-                .where(claimed);
+                .where(claimed());
             });
             inSend = false;
             await logSend(callAt);
@@ -700,7 +720,7 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
                 error: refusedError(result.error, k, parts.length),
                 attempts: sql`${campaignRecipients.attempts} + 1`,
               })
-              .where(claimed);
+              .where(claimed());
           });
           inSend = false;
           await logSend(callAt);

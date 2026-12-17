@@ -23,8 +23,9 @@ import { branchesWithWork, hasUnsentWork } from "@/server/campaigns/worker";
 const LAST_LOOK_PAUSE_MS = 5 * 60_000;
 
 /**
- * After this many slices the run hands over to a fresh one: a run stays on the version of the app
- * it started on, and its history grows with every step.
+ * After this many slices the run hands over to a fresh one, as its history grows with every step.
+ * The fresh one is on the same version of the app: a run moves to a newer version when a campaign
+ * is started or resumed on the live site, or by the nightly job (see `kickWorker`).
  */
 const MAX_SLICES = 60;
 
@@ -85,12 +86,7 @@ export async function sendCampaigns(centerId: string): Promise<void> {
   for (;;) {
     try {
       if (!(await (handOver ? workLeft(centerId) : unsentWork(centerId)))) return;
-      try {
-        await start(sendCampaigns, [centerId], { hook: { token }, deploymentId: "latest" });
-      } catch (err) {
-        if (HookConflictError.is(err)) return;
-        await start(sendCampaigns, [centerId], { hook: { token } }); // on this version, then
-      }
+      await start(sendCampaigns, [centerId], { hook: { token } });
       return;
     } catch (err) {
       if (HookConflictError.is(err)) return; // it has its run already

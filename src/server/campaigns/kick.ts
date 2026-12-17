@@ -34,16 +34,19 @@ async function hasRun(token: string): Promise<boolean> {
   }
 }
 
-/** Whether the branch's run belongs to another version of the app; false when that isn't known. */
+/**
+ * Whether the branch's run belongs to another version of the app than the live site's own. Only
+ * the live site answers yes (a preview or an old deployment's address never replaces the run),
+ * and only when it can tell: otherwise the run is just woken.
+ */
 async function isOtherVersion(token: string): Promise<boolean> {
   const current = process.env.VERCEL_DEPLOYMENT_ID;
-  if (!current) return false;
+  if (!current || process.env.VERCEL_ENV !== "production") return false;
   try {
     const of = (await getHookByToken(token)).resumeContext?.deploymentId;
     return of !== undefined && of !== current;
-  } catch (err) {
-    if (HookNotFoundError.is(err)) return false; // it just ended
-    throw err;
+  } catch {
+    return false;
   }
 }
 
