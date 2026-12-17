@@ -347,6 +347,47 @@ export async function getCampaign(
   };
 }
 
+/** One number of a campaign's results file. */
+export type CampaignResultRow = {
+  name: string | null;
+  mobile: string;
+  status: ShownStatus;
+  error: string | null;
+  sentAt: Date | null;
+};
+
+/**
+ * A campaign's numbers in upload order with their results, all of them or those of one status
+ * (any other value means all), for its results file. Needs view.
+ */
+export async function campaignResults(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  id: string,
+  status?: string | null,
+): Promise<CampaignResultRow[]> {
+  requirePermission(actor, "campaigns.view");
+  if (!isUuid(id)) throw new NotFoundError();
+  const [row] = await db
+    .select({ id: campaigns.id })
+    .from(campaigns)
+    .where(and(eq(campaigns.id, id), centerFilter(campaigns.centerId, scope)));
+  if (!row) throw new NotFoundError();
+  const filter = SHOWN_STATUSES.find((s) => s === status);
+  return db
+    .select({
+      name: campaignRecipients.name,
+      mobile: campaignRecipients.mobile,
+      status: shownStatus,
+      error: campaignRecipients.error,
+      sentAt: campaignRecipients.sentAt,
+    })
+    .from(campaignRecipients)
+    .where(and(eq(campaignRecipients.campaignId, id), filter ? eq(shownStatus, filter) : undefined))
+    .orderBy(asc(campaignRecipients.position), asc(campaignRecipients.id));
+}
+
 /** A campaign's attachments in sending order. */
 export async function attachmentsOf(db: Executor, campaignId: string): Promise<CampaignMedia[]> {
   return db

@@ -1182,6 +1182,14 @@
       "recipientsTitle": "Numbers",
       "filterLabel": "Filter the numbers by status",
       "filterAll": "All",
+      "results": {
+        "download": "Download these numbers (Excel)",
+        "hint": "The file holds each name, number and result. You can upload it as it is into a new campaign.",
+        "sheet": "Results",
+        "result": "Result",
+        "reason": "Reason",
+        "time": "Delivered at"
+      },
       "colMobile": "Mobile",
       "colName": "Name",
       "colStatus": "Status",

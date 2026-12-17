@@ -479,6 +479,19 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
       }
     };
 
+    /** Puts back in line a number claimed at `at` whose claim's answer was lost: nothing went to it. */
+    const unclaim = (at: Date) =>
+      db
+        .update(campaignRecipients)
+        .set({ status: "pending", queuedAt: null })
+        .where(
+          and(
+            eq(campaignRecipients.centerId, centerId),
+            eq(campaignRecipients.status, "sending"),
+            eq(campaignRecipients.queuedAt, at),
+            sql`EXISTS (SELECT 1 FROM ${campaigns} WHERE ${campaigns.id} = ${campaignRecipients.campaignId} AND ${campaigns.status} IN ('sending', 'paused'))`,
+          ),
+        );
     /** Logs one message handed to WhatsApp (sent or refused) for the pace. */
     const logSend = (at: Date) => {
       const id = randomUUID(); // the same on a second try, so it counts once
@@ -551,15 +564,18 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
           mobile: campaignRecipients.mobile,
           name: campaignRecipients.name,
           partsSent: campaignRecipients.partsSent,
+        })
+        .catch(async (err: unknown) => {
+          // The claim may have been written though its answer was lost; nothing went: back in line.
+          await persist(() => unclaim(claimedAt)).catch(() => {});
+          throw err;
         });
       if (!recipient) break;
       const claimed = and(eq(campaignRecipients.id, recipient.id), eq(campaignRecipients.status, "sending"));
 
-      // A throw here leaves the claim: it is failed as interrupted later, never resent.
-      const parts: CampaignPart[] = campaignParts(
-        personalize(campaign.message, recipient.name),
-        await attachmentsFor(campaign.id),
-      );
+      let parts: CampaignPart[] = [];
+      /** A part is out with Hypersender and what became of it isn't written yet. */
+      let inSend = false;
       /**
        * Not sent (or not all of it): back in line, keeping the parts already sent, while the
        * campaign is sending or paused (a resume picks it up). A cancel skips only waiting
@@ -588,7 +604,7 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
                 ? { status: "pending", queuedAt: null }
                 : held.partsSent === 0
                   ? { status: "skipped", queuedAt: null }
-                  : { status: "failed", error: cancelledError(held.partsSent, parts.length) },
+                  : { status: "failed", error: cancelledError(held.partsSent, parts.length || held.partsSent + 1) },
             )
             .where(claimed);
         });
@@ -603,86 +619,99 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
       };
       const chatId = chatIdFor(recipient.mobile);
 
-      for (let k = recipient.partsSent; k < parts.length; k++) {
-        // Each part takes its own slot of the pace; one that doesn't fit in this batch waits
-        // for the next one (the number goes back in line and resumes at this part).
-        if (k > recipient.partsSent && (now().getTime() > lastCallAt || !(await waitForSlot()))) {
-          await persist(release);
-          break sending;
-        }
-        const callAt = now();
-        const result = await sendPart(client, chatId, parts[k]);
+      try {
+        parts = campaignParts(personalize(campaign.message, recipient.name), await attachmentsFor(campaign.id));
+        for (let k = recipient.partsSent; k < parts.length; k++) {
+          // Each part takes its own slot of the pace; one that doesn't fit in this batch waits
+          // for the next one (the number goes back in line and resumes at this part).
+          if (k > recipient.partsSent && (now().getTime() > lastCallAt || !(await waitForSlot()))) {
+            await persist(release);
+            break sending;
+          }
+          const callAt = now();
+          inSend = true;
+          const result = await sendPart(client, chatId, parts[k]);
 
-        if (result.ok) {
-          sent++;
-          const last = k + 1 === parts.length;
-          const still = await persist(async () => {
-            const [row] = await db
-              .update(campaignRecipients)
-              .set(
-                last
-                  ? {
-                      status: "queued",
-                      partsSent: k + 1,
-                      queuedUuid: result.queuedUuid,
-                      queuedAt: now(),
-                      attempts: sql`${campaignRecipients.attempts} + 1`,
-                    }
-                  : { partsSent: k + 1, queuedUuid: result.queuedUuid, queuedAt: now() },
-              )
-              .where(claimed)
-              .returning({ id: campaignRecipients.id });
-            if (row) return true;
-            // A try before this one may have been written though its answer was lost.
-            const [held] = await db
-              .select({ uuid: campaignRecipients.queuedUuid })
-              .from(campaignRecipients)
-              .where(eq(campaignRecipients.id, recipient.id));
-            return held?.uuid === result.queuedUuid;
-          });
-          await logSend(callAt);
-          // The claim was taken away mid-send (failed as interrupted): no further part goes.
-          if (!still) break;
-          continue;
-        }
-        if (result.auth || result.retry) {
-          await persist(release);
-          if (result.auth) return await stopRefused(sent);
-          backoff = true; // rate-limited or down: the next batch waits longer
-          break sending;
-        }
-        if (result.unsure) {
-          // It may have gone out: it counts toward the pace and is never sent again.
+          if (result.ok) {
+            sent++;
+            const last = k + 1 === parts.length;
+            const still = await persist(async () => {
+              const [row] = await db
+                .update(campaignRecipients)
+                .set(
+                  last
+                    ? {
+                        status: "queued",
+                        partsSent: k + 1,
+                        queuedUuid: result.queuedUuid,
+                        queuedAt: now(),
+                        attempts: sql`${campaignRecipients.attempts} + 1`,
+                      }
+                    : { partsSent: k + 1, queuedUuid: result.queuedUuid, queuedAt: now() },
+                )
+                .where(claimed)
+                .returning({ id: campaignRecipients.id });
+              if (row) return true;
+              // A try before this one may have been written though its answer was lost.
+              const [held] = await db
+                .select({ uuid: campaignRecipients.queuedUuid })
+                .from(campaignRecipients)
+                .where(eq(campaignRecipients.id, recipient.id));
+              return held?.uuid === result.queuedUuid;
+            });
+            inSend = false;
+            await logSend(callAt);
+            // The claim was taken away mid-send (failed as interrupted): no further part goes.
+            if (!still) break;
+            continue;
+          }
+          if (result.auth || result.retry) {
+            await persist(release);
+            inSend = false;
+            if (result.auth) return await stopRefused(sent);
+            backoff = true; // rate-limited or down: the next batch waits longer
+            break sending;
+          }
+          if (result.unsure) {
+            // It may have gone out: it counts toward the pace and is never sent again.
+            await persist(async () => {
+              await db
+                .update(campaignRecipients)
+                .set({
+                  status: "failed",
+                  error: unsureError(result.error, k, parts.length),
+                  attempts: sql`${campaignRecipients.attempts} + 1`,
+                })
+                .where(claimed);
+            });
+            inSend = false;
+            await logSend(callAt);
+            await pauseIfFailing();
+            backoff = true; // most likely down: the next batch waits longer, and looks first
+            break sending;
+          }
+          // Refused: it was handed over, so it counts toward the pace; the rest of this number's
+          // parts aren't sent.
           await persist(async () => {
             await db
               .update(campaignRecipients)
               .set({
                 status: "failed",
-                error: unsureError(result.error, k, parts.length),
+                error: refusedError(result.error, k, parts.length),
                 attempts: sql`${campaignRecipients.attempts} + 1`,
               })
               .where(claimed);
           });
+          inSend = false;
           await logSend(callAt);
           await pauseIfFailing();
-          backoff = true; // most likely down: the next batch waits longer, and looks first
-          break sending;
+          break;
         }
-        // Refused: it was handed over, so it counts toward the pace; the rest of this number's
-        // parts aren't sent.
-        await persist(async () => {
-          await db
-            .update(campaignRecipients)
-            .set({
-              status: "failed",
-              error: refusedError(result.error, k, parts.length),
-              attempts: sql`${campaignRecipients.attempts} + 1`,
-            })
-            .where(claimed);
-        });
-        await logSend(callAt);
-        await pauseIfFailing();
-        break;
+      } catch (err) {
+        // Nothing is out with Hypersender: back in line. One that may have gone keeps its claim,
+        // to be failed as interrupted for a person to check, never resent.
+        if (!inSend) await persist(release).catch(() => {});
+        throw err;
       }
     }
 

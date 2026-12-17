@@ -1,3 +1,4 @@
+import { Download } from "lucide-react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -74,6 +75,18 @@ export function RecipientsTable({
         {chip(null, t.filterAll, total)}
         {SHOWN_STATUSES.map((s) => chip(s, t.recipientStatus[s], counts[s]))}
       </nav>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {/* A plain link: the browser saves the file the route sends. */}
+        <a
+          href={`/api/campaigns/results?${new URLSearchParams({ id: campaignId, ...(filter ? { status: filter } : {}) })}`}
+          download
+          className="inline-flex w-fit items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium ring-1 ring-foreground/15 hover:bg-muted"
+        >
+          <Download aria-hidden className="size-4" />
+          {t.results.download}
+        </a>
+        <p className="text-xs text-muted-foreground">{t.results.hint}</p>
+      </div>
 
       {rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t.noRecipients}</p>
