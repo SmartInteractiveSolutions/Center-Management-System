@@ -503,7 +503,7 @@ describe("the branch's first billed month (ruling 23)", () => {
   });
 });
 
-describe("one monthly fee per student, group and month (ruling 24)", () => {
+describe("one monthly fee per student, group and month (rulings 24 and 30)", () => {
   it("paid, deactivated, reactivated and enrolled again: no second December fee, January once", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-01T08:00:00Z"));
@@ -529,7 +529,7 @@ describe("one monthly fee per student, group and month (ruling 24)", () => {
     expect(await chargesOf(s.studentId)).toHaveLength(2);
   });
 
-  it("a forgiven fee doesn't block the new enrolment's", async () => {
+  it("a fee forgiven by itself (the enrolment never ran) doesn't block the new enrolment's", async () => {
     const g = await makeGroup(fx, "miami");
     const s = await makeStudent(fx, "miami");
     const { id } = await enrol(s.id, g.id);
@@ -541,21 +541,65 @@ describe("one monthly fee per student, group and month (ruling 24)", () => {
     expect(await ledgerAt(s.id)).toMatchObject({ owes: 20000 });
   });
 
-  it("two enrolments of one group in one run: one fee, the earlier one's; the other's once that was forgiven", async () => {
+  it("two enrolments of one group in one run: one fee, the earlier one's, also after staff forgave it", async () => {
     const s = await setup({ start: "2026-12-01", end: "2026-12-05", override: 15000 });
-    const [second] = await fx.db
+    await fx.db
       .insert(enrollments)
-      .values({ centerId: s.centerId, studentId: s.studentId, groupId: s.groupId, startDate: "2026-12-10" })
-      .returning();
+      .values({ centerId: s.centerId, studentId: s.studentId, groupId: s.groupId, startDate: "2026-12-10" });
     expect(await ensure({ period: PERIOD, centerId: fx.miamiId, studentId: s.studentId })).toEqual({ created: 1 });
     const [c] = await chargesOf(s.studentId);
     expect(c).toMatchObject({ enrollmentId: s.enrollmentId, amount: 15000 });
     expect(await ensure({ period: PERIOD, studentId: s.studentId })).toEqual({ created: 0 });
 
     await waiveCharge(fx.db, owner, miami, c.id, "غلط", NOW);
-    expect(await ensure({ period: PERIOD, studentId: s.studentId })).toEqual({ created: 1 });
-    const open = (await chargesOf(s.studentId)).filter((x) => x.waivedAt === null);
-    expect(open.map((x) => x.enrollmentId)).toEqual([second.id]);
+    expect(await ensure({ period: PERIOD, studentId: s.studentId })).toEqual({ created: 0 });
+    // January is the second one's.
+    expect(await ensure({ period: "2027-01", studentId: s.studentId })).toEqual({ created: 1 });
+  });
+
+  const day = (d: string) => new Date(`${d}T09:00:00Z`);
+  const joins: [string, (studentId: string) => Promise<unknown>][] = [
+    ["the join itself", async () => {}],
+    ["the nightly job", () => runMonthlyCharges(fx.db, day("2026-12-16"))],
+    ["the profile", (id) => studentMoney(fx.db, owner, miami, id, day("2026-12-16"))],
+    ["the collect screen", (id) => collectContext(fx.db, owner, miami, id, day("2026-12-16"))],
+  ];
+  for (const [name, run] of joins) {
+    it(`left and came back after staff forgave the fee: not charged again by ${name}`, async () => {
+      const g = await makeGroup(fx, "miami");
+      const s = await makeStudent(fx, "miami");
+      const first = await enrol(s.id, g.id, day("2026-12-01"));
+      const [c] = await chargesOf(s.id);
+      // Forgiven before leaving: the join is the first to look again. Otherwise after the return.
+      const before = name === "the join itself";
+      if (before) await waiveCharge(fx.db, owner, miami, c.id, "سماح", NOW);
+      await endEnrollment(fx.db, editor, miami, first.id, {}, day("2026-12-10"));
+      await enrol(s.id, g.id, day("2026-12-15"));
+      if (!before) await waiveCharge(fx.db, owner, miami, c.id, "سماح", NOW);
+      await run(s.id);
+      expect((await chargesOf(s.id)).map((x) => x.id)).toEqual([c.id]);
+      expect(await ledgerAt(s.id)).toMatchObject({ owes: 0 });
+      expect(await ensure({ period: "2027-01", studentId: s.id })).toEqual({ created: 1 });
+    });
+  }
+
+  it("forgiven by hand on an enrolment that then never ran, or ended on the 1st: the next one is charged", async () => {
+    const g = await makeGroup(fx, "miami");
+    const a = await makeStudent(fx, "miami");
+    const mistake = await enrol(a.id, g.id);
+    await waiveCharge(fx.db, owner, miami, (await chargesOf(a.id))[0].id, "غلط", NOW);
+    await endEnrollment(fx.db, editor, miami, mistake.id, {}, NOW);
+    await enrol(a.id, g.id);
+    expect(await ledgerAt(a.id)).toMatchObject({ owes: 20000 });
+
+    const b = await makeStudent(fx, "miami");
+    const december = await enrol(b.id, g.id, day("2026-12-01"));
+    await ensure({ period: "2027-01", studentId: b.id });
+    const january = (await chargesOf(b.id)).find((c) => c.period === "2027-01")!;
+    await waiveCharge(fx.db, owner, miami, january.id, "سماح", day("2027-01-01"));
+    await endEnrollment(fx.db, editor, miami, december.id, {}, day("2027-01-01"));
+    await enrol(b.id, g.id, day("2027-01-05"));
+    expect((await chargesOf(b.id)).filter((c) => c.period === "2027-01" && c.waivedAt === null)).toHaveLength(1);
   });
 });
 

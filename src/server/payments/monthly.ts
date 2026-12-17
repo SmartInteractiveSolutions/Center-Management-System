@@ -27,16 +27,27 @@ type Narrow = { centerId?: string; studentId?: string; studentIds?: string[] };
 const uuids = (ids: string[]) => sql`${`{${ids.join(",")}}`}::uuid[]`;
 
 /**
+ * Whether the enrolment wasn't over before the month whose 1st is `first` began, nor empty: it has
+ * no end, or ends after that 1st (the end date is exclusive) and after its start date (one ended
+ * on its start date never ran). Once an enrolment fails this, its fee for the month is a mistake:
+ * `forgiveEnded` forgives it, and a later enrolment is charged. While it passes, its fee is the
+ * month's fee, even after staff forgave it.
+ */
+function reallyRan(enrolment: "e" | "a" | "e2", first: SQL): SQL {
+  const end = sql.raw(`${enrolment}.end_date`);
+  return sql`(${end} IS NULL OR (${end} > ${first} AND ${end} > ${sql.raw(`${enrolment}.start_date`)}))`;
+}
+
+/**
  * Whether enrolment `e` could be charged for the month, by its dates and its branch: it starts on
- * or before the month's last day, has no end or ends after its 1st (the end date is exclusive),
- * isn't empty (ended on its start date: it never ran), and the branch bills the month (not before
- * `centers.fees_from`, ruling 23).
+ * or before the month's last day, it really ran in the month (`reallyRan`), and the branch bills
+ * the month (not before `centers.fees_from`, ruling 23).
  */
 function inMonth(period: string, only: Narrow): SQL {
   const { first, last } = periodBounds(period);
   const parts: SQL[] = [
     sql`e.start_date <= ${last}::date
-      AND (e.end_date IS NULL OR (e.end_date > ${first}::date AND e.end_date > e.start_date))
+      AND ${reallyRan("e", sql`${first}::date`)}
       AND EXISTS (
         SELECT 1 FROM centers b
         WHERE b.id = e.center_id AND (b.fees_from IS NULL OR b.fees_from COLLATE "C" <= ${period}::text)
@@ -69,7 +80,7 @@ function changedGroup(period: SQL, ended?: string[]): SQL {
     JOIN ${charges} ac ON ac.enrollment_id = a.id AND ac.center_id = a.center_id AND ac.period = ${period}
     WHERE a.student_id = e.student_id AND a.center_id = e.center_id AND ag.subject_id = g.subject_id
       AND (a.start_date, a.created_at) < (e.start_date, e.created_at)
-      AND a.end_date > a.start_date AND a.end_date > ${first} AND a.end_date < ${next}
+      AND ${reallyRan("a", first)} AND a.end_date < ${next}
       ${ended === undefined ? sql`` : sql`AND a.id = ANY(${uuids(ended)})`}
       AND (a.group_id <> e.group_id OR EXISTS (
         SELECT 1 FROM ${enrollments} m
@@ -90,7 +101,8 @@ function changedGroup(period: SQL, ended?: string[]): SQL {
  * - the student is active, not deleted and not hidden by a clean-up;
  * - the group is active and not paused for the month;
  * - it has no fee for the month yet, and neither has another enrolment of the student in the same
- *   group, unless that one was forgiven (ruling 24);
+ *   group, unless that one was forgiven and never really ran in the month (rulings 24 and 30): a
+ *   fee staff forgave for a month the student was there is still the group's fee for it;
  * - no earlier group the student left this month covers it (`changedGroup`).
  */
 function toCharge(period: string, only: Narrow): SQL {
@@ -110,7 +122,8 @@ function toCharge(period: string, only: Narrow): SQL {
         SELECT 1 FROM ${enrollments} e2
         JOIN ${charges} c2 ON c2.enrollment_id = e2.id AND c2.center_id = e2.center_id
         WHERE e2.student_id = e.student_id AND e2.group_id = e.group_id AND e2.center_id = e.center_id
-          AND c2.period = ${period}::text AND (e2.id = e.id OR c2.waived_at IS NULL)
+          AND c2.period = ${period}::text
+          AND (e2.id = e.id OR c2.waived_at IS NULL OR ${reallyRan("e2", sql`${periodBounds(period).first}::date`)})
       )
       AND NOT ${changedGroup(sql`${period}::text`)}`;
 }
