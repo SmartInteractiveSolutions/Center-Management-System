@@ -53,7 +53,7 @@ const LOOKUPS_PER_MINUTE = 3;
  */
 const QUEUED_GIVE_UP_MS = 30 * 60 * 1000;
 /** A message handed over this lately most likely has no result yet: the others are asked about first. */
-const RESULT_READY_MS = 20_000;
+const RESULT_READY_MS = 60_000;
 /** A claim this old belongs to a send that died midway. */
 const INTERRUPTED_AFTER_MS = 2 * 60 * 1000;
 const MINUTE_MS = 60_000;
@@ -214,14 +214,16 @@ async function giveUpStale(db: Db, centerId: string, at: Date): Promise<void> {
     .select({
       id: campaignRecipients.id,
       partsSent: campaignRecipients.partsSent,
-      attachments: sql<number>`(SELECT count(*)::int FROM ${campaignAttachments} WHERE ${campaignAttachments.campaignId} = ${campaignRecipients.campaignId})`,
+      attachments: count(campaignAttachments.id),
     })
     .from(campaignRecipients)
-    .where(staleClaim);
+    .leftJoin(campaignAttachments, eq(campaignAttachments.campaignId, campaignRecipients.campaignId))
+    .where(staleClaim)
+    .groupBy(campaignRecipients.id);
   for (const r of stale) {
     await db
       .update(campaignRecipients)
-      .set({ status: "failed", error: interruptedError(r.partsSent, partCount(Number(r.attachments))) })
+      .set({ status: "failed", error: interruptedError(r.partsSent, partCount(r.attachments)) })
       .where(and(eq(campaignRecipients.id, r.id), staleClaim));
   }
   await db
@@ -369,11 +371,12 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
           .set({ status: "failed", error: result.error, lastCheckedAt: at })
           .where(stillQueued);
       } else {
-        // Still processing, or the lookup failed (404 included): asked again in a later run.
-        const error = result.state === "retry" ? result.error : undefined;
+        // Still processing, or the lookup failed (404 included: it says nothing new about the
+        // message, so an earlier error stays its reason): asked again in a later run.
+        const error = result.state === "retry" ? result.error : null;
         await db
           .update(campaignRecipients)
-          .set({ lastCheckedAt: at, ...(error ? { error } : {}) })
+          .set({ lastCheckedAt: at, ...(error !== undefined ? { error } : {}) })
           .where(stillQueued);
       }
     }

@@ -41,12 +41,14 @@ export function ResendDialog({
   const { t, locale } = useI18n();
   const c = t.campaigns;
   const id = useId();
-  const [checked, setChecked] = useState(false);
+  /** The count the person ticked for: when it changes under an open window, they tick again. */
+  const [checkedCount, setCheckedCount] = useState<number | null>(null);
+  const checked = checkedCount === count;
   const unclear = kind === "unclear";
   const label = unclear ? c.resendUnclear : c.resend;
 
   return (
-    <AlertDialog onOpenChange={() => setChecked(false)}>
+    <AlertDialog onOpenChange={() => setCheckedCount(null)}>
       <AlertDialogTrigger asChild>
         <Button type="button" variant={unclear ? "outline" : "default"} disabled={disabled}>
           {label}
@@ -61,7 +63,7 @@ export function ResendDialog({
         </AlertDialogHeader>
         {unclear && (
           <div className="flex items-start gap-3 rounded-lg bg-muted/50 p-3">
-            <Checkbox id={id} className="mt-0.5" checked={checked} onCheckedChange={(v) => setChecked(v === true)} />
+            <Checkbox id={id} className="mt-0.5" checked={checked} onCheckedChange={(v) => setCheckedCount(v === true ? count : null)} />
             <Label htmlFor={id} className="leading-snug">
               {c.resendUnclearCheck}
             </Label>

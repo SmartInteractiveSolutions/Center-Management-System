@@ -22,7 +22,7 @@ import {
   type MediaKind,
 } from "@/lib/campaigns/media";
 import { MESSAGE_MAX, personalize } from "@/lib/campaigns/message";
-import { UNCLEAR_STARTS, campaignParts, cancelledError, partCount } from "@/lib/campaigns/parts";
+import { MAY_STILL_SEND_MS, NO_RESULT, UNCLEAR_STARTS, campaignParts, cancelledError, partCount } from "@/lib/campaigns/parts";
 import { parseInternational } from "@/lib/campaigns/international";
 import { MAX_RECIPIENTS, checkCampaignMobile, toCampaignMobile } from "@/lib/campaigns/recipients";
 import { SHOWN_STATUSES, type ShownStatus } from "@/lib/campaigns/shown-status";
@@ -84,6 +84,8 @@ export type CampaignDetail = CampaignSummary & {
   pausedReason: CampaignPauseReason | null;
   /** The failed numbers whose message may have arrived all the same (see `resendFailed`). */
   failedUnclear: number;
+  /** Of those, the ones that can't be sent to again yet: see `MAY_STILL_SEND_MS`. */
+  unclearTooSoon: number;
   message: string;
   /** In sending order: the first goes with the message as its caption. */
   attachments: CampaignMedia[];
@@ -234,6 +236,13 @@ const unclearSql = (parts: number) =>
     parts > 1 ? gte(campaignRecipients.partsSent, parts) : undefined,
   )!;
 
+/** A number with no result whose message may still go out: sending again now could reach it twice. */
+const tooSoon = () =>
+  and(
+    like(campaignRecipients.error, `${NO_RESULT}%`),
+    gt(campaignRecipients.queuedAt, new Date(Date.now() - MAY_STILL_SEND_MS)),
+  )!;
+
 const total = (c: RecipientCounts) => c.pending + c.sending + c.queued + c.sent + c.unconfirmed + c.failed + c.skipped;
 
 const summaryColumns = {
@@ -321,12 +330,14 @@ export async function getCampaign(
     counts.failed + counts.unconfirmed,
     await db.$count(campaignRecipients, and(failedIn(id), unclearSql(partCount(attachments.length)))),
   );
+  const unclearTooSoon = Math.min(failedUnclear, await db.$count(campaignRecipients, and(failedIn(id), tooSoon())));
   const { message, ...summary } = row;
   return {
     ...summary,
     counts,
     total: total(counts),
     failedUnclear,
+    unclearTooSoon,
     message,
     attachments,
     recipients,
@@ -466,7 +477,8 @@ export async function startCampaign(db: Db, actor: Actor, scope: CenterScope, id
  * Sends a campaign again to its failed numbers: they go back in line and it becomes `sending`
  * (paused or done before), so whoever was still waiting gets it too. By default only the numbers
  * WhatsApp refused; with `unclear`, only those that may have got some of it, which a person chooses
- * knowing they may get it twice. A number cut short between its messages carries on from the one
+ * knowing they may get it twice: `expected` is how many the person was shown, and any other number
+ * is refused, as more may have been given up since. One with no result waits a day first. A number cut short between its messages carries on from the one
  * that failed; one that was handed them all gets them all again. Refused once the campaign's files
  * are deleted. Returns how many numbers. Needs edit.
  */
@@ -475,7 +487,7 @@ export async function resendFailed(
   actor: Actor,
   scope: CenterScope,
   id: string,
-  opts: { unclear: boolean },
+  opts: { unclear: false } | { unclear: true; expected: number },
 ): Promise<{ count: number }> {
   requirePermission(actor, "campaigns.edit");
   const { centerId, count } = await db.transaction(async (tx) => {
@@ -496,9 +508,10 @@ export async function resendFailed(
         lastCheckedAt: null,
         partsSent: sql`CASE WHEN ${campaignRecipients.partsSent} >= ${parts} THEN 0 ELSE ${campaignRecipients.partsSent} END`,
       })
-      .where(and(failedIn(row.id), opts.unclear ? unclearSql(parts) : not(unclearSql(parts))))
+      .where(and(failedIn(row.id), opts.unclear ? and(unclearSql(parts), not(tooSoon())) : not(unclearSql(parts))))
       .returning({ id: campaignRecipients.id });
     if (again.length === 0) throw new ValidationError("nothingToResend");
+    if (opts.unclear && again.length !== opts.expected) throw new ValidationError("resendChanged"); // undoes it all
     await tx
       .update(campaigns)
       .set({ status: "sending", pausedReason: null, finishedAt: null })

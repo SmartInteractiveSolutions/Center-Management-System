@@ -45,6 +45,8 @@ export type CampaignViewData = {
   pausedReason: CampaignPauseReason | null;
   /** The failed numbers whose message may have arrived all the same. */
   failedUnclear: number;
+  /** Of those, the ones that can't be sent to again yet. */
+  unclearTooSoon: number;
 };
 
 export type CampaignRights = { add: boolean; edit: boolean; delete: boolean };
@@ -96,11 +98,12 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
       else router.refresh();
     });
 
-  const resend = (unclear: boolean) =>
+  const resend = (unclear: number | null) =>
     start(async () => {
       const res = await resendFailedAction(id, unclear);
       if (!res.ok) {
         toast.error(formatError(t.errors, locale, res.error));
+        router.refresh(); // the numbers may have changed since the page was shown
         return;
       }
       toast.success(interpolate(c.resent, { count: formatNumber(res.data.count, locale) }));
@@ -111,6 +114,7 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
   const disabled = pending;
   const failed = campaign.counts.failed + campaign.counts.unconfirmed;
   const refused = failed - campaign.failedUnclear;
+  const unclear = campaign.failedUnclear - campaign.unclearTooSoon;
   const hasFailed = allowed.resend && failed > 0;
   const filesGone = campaign.attachments.some((a) => !a.url);
   const canResend = hasFailed && !filesGone;
@@ -181,6 +185,8 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
 
         {hasFailed && filesGone && <p className="text-sm text-muted-foreground">{c.resendFilesGone}</p>}
 
+        {canResend && campaign.unclearTooSoon > 0 && <p className="text-sm text-muted-foreground">{c.resendTooSoon}</p>}
+
         {(allowed.start || allowed.resume || canResend || allowed.pause || allowed.cancel || allowed.delete) && (
           <div className="flex flex-wrap gap-2">
             {allowed.start && (
@@ -194,21 +200,15 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
               </Button>
             )}
             {canResend && refused > 0 && (
-              <ResendDialog kind="refused" count={refused} alsoWaiting={alsoWaiting} disabled={disabled} onConfirm={() => resend(false)} />
+              <ResendDialog kind="refused" count={refused} alsoWaiting={alsoWaiting} disabled={disabled} onConfirm={() => resend(null)} />
             )}
             {allowed.pause && (
               <Button type="button" variant="outline" disabled={disabled} onClick={() => run(pauseCampaignAction, c.paused)}>
                 {c.pause}
               </Button>
             )}
-            {canResend && campaign.failedUnclear > 0 && (
-              <ResendDialog
-                kind="unclear"
-                count={campaign.failedUnclear}
-                alsoWaiting={alsoWaiting}
-                disabled={disabled}
-                onConfirm={() => resend(true)}
-              />
+            {canResend && unclear > 0 && (
+              <ResendDialog kind="unclear" count={unclear} alsoWaiting={alsoWaiting} disabled={disabled} onConfirm={() => resend(unclear)} />
             )}
             {allowed.cancel && (
               <ConfirmDialog

@@ -680,7 +680,7 @@ describe("resendFailed", () => {
       failed(unsureError("timed out", 0, 1), { partsSent: 0 }),
       failed(interruptedError(0, 1), { partsSent: 0 }),
     ]);
-    expect(await resendFailed(fx.db, manager, miami, id, { unclear: true })).toEqual({ count: 3 });
+    expect(await resendFailed(fx.db, manager, miami, id, { unclear: true, expected: 3 })).toEqual({ count: 3 });
     expect((await rowsOf(id)).map((r) => r.status)).toEqual(["failed", "pending", "pending", "pending"]);
   });
 
@@ -698,7 +698,7 @@ describe("resendFailed", () => {
     expect((await getCampaign(fx.db, manager, miami, id)).failedUnclear).toBe(1);
     await resendFailed(fx.db, manager, miami, id, { unclear: false });
     expect((await rowsOf(id)).map((r) => [r.status, r.partsSent])).toEqual([["failed", 2], ["pending", 0]]);
-    await resendFailed(fx.db, manager, miami, id, { unclear: true });
+    await resendFailed(fx.db, manager, miami, id, { unclear: true, expected: 1 });
     expect((await rowsOf(id)).map((r) => [r.status, r.partsSent])).toEqual([["pending", 0], ["pending", 0]]);
   });
 
@@ -712,6 +712,29 @@ describe("resendFailed", () => {
     const c = await getCampaign(fx.db, manager, miami, id);
     expect(c.counts).toMatchObject({ failed: 1, unconfirmed: 2, sent: 1 });
     expect(c.failedUnclear).toBe(2);
+  });
+
+  it("more numbers may have got it than the person was shown: refused, and nobody is sent to", async () => {
+    const id = await sentCampaign([failed(NO_RESULT), failed(NO_RESULT), failed(NO_RESULT)]);
+    expect(await codeOf(resendFailed(fx.db, manager, miami, id, { unclear: true, expected: 2 }))).toBe("resendChanged");
+    expect((await rowsOf(id)).map((r) => r.status)).toEqual(["failed", "failed", "failed"]);
+    expect(await statusOf(id)).toBe("done");
+    expect(h.afters).toEqual([]);
+  });
+
+  it("a message with no result may still go out for a day: it can't be sent again before that", async () => {
+    const hoursAgo = (n: number) => new Date(Date.now() - n * 60 * 60 * 1000);
+    const id = await sentCampaign([
+      failed(`${NO_RESULT} (Instance is offline)`, { queuedAt: hoursAgo(23) }),
+      failed(NO_RESULT, { queuedAt: hoursAgo(25) }),
+      failed("number does not exist", { queuedAt: hoursAgo(1) }),
+    ]);
+    const c = await getCampaign(fx.db, manager, miami, id);
+    expect(c).toMatchObject({ failedUnclear: 2, unclearTooSoon: 1 });
+    expect(await resendFailed(fx.db, manager, miami, id, { unclear: true, expected: 1 })).toEqual({ count: 1 });
+    expect((await rowsOf(id)).map((r) => r.status)).toEqual(["failed", "pending", "failed"]);
+    expect(await resendFailed(fx.db, manager, miami, id, { unclear: false })).toEqual({ count: 1 });
+    expect((await rowsOf(id)).map((r) => r.status)).toEqual(["failed", "pending", "pending"]);
   });
 
   it("shows those that may have arrived as unconfirmed, apart from the refused: counts, rows and filter", async () => {
@@ -749,7 +772,7 @@ describe("resendFailed", () => {
     for (const s of ["draft", "cancelled"] as const) {
       const id = await sentCampaign([failed("no")]);
       await setStatus(id, s);
-      expect(await codeOf(resendFailed(fx.db, manager, miami, id, { unclear: true })), s).toBe("campaignState");
+      expect(await codeOf(resendFailed(fx.db, manager, miami, id, { unclear: true, expected: 1 })), s).toBe("campaignState");
     }
   });
 
@@ -758,8 +781,8 @@ describe("resendFailed", () => {
     expect(await codeOf(resendFailed(fx.db, manager, miami, id, { unclear: false }))).toBe("nothingToResend");
     expect(await statusOf(id)).toBe("done");
     expect(h.afters).toEqual([]);
-    await resendFailed(fx.db, manager, miami, id, { unclear: true });
-    expect(await codeOf(resendFailed(fx.db, manager, miami, id, { unclear: true }))).toBe("nothingToResend");
+    await resendFailed(fx.db, manager, miami, id, { unclear: true, expected: 1 });
+    expect(await codeOf(resendFailed(fx.db, manager, miami, id, { unclear: true, expected: 1 }))).toBe("nothingToResend");
   });
 
   it("is refused once the campaign's files are deleted", async () => {

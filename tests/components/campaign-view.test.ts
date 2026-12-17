@@ -33,6 +33,7 @@ const base: CampaignViewData = {
   finishedAt: null,
   pausedReason: null,
   failedUnclear: 0,
+  unclearTooSoon: 0,
 };
 const ALL = { add: true, edit: true, delete: true };
 
@@ -133,6 +134,17 @@ describe("campaign view", () => {
     expect(button(both, c.resendUnclear)).toBe(true);
     // Counted as dealt with, like the failed ones.
     expect(both).toContain('aria-valuenow="38"');
+  });
+
+  it("says when the numbers with no result can be sent to again, and offers only those that can", () => {
+    const counts = { ...base.counts, failed: 0, unconfirmed: 5 };
+    const allTooSoon = render({ status: "done", counts, failedUnclear: 5, unclearTooSoon: 5 });
+    expect(button(allTooSoon, c.resendUnclear)).toBe(false);
+    expect(allTooSoon).toContain(c.resendTooSoon);
+    const some = render({ status: "done", counts, failedUnclear: 5, unclearTooSoon: 2 });
+    expect(button(some, c.resendUnclear)).toBe(true);
+    expect(some).toContain(c.resendTooSoon);
+    expect(render({ status: "done", counts, failedUnclear: 5 })).not.toContain(c.resendTooSoon);
   });
 
   it("once the files are deleted, says why the failed numbers can't be sent again", () => {

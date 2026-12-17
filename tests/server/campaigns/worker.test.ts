@@ -919,6 +919,26 @@ describe("runWorkerBatch: queued lookups that find nothing", () => {
     expect((await campaignRow(id)).status).toBe("done");
   });
 
+  it("a request being processed again after an error loses that error's reason", async () => {
+    const id = await makeCampaign({ recipients: [{ mobile: mobile(1), queuedUuid: "a", ...queuedAgo(60_000) }] });
+    const c = clock();
+    await run(c, fakeSender(c, { defaultResult: { state: "retry", error: "Instance is offline" } }).sender);
+    c.advance(2 * 60_000);
+    await run(c, fakeSender(c, { defaultResult: { state: "processing" } }).sender);
+    expect(await recipient(id, mobile(1))).toMatchObject({ status: "queued", error: null });
+  });
+
+  it("an interrupted number counts its own campaign's messages, not every campaign's", async () => {
+    const file = (n: number) => ({ url: `https://x/${n}.png`, kind: "image" as const, mimetype: "image/png", name: `${n}.png` });
+    await makeCampaign({ attachments: [file(1), file(2), file(3)], recipients: [] });
+    const id = await makeCampaign({
+      attachments: [file(4), file(5)],
+      recipients: [{ mobile: mobile(1), status: "sending", queuedAt: new Date(T0 - 5 * 60_000), partsSent: 1 }],
+    });
+    await run(clock(), null);
+    expect((await recipient(id, mobile(1))).error).toContain("after 1 of 2 messages");
+  });
+
   it("keeps the reason of a Hypersender error: shown if the number is given up, gone if it is sent after all", async () => {
     const id = await makeCampaign({
       recipients: [
@@ -930,7 +950,7 @@ describe("runWorkerBatch: queued lookups that find nothing", () => {
     await run(c, fakeSender(c, { defaultResult: { state: "retry", error: "Instance is offline" } }).sender);
     expect(await recipient(id, mobile(1))).toMatchObject({ status: "queued" });
     c.advance(2 * 60_000);
-    await run(c, fakeSender(c, { results: { a: { state: "sent" } } }).sender);
+    await run(c, fakeSender(c, { results: { a: { state: "sent" } }, defaultResult: { state: "retry" } }).sender);
     expect(await recipient(id, mobile(1))).toMatchObject({ status: "sent", error: null });
     c.advance(30 * 60_000);
     await run(c, fakeSender(c).sender);
