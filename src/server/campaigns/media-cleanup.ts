@@ -1,6 +1,6 @@
 import "server-only";
 import { del, list } from "@vercel/blob";
-import { and, eq, inArray, like, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, like, ne, sql } from "drizzle-orm";
 import { campaignAttachments, campaignRecipients, campaigns } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { MEDIA_FOLDER } from "@/lib/campaigns/media";
@@ -59,7 +59,7 @@ const overSql = (now: Date) => sql`(
   AND NOT ${anyRecipient("'sending', 'queued'")}
   AND NOT (
     ${campaigns.status} = 'done'
-    AND ${campaigns.finishedAt} > ${new Date(now.getTime() - RESEND_KEEP_MS).toISOString()}::timestamptz
+    AND coalesce(${campaigns.finishedAt} > ${new Date(now.getTime() - RESEND_KEEP_MS).toISOString()}::timestamptz, false)
     AND ${anyRecipient("'failed'")}
   )
 )`;
@@ -75,7 +75,8 @@ async function removeFiles(store: MediaStore, urls: string[], onRemoved?: (urls:
 
 /**
  * Deletes the files of finished campaigns (of one branch, or all), except one an unfinished
- * campaign also uses. Returns how many. Never throws: a failure is logged and tried again by
+ * campaign also uses. The campaigns stay locked meanwhile, so none is sent again while its files
+ * go. Returns how many. Never throws: a failure is logged and tried again by
  * the next run.
  */
 export async function purgeFinishedMedia(
@@ -87,29 +88,45 @@ export async function purgeFinishedMedia(
   if (!store) return 0;
   try {
     const over = overSql(now);
-    const rows = await db
-      .selectDistinct({ url: campaignAttachments.url })
+    const stored = like(campaignAttachments.url, `https://%.public.blob.vercel-storage.com/${MEDIA_FOLDER}%`);
+    const found = await db
+      .selectDistinct({ id: campaigns.id })
       .from(campaignAttachments)
       .innerJoin(campaigns, eq(campaigns.id, campaignAttachments.campaignId))
-      .where(
-        and(
-          centerId ? eq(campaignAttachments.centerId, centerId) : undefined,
-          like(campaignAttachments.url, `https://%.public.blob.vercel-storage.com/${MEDIA_FOLDER}%`),
-          over,
-        ),
-      );
-    if (rows.length === 0) return 0;
-    const inUse = await db
-      .select({ url: campaignAttachments.url })
-      .from(campaignAttachments)
-      .innerJoin(campaigns, eq(campaigns.id, campaignAttachments.campaignId))
-      .where(and(inArray(campaignAttachments.url, rows.map((r) => r.url)), sql`(${over}) IS NOT TRUE`));
-    const keep = new Set(inUse.map((r) => r.url));
-    return await removeFiles(
-      store,
-      rows.map((r) => r.url).filter((u) => !keep.has(u)),
-      (urls) => db.update(campaignAttachments).set({ url: "" }).where(inArray(campaignAttachments.url, urls)),
-    );
+      .where(and(centerId ? eq(campaignAttachments.centerId, centerId) : undefined, stored, over));
+    if (found.length === 0) return 0;
+    return await db.transaction(async (tx) => {
+      const ids = inArray(campaigns.id, found.map((c) => c.id));
+      await tx.select({ id: campaigns.id }).from(campaigns).where(ids).orderBy(asc(campaigns.id)).for("update");
+      // Read again now that they are locked: one may have been sent again since.
+      const rows = await tx
+        .selectDistinct({ url: campaignAttachments.url })
+        .from(campaignAttachments)
+        .innerJoin(campaigns, eq(campaigns.id, campaignAttachments.campaignId))
+        .where(and(ids, stored, over));
+      if (rows.length === 0) return 0;
+      const inUse = await tx
+        .select({ url: campaignAttachments.url })
+        .from(campaignAttachments)
+        .innerJoin(campaigns, eq(campaigns.id, campaignAttachments.campaignId))
+        .where(and(inArray(campaignAttachments.url, rows.map((r) => r.url)), sql`(${over}) IS NOT TRUE`));
+      const keep = new Set(inUse.map((r) => r.url));
+      let done = 0;
+      try {
+        await removeFiles(
+          store,
+          rows.map((r) => r.url).filter((u) => !keep.has(u)),
+          async (urls) => {
+            await tx.update(campaignAttachments).set({ url: "" }).where(inArray(campaignAttachments.url, urls));
+            done += urls.length;
+          },
+        );
+      } catch (err) {
+        // What was deleted before it is still recorded; the next run tries the rest.
+        logServerError("campaign media cleanup", err);
+      }
+      return done;
+    });
   } catch (err) {
     logServerError("campaign media cleanup", err);
     return 0;

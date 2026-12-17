@@ -29,8 +29,8 @@ export type SendResult =
 export type ConnectionState = "ok" | "auth" | "down" | "refused";
 
 /**
- * A queued request's outcome. `retry` covers a lookup that failed (429, 5xx, a network error,
- * or a 404: the request isn't found yet); `auth` a 401/403 on the lookup.
+ * A queued request's outcome. `retry` covers a lookup that failed itself (a network error, or
+ * any refusal: a 404 means it isn't found yet); `auth` a 401/403 on the lookup.
  */
 export type QueuedResult =
   | { state: "processing" }
@@ -224,8 +224,8 @@ export function createHypersender(opts: HypersenderOptions): Hypersender {
       }
       const { status, body } = reply;
       if (isAuthStatus(status)) return { state: "auth" };
-      if (status === 404 || status === 429 || status >= 500) return { state: "retry" };
-      if (status < 200 || status >= 300) return { state: "failed", error: messageOf(body, `HTTP ${status}`) };
+      // The lookup itself didn't work (404: not found yet). That says nothing of the message.
+      if (status < 200 || status >= 300) return { state: "retry" };
       const record = isRecord(body) && isRecord(body.data) && !("response_status" in body) ? body.data : body;
       const raw = isRecord(record) ? record.response_status : undefined;
       if (raw === null || raw === undefined || raw === "") return { state: "processing" };

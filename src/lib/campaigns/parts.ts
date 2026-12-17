@@ -50,10 +50,10 @@ export const unsureError = (error: string, sent: number, total: number) =>
 export const isUnsureError = (error: string | null) => error?.startsWith(UNSURE) ?? false;
 
 /**
- * How the errors start that leave it open whether the message arrived. Any other failure is WhatsApp's
- * refusal, so sending again can't reach anyone twice.
+ * How the errors start that leave it open whether the message arrived (the last: taken by WhatsApp,
+ * before such replies were kept as `UNSURE`).
  */
-export const UNCLEAR_STARTS = [NO_RESULT, UNSURE, INTERRUPTED] as const;
+export const UNCLEAR_STARTS = [NO_RESULT, UNSURE, INTERRUPTED, "no queued request id"] as const;
 
 /** How many messages a number gets: one per attachment, or the text alone. */
 export const partCount = (attachments: number) => Math.max(1, attachments);

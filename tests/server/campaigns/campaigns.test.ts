@@ -626,6 +626,7 @@ describe("the campaign's states", () => {
 describe("resendFailed", () => {
   const PHONES = ["01000000001", "01000000002", "01000000003", "01000000004", "01000000005", "01000000006"];
   type Row = Partial<typeof campaignRecipients.$inferInsert>;
+  const TWO = [MEDIA, { ...MEDIA, url: MEDIA.url.replace("flyer", "second") }];
 
   /** A campaign whose numbers are in the given states, as a finished send leaves them. */
   async function sentCampaign(rows: Row[], over: Record<string, unknown> = {}) {
@@ -683,13 +684,27 @@ describe("resendFailed", () => {
     expect((await rowsOf(id)).every((r) => r.status === "pending")).toBe(true);
   });
 
-  it("a number stopped between its messages carries on from the one that failed; one that got them all starts over", async () => {
-    const id = await sentCampaign(
-      [failed(refusedError("too big", 1, 2), { partsSent: 1 }), failed("number does not exist", { partsSent: 2 })],
-      { attachments: [MEDIA, { ...MEDIA, url: MEDIA.url.replace("flyer", "second") }] },
-    );
+  it("a number stopped between its messages carries on from the one that failed", async () => {
+    const id = await sentCampaign([failed(refusedError("too big", 1, 2), { partsSent: 1 })], { attachments: TWO });
     await resendFailed(fx.db, manager, miami, id, { unclear: false });
-    expect((await rowsOf(id)).map((r) => [r.status, r.partsSent])).toEqual([["pending", 1], ["pending", 0]]);
+    expect((await rowsOf(id)).map((r) => [r.status, r.partsSent])).toEqual([["pending", 1]]);
+  });
+
+  it("a number handed all its messages whose last one failed may have the earlier ones: only when asked, all again", async () => {
+    const id = await sentCampaign(
+      [failed("file could not be fetched", { partsSent: 2 }), failed("too big", { partsSent: 0 })],
+      { attachments: TWO },
+    );
+    expect((await getCampaign(fx.db, manager, miami, id)).failedUnclear).toBe(1);
+    await resendFailed(fx.db, manager, miami, id, { unclear: false });
+    expect((await rowsOf(id)).map((r) => [r.status, r.partsSent])).toEqual([["failed", 2], ["pending", 0]]);
+    await resendFailed(fx.db, manager, miami, id, { unclear: true });
+    expect((await rowsOf(id)).map((r) => [r.status, r.partsSent])).toEqual([["pending", 0], ["pending", 0]]);
+  });
+
+  it("an accepted message whose reply had no id may have arrived too", async () => {
+    const id = await sentCampaign([failed("no queued request id in the reply", { partsSent: 0 })]);
+    expect((await getCampaign(fx.db, manager, miami, id)).failedUnclear).toBe(1);
   });
 
   it("counts the failed numbers with no clear answer, for the question on the page", async () => {

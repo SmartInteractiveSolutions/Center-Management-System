@@ -1,6 +1,6 @@
 import "server-only";
 import { after } from "next/server";
-import { and, asc, desc, eq, gt, inArray, isNull, like, not, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, like, not, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   RECIPIENT_STATUSES,
@@ -216,11 +216,17 @@ async function countsFor(db: Executor, ids: string[]): Promise<Map<string, Recip
 const failedIn = (campaignId: string) =>
   and(eq(campaignRecipients.campaignId, campaignId), eq(campaignRecipients.status, "failed"));
 
-/** A failed number whose message may have arrived: WhatsApp never said. The rest were refused. */
-const unclearSql = or(
-  isNull(campaignRecipients.error),
-  ...UNCLEAR_STARTS.map((start) => like(campaignRecipients.error, `${start}%`)),
-)!;
+/**
+ * A failed number that may have got the message, or some of its `parts` messages; the rest were
+ * refused, so nothing reaches them twice. Only the last message's result is looked up: when that one
+ * failed, the ones before it may have arrived.
+ */
+const unclearSql = (parts: number) =>
+  or(
+    isNull(campaignRecipients.error),
+    ...UNCLEAR_STARTS.map((start) => like(campaignRecipients.error, `${start}%`)),
+    parts > 1 ? gte(campaignRecipients.partsSent, parts) : undefined,
+  )!;
 
 const total = (c: RecipientCounts) => c.pending + c.sending + c.queued + c.sent + c.failed + c.skipped;
 
@@ -303,8 +309,12 @@ export async function getCampaign(
     .limit(RECIPIENTS_PER_PAGE)
     .offset((page - 1) * RECIPIENTS_PER_PAGE);
 
-  const failedUnclear = counts.failed > 0 ? await db.$count(campaignRecipients, and(failedIn(id), unclearSql)) : 0;
   const attachments = await attachmentsOf(db, id);
+  // Read after the counts: a number that failed in between isn't in them yet.
+  const failedUnclear = Math.min(
+    counts.failed,
+    await db.$count(campaignRecipients, and(failedIn(id), unclearSql(partCount(attachments.length)))),
+  );
   const { message, ...summary } = row;
   return {
     ...summary,
@@ -449,10 +459,10 @@ export async function startCampaign(db: Db, actor: Actor, scope: CenterScope, id
 /**
  * Sends a campaign again to its failed numbers: they go back in line and it becomes `sending`
  * (paused or done before), so whoever was still waiting gets it too. By default only the numbers
- * WhatsApp refused; with `unclear`, also those whose message may have arrived, which a person
- * chooses knowing some may get it twice. A number cut short between its messages carries on from
- * the one that failed; one that was handed them all gets them all again. Refused once the
- * campaign's files are deleted. Returns how many numbers. Needs edit.
+ * WhatsApp refused; with `unclear`, also those that may have got some of it, which a person chooses
+ * knowing they may get it twice. A number cut short between its messages carries on from the one
+ * that failed; one that was handed them all gets them all again. Refused once the campaign's files
+ * are deleted. Returns how many numbers. Needs edit.
  */
 export async function resendFailed(
   db: Db,
@@ -480,7 +490,7 @@ export async function resendFailed(
         lastCheckedAt: null,
         partsSent: sql`CASE WHEN ${campaignRecipients.partsSent} >= ${parts} THEN 0 ELSE ${campaignRecipients.partsSent} END`,
       })
-      .where(and(failedIn(row.id), opts.unclear ? undefined : not(unclearSql)))
+      .where(and(failedIn(row.id), opts.unclear ? undefined : not(unclearSql(parts))))
       .returning({ id: campaignRecipients.id });
     if (again.length === 0) throw new ValidationError("nothingToResend");
     await tx
