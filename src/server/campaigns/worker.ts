@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, lt, not, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, not, or, sql } from "drizzle-orm";
 import {
   campaignAttachments,
   campaignRecipients,
@@ -24,7 +24,7 @@ import {
 } from "@/lib/campaigns/parts";
 import { isUuid } from "@/lib/uuid";
 import { pauseSendingCampaigns } from "./auto-pause";
-import { chatIdFor, sendPart, type Hypersender } from "../whatsapp/hypersender";
+import { chatIdFor, sendPart, type Hypersender, type QueuedResult } from "../whatsapp/hypersender";
 import { loadSender } from "../whatsapp/connections";
 
 /**
@@ -45,10 +45,15 @@ export const BATCH_BUDGET_MS = 38_000;
 const LEASE_GRACE_MS = 15_000;
 /** Each Hypersender call gives up after this; no call starts unless it fits in the budget. */
 const CALL_TIMEOUT_MS = 10_000;
-/** Queued results looked up per batch, the least recently checked first. */
-const LOOKUPS_PER_BATCH = 50;
-/** A message with no result this long after it was queued is given up as failed. */
-const QUEUED_GIVE_UP_MS = 24 * 60 * 60 * 1000;
+/** Hypersender refuses more result lookups a minute than this (measured 2026-12-17; its docs don't say). */
+const LOOKUPS_PER_MINUTE = 3;
+/**
+ * A message with no result this long after it was queued is given up. Hypersender seems to drop
+ * results some 12 minutes after the hand-over, whatever its docs say.
+ */
+const QUEUED_GIVE_UP_MS = 30 * 60 * 1000;
+/** A message handed over this lately most likely has no result yet: the others are asked about first. */
+const RESULT_READY_MS = 60_000;
 /** A claim this old belongs to a send that died midway. */
 const INTERRUPTED_AFTER_MS = 2 * 60 * 1000;
 const MINUTE_MS = 60_000;
@@ -191,7 +196,8 @@ async function autoPause(db: Db, centerId: string, reason: CampaignPauseReason, 
 
 /**
  * Gives up, without asking WhatsApp: a claim older than 2 minutes (its send died midway: never
- * resent) and a queued message with no result a day after it was queued.
+ * resent) and a queued message with no result half an hour after it was queued. That one most
+ * likely went out; the last error Hypersender gave for it, if any, is kept as the reason.
  */
 async function giveUpStale(db: Db, centerId: string, at: Date): Promise<void> {
   await db
@@ -208,19 +214,21 @@ async function giveUpStale(db: Db, centerId: string, at: Date): Promise<void> {
     .select({
       id: campaignRecipients.id,
       partsSent: campaignRecipients.partsSent,
-      attachments: sql<number>`(SELECT count(*)::int FROM ${campaignAttachments} WHERE ${campaignAttachments.campaignId} = ${campaignRecipients.campaignId})`,
+      attachments: count(campaignAttachments.id),
     })
     .from(campaignRecipients)
-    .where(staleClaim);
+    .leftJoin(campaignAttachments, eq(campaignAttachments.campaignId, campaignRecipients.campaignId))
+    .where(staleClaim)
+    .groupBy(campaignRecipients.id);
   for (const r of stale) {
     await db
       .update(campaignRecipients)
-      .set({ status: "failed", error: interruptedError(r.partsSent, partCount(Number(r.attachments))) })
+      .set({ status: "failed", error: interruptedError(r.partsSent, partCount(r.attachments)) })
       .where(and(eq(campaignRecipients.id, r.id), staleClaim));
   }
   await db
     .update(campaignRecipients)
-    .set({ status: "failed", error: NO_RESULT })
+    .set({ status: "failed", error: sql`${NO_RESULT}::text || coalesce(' (' || ${campaignRecipients.error} || ')', '')` })
     .where(
       and(
         ofBranch,
@@ -231,6 +239,37 @@ async function giveUpStale(db: Db, centerId: string, at: Date): Promise<void> {
         ),
       ),
     );
+}
+
+/**
+ * The queued numbers of the branch to ask Hypersender about now: at most `LOOKUPS_PER_MINUTE` in
+ * any minute, and none twice in one. At the usual pace that is too few for every number, and a
+ * result is gone after some minutes, so the newest go first: working through the oldest would fall
+ * behind until every answer came too late.
+ */
+async function resultsToAskFor(db: Db, centerId: string, at: Date): Promise<{ id: string; uuid: string | null }[]> {
+  const ago = (ms: number) => new Date(at.getTime() - ms);
+  const ofBranch = eq(campaignRecipients.centerId, centerId);
+  const asked = await db.$count(campaignRecipients, and(ofBranch, gt(campaignRecipients.lastCheckedAt, ago(MINUTE_MS))));
+  if (asked >= LOOKUPS_PER_MINUTE) return [];
+  return db
+    .select({ id: campaignRecipients.id, uuid: campaignRecipients.queuedUuid })
+    .from(campaignRecipients)
+    .where(
+      and(
+        ofBranch,
+        eq(campaignRecipients.status, "queued"),
+        gte(campaignRecipients.queuedAt, ago(QUEUED_GIVE_UP_MS)),
+        or(isNull(campaignRecipients.lastCheckedAt), lte(campaignRecipients.lastCheckedAt, ago(MINUTE_MS))),
+      ),
+    )
+    .orderBy(
+      sql`${campaignRecipients.queuedAt} > ${ago(RESULT_READY_MS).toISOString()}::timestamptz`,
+      sql`${campaignRecipients.lastCheckedAt} ASC NULLS FIRST`,
+      desc(campaignRecipients.queuedAt),
+      asc(campaignRecipients.id),
+    )
+    .limit(LOOKUPS_PER_MINUTE - asked);
 }
 
 /**
@@ -311,37 +350,34 @@ export async function runWorkerBatch(db: Db, centerId: string, deps: WorkerDeps 
     const { client, perMinute } = sender;
 
     // 1. Results of what was handed to WhatsApp, whatever the campaign's status now.
-    const queued = await db
-      .select({ id: campaignRecipients.id, uuid: campaignRecipients.queuedUuid })
-      .from(campaignRecipients)
-      .where(and(eq(campaignRecipients.centerId, centerId), eq(campaignRecipients.status, "queued")))
-      .orderBy(
-        sql`${campaignRecipients.lastCheckedAt} ASC NULLS FIRST`,
-        asc(campaignRecipients.queuedAt),
-        asc(campaignRecipients.id),
-      )
-      .limit(LOOKUPS_PER_BATCH);
+    const queued = await resultsToAskFor(db, centerId, now());
     let answered = 0;
     for (const q of queued) {
       if (now().getTime() > lastCallAt) break;
-      const result = q.uuid ? await client.queuedResult(q.uuid) : ({ state: "retry" } as const);
+      const result: QueuedResult = q.uuid ? await client.queuedResult(q.uuid) : { state: "retry" };
       if (result.state === "auth") {
         await autoPause(db, centerId, "whatsappAuth");
         return paused;
       }
       if (result.state !== "retry") answered++;
+      if (result.state === "limited") break; // not looked up: it keeps its place
       const at = now();
       const stillQueued = and(eq(campaignRecipients.id, q.id), eq(campaignRecipients.status, "queued"));
       if (result.state === "sent") {
-        await db.update(campaignRecipients).set({ status: "sent", sentAt: at, lastCheckedAt: at }).where(stillQueued);
+        await db.update(campaignRecipients).set({ status: "sent", error: null, sentAt: at, lastCheckedAt: at }).where(stillQueued);
       } else if (result.state === "failed") {
         await db
           .update(campaignRecipients)
           .set({ status: "failed", error: result.error, lastCheckedAt: at })
           .where(stillQueued);
       } else {
-        // Still processing, or the lookup failed (404 included): asked again in a later run.
-        await db.update(campaignRecipients).set({ lastCheckedAt: at }).where(stillQueued);
+        // Still processing, or the lookup failed (404 included: it says nothing new about the
+        // message, so an earlier error stays its reason): asked again in a later run.
+        const error = result.state === "retry" ? result.error : null;
+        await db
+          .update(campaignRecipients)
+          .set({ lastCheckedAt: at, ...(error !== undefined ? { error } : {}) })
+          .where(stillQueued);
       }
     }
     await giveUpStale(db, centerId, now());

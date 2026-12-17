@@ -26,13 +26,14 @@ const base: CampaignViewData = {
   status: "draft",
   message: "أهلاً يا جماعة",
   attachments: [],
-  counts: { pending: 530, sending: 0, queued: 10, sent: 320, failed: 5, skipped: 0 },
+  counts: { pending: 530, sending: 0, queued: 10, sent: 320, unconfirmed: 0, failed: 5, skipped: 0 },
   total: 865,
   createdAt: new Date("2026-12-13T10:00:00Z"),
   startedAt: null,
   finishedAt: null,
   pausedReason: null,
   failedUnclear: 0,
+  unclearTooSoon: 0,
 };
 const ALL = { add: true, edit: true, delete: true };
 
@@ -115,6 +116,35 @@ describe("campaign view", () => {
     for (const status of ["draft", "cancelled"] as const) expect(render({ status }), status).not.toContain(c.resend);
     expect(render({ status: "done" }, { add: true, edit: false, delete: true })).not.toContain(c.resend);
     expect(render({ status: "done", counts: { ...base.counts, failed: 0 } })).not.toContain(c.resend);
+  });
+
+  it("asks apart about the numbers that may have got it, and explains what unconfirmed means", () => {
+    const refusedOnly = render({ status: "done" });
+    expect(button(refusedOnly, c.resend)).toBe(true);
+    expect(button(refusedOnly, c.resendUnclear)).toBe(false);
+    expect(refusedOnly).not.toContain(c.unconfirmedNote);
+
+    const unclearOnly = render({ status: "done", counts: { ...base.counts, failed: 0, unconfirmed: 5 }, failedUnclear: 5 });
+    expect(button(unclearOnly, c.resend)).toBe(false);
+    expect(button(unclearOnly, c.resendUnclear)).toBe(true);
+    expect(unclearOnly).toContain(c.unconfirmedNote);
+
+    const both = render({ status: "done", counts: { ...base.counts, unconfirmed: 3 }, failedUnclear: 3 });
+    expect(button(both, c.resend)).toBe(true);
+    expect(button(both, c.resendUnclear)).toBe(true);
+    // Counted as dealt with, like the failed ones.
+    expect(both).toContain('aria-valuenow="38"');
+  });
+
+  it("says when the numbers with no result can be sent to again, and offers only those that can", () => {
+    const counts = { ...base.counts, failed: 0, unconfirmed: 5 };
+    const allTooSoon = render({ status: "done", counts, failedUnclear: 5, unclearTooSoon: 5 });
+    expect(button(allTooSoon, c.resendUnclear)).toBe(false);
+    expect(allTooSoon).toContain(c.resendTooSoon);
+    const some = render({ status: "done", counts, failedUnclear: 5, unclearTooSoon: 2 });
+    expect(button(some, c.resendUnclear)).toBe(true);
+    expect(some).toContain(c.resendTooSoon);
+    expect(render({ status: "done", counts, failedUnclear: 5 })).not.toContain(c.resendTooSoon);
   });
 
   it("once the files are deleted, says why the failed numbers can't be sent again", () => {

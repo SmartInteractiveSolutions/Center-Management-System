@@ -233,7 +233,7 @@ describe("hypersender client", () => {
     ]);
   });
 
-  it("queuedResult maps response_status null / 200 / 422 / 500 to processing / sent / failed / retry", async () => {
+  it("queuedResult maps response_status null / 200 / 422 / 500 to processing / sent / failed / retry with its reason", async () => {
     const { fn, calls } = fakeFetch(
       json(200, { uuid: "q-1", response_status: null, response_body: null }),
       json(200, { uuid: "q-1", response_status: 200, response_body: { id: "m" } }),
@@ -244,7 +244,7 @@ describe("hypersender client", () => {
     expect(await c.queuedResult("q-1")).toEqual({ state: "processing" });
     expect(await c.queuedResult("q-1")).toEqual({ state: "sent" });
     expect(await c.queuedResult("q-1")).toEqual({ state: "failed", error: "Not on WhatsApp." });
-    expect(await c.queuedResult("q-1")).toEqual({ state: "retry" });
+    expect(await c.queuedResult("q-1")).toEqual({ state: "retry", error: "oops" });
     expect(calls[0].url).toBe(`${HYPERSENDER_BASE}/${INSTANCE}/queued-requests/q-1`);
     expect(calls[0].init.method).toBe("GET");
     expect((calls[0].init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
@@ -278,6 +278,11 @@ describe("hypersender client", () => {
     expect(await c.queuedResult("q")).toEqual({ state: "auth" });
     expect(await c.queuedResult("q")).toEqual({ state: "retry" });
     expect(await c.queuedResult("q")).toEqual({ state: "retry" });
+  });
+
+  it("queuedResult: a 429 lookup is limited, so the caller stops asking", async () => {
+    const { fn } = fakeFetch(json(429, { message: "Too Many Attempts." }));
+    expect(await client(fn).queuedResult("q")).toEqual({ state: "limited" });
   });
 
   it("checkConnection GETs contacts/get-all?per_page=1: ok on 2xx, auth on 401 / 403, down on 429 / 5xx or no answer, else refused", async () => {

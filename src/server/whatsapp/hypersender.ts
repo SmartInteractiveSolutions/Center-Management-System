@@ -30,13 +30,16 @@ export type ConnectionState = "ok" | "auth" | "down" | "refused";
 
 /**
  * A queued request's outcome. `retry` covers a lookup that failed itself (a network error, or
- * any refusal: a 404 means it isn't found yet); `auth` a 401/403 on the lookup.
+ * any refusal: a 404 means it isn't found yet, or no longer) and a request Hypersender answered
+ * with a 5xx, which it usually tries again itself (`error` says why); `limited` a 429 on the
+ * lookup: no more for now; `auth` a 401/403 on the lookup.
  */
 export type QueuedResult =
   | { state: "processing" }
   | { state: "sent" }
   | { state: "failed"; error: string }
-  | { state: "retry" }
+  | { state: "retry"; error?: string }
+  | { state: "limited" }
   | { state: "auth" };
 
 const isAuthStatus = (status: number) => status === 401 || status === 403;
@@ -224,6 +227,7 @@ export function createHypersender(opts: HypersenderOptions): Hypersender {
       }
       const { status, body } = reply;
       if (isAuthStatus(status)) return { state: "auth" };
+      if (status === 429) return { state: "limited" };
       // The lookup itself didn't work (404: not found yet). That says nothing of the message.
       if (status < 200 || status >= 300) return { state: "retry" };
       const record = isRecord(body) && isRecord(body.data) && !("response_status" in body) ? body.data : body;
@@ -232,11 +236,8 @@ export function createHypersender(opts: HypersenderOptions): Hypersender {
       const code = Number(raw);
       if (!Number.isFinite(code)) return { state: "retry" };
       if (code >= 200 && code < 300) return { state: "sent" };
-      if (code >= 400 && code < 500) {
-        const responseBody = isRecord(record) ? record.response_body : undefined;
-        return { state: "failed", error: messageOf(responseBody, `HTTP ${code}`) };
-      }
-      return { state: "retry" };
+      const error = messageOf(isRecord(record) ? record.response_body : undefined, `HTTP ${code}`);
+      return { state: code >= 400 && code < 500 ? "failed" : "retry", error };
     },
 
     async checkConnection() {

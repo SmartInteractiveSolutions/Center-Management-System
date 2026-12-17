@@ -1,11 +1,11 @@
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { RECIPIENT_STATUSES, type RecipientStatus } from "@/db/schema/campaigns";
 import { localizePath, type Locale } from "@/i18n/config";
 import { formatDate, formatNumber } from "@/i18n/format";
 import type { ClientDictionary } from "@/i18n/get-dictionary";
 import { interpolate } from "@/i18n/interpolate";
+import { SHOWN_STATUSES, type ShownStatus } from "@/lib/campaigns/shown-status";
 import type { CampaignRecipientRow, RecipientCounts } from "@/server/campaigns/campaigns";
 
 const STATUS_VARIANT = {
@@ -13,13 +13,14 @@ const STATUS_VARIANT = {
   sending: "secondary",
   queued: "secondary",
   sent: "default",
+  unconfirmed: "outline",
   failed: "destructive",
   skipped: "secondary",
-} as const satisfies Record<RecipientStatus, "default" | "secondary" | "outline" | "destructive">;
+} as const satisfies Record<ShownStatus, "default" | "secondary" | "outline" | "destructive">;
 
 /**
  * A campaign's numbers, 100 a page, filterable by status with plain links (the page reads
- * `?status=` and `?page=`). Failed numbers show WhatsApp's reason. Renders on the server.
+ * `?status=` and `?page=`). Failed and unconfirmed numbers show why. Renders on the server.
  */
 export function RecipientsTable({
   campaignId,
@@ -36,20 +37,20 @@ export function RecipientsTable({
   rows: CampaignRecipientRow[];
   counts: RecipientCounts;
   total: number;
-  filter: RecipientStatus | null;
+  filter: ShownStatus | null;
   page: number;
   pageCount: number;
   locale: Locale;
   t: ClientDictionary["campaigns"];
 }) {
-  const href = (status: RecipientStatus | null, p = 1) => {
+  const href = (status: ShownStatus | null, p = 1) => {
     const q = new URLSearchParams();
     if (status) q.set("status", status);
     if (p > 1) q.set("page", String(p));
     const qs = q.toString();
     return localizePath(locale, `/admin/campaigns/${campaignId}${qs ? `?${qs}` : ""}`);
   };
-  const chip = (status: RecipientStatus | null, label: string, n: number) => {
+  const chip = (status: ShownStatus | null, label: string, n: number) => {
     const current = status === filter;
     return (
       <Link
@@ -71,7 +72,7 @@ export function RecipientsTable({
       </h2>
       <nav aria-label={t.filterLabel} className="flex flex-wrap gap-2">
         {chip(null, t.filterAll, total)}
-        {RECIPIENT_STATUSES.map((s) => chip(s, t.recipientStatus[s], counts[s]))}
+        {SHOWN_STATUSES.map((s) => chip(s, t.recipientStatus[s], counts[s]))}
       </nav>
 
       {rows.length === 0 ? (
@@ -99,7 +100,7 @@ export function RecipientsTable({
                     <Badge variant={STATUS_VARIANT[r.status]}>{t.recipientStatus[r.status]}</Badge>
                   </TableCell>
                   <TableCell className="max-w-72 whitespace-normal text-sm text-muted-foreground">
-                    {r.status === "failed" && r.error ? <bdi>{r.error}</bdi> : null}
+                    {(r.status === "failed" || r.status === "unconfirmed") && r.error ? <bdi>{r.error}</bdi> : null}
                   </TableCell>
                   <TableCell className="text-sm text-muted-foreground">
                     {r.sentAt ? formatDate(r.sentAt, locale) : null}

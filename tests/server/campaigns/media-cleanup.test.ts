@@ -93,6 +93,21 @@ describe("purgeFinishedMedia", () => {
     expect(removed).toEqual([url("a")]);
   });
 
+  it("keeps a cancelled campaign's files for a day after a message with no result: WhatsApp may still fetch them", async () => {
+    const id = await campaign("cancelled", "failed", [url("a")]);
+    const handed = (hoursAgo: number) =>
+      fx.db
+        .update(campaignRecipients)
+        .set({ error: "no result from WhatsApp", queuedAt: new Date(NOW.getTime() - hoursAgo * HOUR) })
+        .where(eq(campaignRecipients.campaignId, id));
+    const { store, removed } = fakeStore();
+    await handed(23);
+    expect(await purgeFinishedMedia(fx.db, undefined, store, NOW)).toBe(0);
+    await handed(25);
+    expect(await purgeFinishedMedia(fx.db, undefined, store, NOW)).toBe(1);
+    expect(removed).toEqual([url("a")]);
+  });
+
   it("doesn't wait for a cancelled campaign's failed numbers: they can't be sent again", async () => {
     await campaign("cancelled", "failed", [url("a")]);
     expect(await purgeFinishedMedia(fx.db, undefined, fakeStore().store, NOW)).toBe(1);

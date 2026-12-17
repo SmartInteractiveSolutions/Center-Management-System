@@ -35,7 +35,7 @@ const QUICK_FAILURES = 2;
 /**
  * 30 s for the first 10 minutes, 5 min for the next hour, then 15 min. Sleeping costs no
  * function time, so waiting for results and outages never end a run. A message with no result
- * is failed by the worker after 24 h, and that ends the wait.
+ * is failed by the worker after half an hour, and that ends the wait.
  */
 function growingPause(quiet: number): number {
   if (quiet <= 20) return LONG_PAUSE_MS;

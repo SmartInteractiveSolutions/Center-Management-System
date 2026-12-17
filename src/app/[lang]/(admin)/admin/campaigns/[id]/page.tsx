@@ -6,10 +6,10 @@ import { AdminNotFound } from "@/components/AdminNotFound";
 import { CampaignView } from "@/components/campaigns/CampaignView";
 import { RecipientsTable } from "@/components/campaigns/RecipientsTable";
 import { db } from "@/db/client";
-import { RECIPIENT_STATUSES } from "@/db/schema";
 import { DEFAULT_LOCALE, isLocale, localizePath } from "@/i18n/config";
 import { currentLocale } from "@/i18n/current-locale";
 import { getDictionary } from "@/i18n/get-dictionary";
+import { SHOWN_STATUSES } from "@/lib/campaigns/shown-status";
 import { can } from "@/lib/permissions";
 import { getCampaign } from "@/server/campaigns/campaigns";
 import { guardPage, loadOrNull, parseId } from "@/server/guard";
@@ -46,7 +46,7 @@ async function Campaign({ params, searchParams }: Pick<Props, "params" | "search
   const { id } = await params;
   const sp = await searchParams;
   const rawStatus = first(sp.status);
-  const status = RECIPIENT_STATUSES.find((s) => s === rawStatus); // anything else is ignored
+  const status = SHOWN_STATUSES.find((s) => s === rawStatus); // anything else is ignored
   const rawPage = Number(first(sp.page));
   const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
 
@@ -78,6 +78,7 @@ async function Campaign({ params, searchParams }: Pick<Props, "params" | "search
           finishedAt: campaign.finishedAt,
           pausedReason: campaign.pausedReason,
           failedUnclear: campaign.failedUnclear,
+          unclearTooSoon: campaign.unclearTooSoon,
         }}
         rights={{
           add: can(actor, "campaigns.add"),

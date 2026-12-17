@@ -93,11 +93,11 @@ export async function startCampaignAction(id: string): Promise<ActionResult> {
   });
 }
 
-/** Sends again to the failed numbers; `unclear` also to those that may have got it already. */
-export async function resendFailedAction(id: string, unclear: boolean): Promise<ActionResult<{ count: number }>> {
+/** Sends again to the numbers WhatsApp refused, or (`unclear`: how many the person was shown) to those that may have got it. */
+export async function resendFailedAction(id: string, unclear: number | null): Promise<ActionResult<{ count: number }>> {
   return runAction(async () => {
     const { actor, scope } = await authorize("campaigns.edit");
-    return resendFailed(db, actor, scope, parseId(id), { unclear: unclear === true });
+    return resendFailed(db, actor, scope, parseId(id), unclear === null ? { unclear: false } : { unclear: true, expected: unclear });
   });
 }
 

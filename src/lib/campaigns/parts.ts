@@ -40,6 +40,13 @@ export const interruptedError = (sent: number, total: number) =>
 /** WhatsApp took the messages but never said what became of them. */
 export const NO_RESULT = "no result from WhatsApp";
 
+/**
+ * How long a message with no result may still go out: the branch's phone may be offline, and
+ * Hypersender may be holding it. Till then its files are kept and it can't be sent again. Nobody
+ * has measured how long Hypersender really holds one; a day is on the safe side.
+ */
+export const MAY_STILL_SEND_MS = 24 * 60 * 60 * 1000;
+
 const UNSURE = "no clear answer from WhatsApp";
 
 /** A message whose answer was lost: it may have arrived, so it is never resent by itself; a person checks it. */

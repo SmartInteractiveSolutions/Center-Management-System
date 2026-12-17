@@ -3,7 +3,6 @@ import { after } from "next/server";
 import { and, asc, desc, eq, gt, gte, inArray, isNull, like, not, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
-  RECIPIENT_STATUSES,
   campaignAttachments,
   campaignRecipients,
   campaignSends,
@@ -12,7 +11,6 @@ import {
   whatsappConnections,
   type CampaignPauseReason,
   type CampaignStatus,
-  type RecipientStatus,
 } from "@/db/schema";
 import type { Db, Executor } from "@/db/types";
 import {
@@ -24,9 +22,10 @@ import {
   type MediaKind,
 } from "@/lib/campaigns/media";
 import { MESSAGE_MAX, personalize } from "@/lib/campaigns/message";
-import { UNCLEAR_STARTS, campaignParts, cancelledError, partCount } from "@/lib/campaigns/parts";
+import { MAY_STILL_SEND_MS, NO_RESULT, UNCLEAR_STARTS, campaignParts, cancelledError, partCount } from "@/lib/campaigns/parts";
 import { parseInternational } from "@/lib/campaigns/international";
 import { MAX_RECIPIENTS, checkCampaignMobile, toCampaignMobile } from "@/lib/campaigns/recipients";
+import { SHOWN_STATUSES, type ShownStatus } from "@/lib/campaigns/shown-status";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { can, requirePermission } from "@/lib/permissions";
 import { recordActivity } from "../activity";
@@ -52,7 +51,7 @@ const INSERT_CHUNK = 1000;
 /** "تجربة" (test) as code points: the name a test message is personalized with. */
 const TEST_NAME = String.fromCharCode(0x062a, 0x062c, 0x0631, 0x0628, 0x0629);
 
-export type RecipientCounts = Record<RecipientStatus, number>;
+export type RecipientCounts = Record<ShownStatus, number>;
 
 /** `url` is empty once the file is deleted from storage (see media-cleanup). */
 export type CampaignMedia = { url: string; kind: MediaKind; mimetype: string; fileName: string };
@@ -75,7 +74,7 @@ export type CampaignRecipientRow = {
   id: string;
   mobile: string;
   name: string | null;
-  status: RecipientStatus;
+  status: ShownStatus;
   error: string | null;
   sentAt: Date | null;
 };
@@ -85,12 +84,14 @@ export type CampaignDetail = CampaignSummary & {
   pausedReason: CampaignPauseReason | null;
   /** The failed numbers whose message may have arrived all the same (see `resendFailed`). */
   failedUnclear: number;
+  /** Of those, the ones that can't be sent to again yet: see `MAY_STILL_SEND_MS`. */
+  unclearTooSoon: number;
   message: string;
   /** In sending order: the first goes with the message as its caption. */
   attachments: CampaignMedia[];
   recipients: CampaignRecipientRow[];
   /** The recipients filter in use, or null for all. */
-  filter: RecipientStatus | null;
+  filter: ShownStatus | null;
   page: number;
   pageCount: number;
 };
@@ -191,24 +192,32 @@ export async function branchHasWhatsApp(db: Executor, centerId: string): Promise
   return !!row;
 }
 
-const emptyCounts = (): RecipientCounts => ({ pending: 0, sending: 0, queued: 0, sent: 0, failed: 0, skipped: 0 });
+const emptyCounts = (): RecipientCounts => ({ pending: 0, sending: 0, queued: 0, sent: 0, unconfirmed: 0, failed: 0, skipped: 0 });
 
-/** Recipients per status for each campaign. */
+/** A failed number whose error leaves it open whether the message arrived. */
+const noClearAnswer = or(
+  isNull(campaignRecipients.error),
+  ...UNCLEAR_STARTS.map((start) => like(campaignRecipients.error, `${start}%`)),
+)!;
+
+const shownStatus = sql<ShownStatus>`CASE WHEN ${campaignRecipients.status} = 'failed' AND ${noClearAnswer} THEN 'unconfirmed' ELSE ${campaignRecipients.status} END`;
+
+/** Recipients per shown status for each campaign. */
 async function countsFor(db: Executor, ids: string[]): Promise<Map<string, RecipientCounts>> {
   const out = new Map<string, RecipientCounts>(ids.map((id) => [id, emptyCounts()]));
   if (ids.length === 0) return out;
   const rows = await db
     .select({
       campaignId: campaignRecipients.campaignId,
-      status: campaignRecipients.status,
+      status: shownStatus,
       n: sql<number>`count(*)::int`,
     })
     .from(campaignRecipients)
     .where(inArray(campaignRecipients.campaignId, ids))
-    .groupBy(campaignRecipients.campaignId, campaignRecipients.status);
+    .groupBy(campaignRecipients.campaignId, sql`2`); // the shown status
   for (const r of rows) {
     const c = out.get(r.campaignId);
-    if (c && (RECIPIENT_STATUSES as readonly string[]).includes(r.status)) c[r.status] = Number(r.n);
+    if (c && (SHOWN_STATUSES as readonly string[]).includes(r.status)) c[r.status] = Number(r.n);
   }
   return out;
 }
@@ -223,12 +232,18 @@ const failedIn = (campaignId: string) =>
  */
 const unclearSql = (parts: number) =>
   or(
-    isNull(campaignRecipients.error),
-    ...UNCLEAR_STARTS.map((start) => like(campaignRecipients.error, `${start}%`)),
+    noClearAnswer,
     parts > 1 ? gte(campaignRecipients.partsSent, parts) : undefined,
   )!;
 
-const total = (c: RecipientCounts) => c.pending + c.sending + c.queued + c.sent + c.failed + c.skipped;
+/** A number with no result whose message may still go out: sending again now could reach it twice. */
+const tooSoon = () =>
+  and(
+    like(campaignRecipients.error, `${NO_RESULT}%`),
+    gt(campaignRecipients.queuedAt, new Date(Date.now() - MAY_STILL_SEND_MS)),
+  )!;
+
+const total = (c: RecipientCounts) => c.pending + c.sending + c.queued + c.sent + c.unconfirmed + c.failed + c.skipped;
 
 const summaryColumns = {
   id: campaigns.id,
@@ -267,7 +282,7 @@ export async function getCampaign(
   actor: Actor,
   scope: CenterScope,
   id: string,
-  opts: { status?: RecipientStatus; page?: number } = {},
+  opts: { status?: ShownStatus; page?: number } = {},
 ): Promise<CampaignDetail> {
   requirePermission(actor, "campaigns.view");
   if (!isUuid(id)) throw new NotFoundError();
@@ -283,7 +298,7 @@ export async function getCampaign(
   if (!row) throw new NotFoundError();
 
   const counts = (await countsFor(db, [id])).get(id) ?? emptyCounts();
-  const filter = opts.status && (RECIPIENT_STATUSES as readonly string[]).includes(opts.status) ? opts.status : null;
+  const filter = opts.status && (SHOWN_STATUSES as readonly string[]).includes(opts.status) ? opts.status : null;
   const matching = filter ? counts[filter] : total(counts);
   const pageCount = Math.max(1, Math.ceil(matching / RECIPIENTS_PER_PAGE));
   const wanted = Number.isInteger(opts.page) && opts.page! > 0 ? opts.page! : 1;
@@ -294,7 +309,7 @@ export async function getCampaign(
       id: campaignRecipients.id,
       mobile: campaignRecipients.mobile,
       name: campaignRecipients.name,
-      status: campaignRecipients.status,
+      status: shownStatus,
       error: campaignRecipients.error,
       sentAt: campaignRecipients.sentAt,
     })
@@ -302,7 +317,7 @@ export async function getCampaign(
     .where(
       and(
         eq(campaignRecipients.campaignId, id),
-        filter ? eq(campaignRecipients.status, filter) : undefined,
+        filter ? eq(shownStatus, filter) : undefined,
       ),
     )
     .orderBy(asc(campaignRecipients.mobile))
@@ -312,15 +327,17 @@ export async function getCampaign(
   const attachments = await attachmentsOf(db, id);
   // Read after the counts: a number that failed in between isn't in them yet.
   const failedUnclear = Math.min(
-    counts.failed,
+    counts.failed + counts.unconfirmed,
     await db.$count(campaignRecipients, and(failedIn(id), unclearSql(partCount(attachments.length)))),
   );
+  const unclearTooSoon = Math.min(failedUnclear, await db.$count(campaignRecipients, and(failedIn(id), tooSoon())));
   const { message, ...summary } = row;
   return {
     ...summary,
     counts,
     total: total(counts),
     failedUnclear,
+    unclearTooSoon,
     message,
     attachments,
     recipients,
@@ -459,8 +476,9 @@ export async function startCampaign(db: Db, actor: Actor, scope: CenterScope, id
 /**
  * Sends a campaign again to its failed numbers: they go back in line and it becomes `sending`
  * (paused or done before), so whoever was still waiting gets it too. By default only the numbers
- * WhatsApp refused; with `unclear`, also those that may have got some of it, which a person chooses
- * knowing they may get it twice. A number cut short between its messages carries on from the one
+ * WhatsApp refused; with `unclear`, only those that may have got some of it, which a person chooses
+ * knowing they may get it twice: `expected` is how many the person was shown, and any other number
+ * is refused, as more may have been given up since. One with no result waits a day first. A number cut short between its messages carries on from the one
  * that failed; one that was handed them all gets them all again. Refused once the campaign's files
  * are deleted. Returns how many numbers. Needs edit.
  */
@@ -469,7 +487,7 @@ export async function resendFailed(
   actor: Actor,
   scope: CenterScope,
   id: string,
-  opts: { unclear: boolean },
+  opts: { unclear: false } | { unclear: true; expected: number },
 ): Promise<{ count: number }> {
   requirePermission(actor, "campaigns.edit");
   const { centerId, count } = await db.transaction(async (tx) => {
@@ -490,9 +508,10 @@ export async function resendFailed(
         lastCheckedAt: null,
         partsSent: sql`CASE WHEN ${campaignRecipients.partsSent} >= ${parts} THEN 0 ELSE ${campaignRecipients.partsSent} END`,
       })
-      .where(and(failedIn(row.id), opts.unclear ? undefined : not(unclearSql(parts))))
+      .where(and(failedIn(row.id), opts.unclear ? and(unclearSql(parts), not(tooSoon())) : not(unclearSql(parts))))
       .returning({ id: campaignRecipients.id });
     if (again.length === 0) throw new ValidationError("nothingToResend");
+    if (opts.unclear && again.length !== opts.expected) throw new ValidationError("resendChanged"); // undoes it all
     await tx
       .update(campaigns)
       .set({ status: "sending", pausedReason: null, finishedAt: null })
