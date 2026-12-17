@@ -193,9 +193,10 @@ describe("applyCredit (§5.3)", () => {
     await refund(s, 1000); // credit 7000 of 8000 unallocated
 
     expect(await fx.db.transaction((tx) => applyCredit(tx, s.centerId, s.id))).toBe(7000);
+    // The refund came out of the oldest payment.
     expect(await allocationsOf(nov.id)).toEqual([
-      { paymentId: older.id, amount: 2000 },
-      { paymentId: newer.id, amount: 1000 },
+      { paymentId: newer.id, amount: 2000 },
+      { paymentId: older.id, amount: 1000 },
     ]);
     expect(await allocationsOf(dec.id)).toEqual([{ paymentId: newer.id, amount: 4000 }]);
     expect(await allocationsOf(jan.id)).toEqual([]);

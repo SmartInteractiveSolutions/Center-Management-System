@@ -31,6 +31,15 @@ describe("centers", () => {
     ).rejects.toThrow();
   });
 
+  it("the first billed month is empty, or a real YYYY-MM", async () => {
+    const db = await createTestDb();
+    const add = (code: string, codePrefix: string, feesFrom?: string) =>
+      db.insert(centers).values({ code, name: code, codePrefix, feesFrom }).returning();
+    expect((await add("aa", "A"))[0].feesFrom).toBeNull();
+    expect((await add("bb", "B", "2027-01"))[0].feesFrom).toBe("2027-01");
+    for (const bad of ["2027-13", "2027-1", "2027-01-01", ""]) await expect(add("cc", "C", bad), bad).rejects.toThrow();
+  });
+
   it("stores more than two branches", async () => {
     const db = await createTestDb();
     await db.insert(centers).values([

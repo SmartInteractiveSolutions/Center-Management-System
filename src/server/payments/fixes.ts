@@ -15,9 +15,9 @@ import { applyCredit, lockStudent, paidOf, readLedger } from "./ledger";
 // Fixing mistakes (spec 2026-12-14-payments-design §5.7): cancel a receipt, forgive or change
 // a fee, refund credit. Each needs a reason (trimmed, 1–200 characters), refuses the
 // all-branches scope, and is logged with the actor, the amounts and the reason. Each runs in
-// one transaction that locks the student first: for a payment or a fee, its student is read
-// (in the branch, else not found), locked, and then the row is read again under the lock. A
-// student hidden by a clean-up is not found; a deleted one can still be fixed.
+// one transaction that holds the branch and then locks the student (`lockStudent`): for a
+// payment or a fee, its student is read (in the branch, else not found), locked, and then the
+// row is read again under the lock. A student hidden by a clean-up is not found; a deleted one can still be fixed.
 
 const REASON_MAX = 200;
 
@@ -76,6 +76,11 @@ async function readCharge(ex: Executor, centerId: string, chargeId: string) {
       amount: charges.amount,
       waived: sql<boolean>`${charges.waivedAt} IS NOT NULL`,
       paid: sql<number>`${paidOf("charges")}`.mapWith(Number),
+      adjusted: charges.adjusted,
+      // The requirement's own amount; null for a monthly fee. Names written out: Drizzle drops
+      // the table's name from a one-table select's fields.
+      price: sql<number | null>`(SELECT r.amount FROM payment_requirements r
+        WHERE r.id = charges.requirement_id AND r.center_id = charges.center_id)`,
     })
     .from(charges)
     .where(and(eq(charges.id, chargeId), eq(charges.centerId, centerId)));
@@ -186,8 +191,9 @@ export async function waiveCharge(
  * Changes a fee's amount (`payments.edit`): 1..999999999 piasters and not below what is
  * already paid (`belowPaid`); a forgiven fee can't change (`alreadyWaived`). Raising it
  * re-applies the student's credit. The charge is marked `adjusted`, so its requirement's next new
- * amount leaves it alone. The same amount changes nothing, marks nothing and logs nothing.
- * Logs `charge.adjust` with `{ from, to }`.
+ * amount leaves it alone; setting it to the requirement's own amount clears the mark, so it
+ * follows again (ruling 22). The same amount otherwise changes nothing, marks nothing and logs
+ * nothing. Logs `charge.adjust` with `{ from, to }`.
  */
 export async function adjustCharge(
   db: Db,
@@ -207,11 +213,12 @@ export async function adjustCharge(
     const c = await readCharge(tx, centerId, chargeId);
     if (c.waived) throw new ValidationError("alreadyWaived");
     if (to < c.paid) throw new ValidationError("belowPaid");
-    if (to === c.amount) return;
+    const adjusted = to !== c.price;
+    if (to === c.amount && (adjusted || !c.adjusted)) return;
 
     await tx
       .update(charges)
-      .set({ amount: to, adjusted: true })
+      .set({ amount: to, adjusted })
       .where(and(eq(charges.id, chargeId), eq(charges.centerId, centerId)));
     if (to > c.amount) await applyCredit(tx, centerId, studentId);
     await recordActivity(tx, {

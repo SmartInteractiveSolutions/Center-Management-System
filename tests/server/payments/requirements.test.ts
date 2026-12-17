@@ -619,6 +619,28 @@ describe("updateRequirement", () => {
     expect(log?.details).toMatchObject({ repriced: 1 });
   });
 
+  it("set back to the requirement's own amount, it follows the next new one again (ruling 22)", async () => {
+    const s = await makeStudent(fx, "miami");
+    const { id } = await create(forStudents([s.id]));
+    const now = async () => (await chargesOf(id))[0];
+    const own = await now();
+    await adjustCharge(fx.db, owner, miami, own.id, 2500, "خصم");
+    expect((await now()).adjusted).toBe(true);
+    await adjustCharge(fx.db, owner, miami, own.id, 5000, "رجع للسعر");
+    expect(await now()).toMatchObject({ amount: 5000, adjusted: false });
+    await update(id, forStudents([], { amount: 6000 }));
+    expect((await now()).amount).toBe(6000);
+
+    // The requirement came to the student's own amount: saying that amount again clears the mark too.
+    await adjustCharge(fx.db, owner, miami, own.id, 2500, "خصم");
+    await update(id, forStudents([], { amount: 2500 }));
+    expect((await now()).adjusted).toBe(true);
+    await adjustCharge(fx.db, owner, miami, own.id, 2500, "رجع للسعر");
+    expect((await now()).adjusted).toBe(false);
+    await update(id, forStudents([], { amount: 7000 }));
+    expect((await now()).amount).toBe(7000);
+  });
+
   it("a charge paid during a price change follows the next one once its receipt is cancelled", async () => {
     const s = await makeStudent(fx, "miami");
     const { id } = await create(forStudents([s.id]));

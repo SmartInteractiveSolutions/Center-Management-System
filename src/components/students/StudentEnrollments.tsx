@@ -170,7 +170,7 @@ function EnrolForm({
 }
 
 /** «غيّر المصاريف» for one open enrolment. */
-function FeeForm({ row, name, onDone }: { row: EnrollmentRow; name: string; onDone: () => void }) {
+export function FeeForm({ row, name, onDone }: { row: EnrollmentRow; name: string; onDone: () => void }) {
   const { t } = useI18n();
   const g = t.groups;
   const uid = useId();
@@ -193,6 +193,7 @@ function FeeForm({ row, name, onDone }: { row: EnrollmentRow; name: string; onDo
       </DialogHeader>
       <form action={formAction} className="grid gap-4">
         <FeeField id={`${uid}-fee`} groupFee={row.groupFee} value={fee} onChange={setFee} result={state} />
+        <p className="text-xs text-muted-foreground">{g.changeFeeNote}</p>
         <DialogFooter>
           <DialogClose asChild>
             <Button type="button" variant="outline">

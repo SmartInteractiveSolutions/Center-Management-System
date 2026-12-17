@@ -1,6 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { centers, charges, enrollments, paymentRequirements, receiptCounters, students, termCleanups } from "@/db/schema";
+import { centers, charges, enrollments, paymentRequirements, receiptCounters } from "@/db/schema";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import type { Actor } from "@/server/actor";
 import { collectPayment } from "@/server/payments/collect";
@@ -8,6 +8,7 @@ import { voidPayment } from "@/server/payments/fixes";
 import { applyCredit, readLedger } from "@/server/payments/ledger";
 import { getReceipt, listReceipts } from "@/server/payments/receipts";
 import type { CenterScope } from "@/server/scope";
+import { purgeTermCleanups, startTermCleanup } from "@/server/students/term-cleanup";
 import { createFixture, makeActor, makeGroup, makeStudent, type Fixture } from "../../helpers/fixtures";
 import { testScope } from "../../helpers/scope";
 import { closeTestDb } from "../../helpers/test-db";
@@ -166,16 +167,37 @@ describe("getReceipt", () => {
     expect((await getReceipt(fx.db, owner, all, r.paymentId)).paymentId).toBe(r.paymentId);
   });
 
-  it("a student hidden by a clean-up: their receipts are not found", async () => {
-    const k = await kid();
-    await charge(k, "2026-12");
-    const r = await pay(k, 6000);
-    const [cleanup] = await fx.db
-      .insert(termCleanups)
-      .values({ centerId: fx.miamiId, purgeAfter: new Date(Date.now() + 7 * 864e5) })
-      .returning();
-    await fx.db.update(students).set({ cleanupId: cleanup.id, status: "inactive" }).where(eq(students.id, k.id));
-    expect(await failure(getReceipt(fx.db, owner, miami, r.paymentId))).toBeInstanceOf(NotFoundError);
+  it("a new-term clean-up leaves the receipts in the list, the total and the reprint until the purge", async () => {
+    const f = await createFixture();
+    try {
+      const boss = await makeActor(f, { role: "owner", username: "owner1" });
+      const scope = await testScope(f, f.miamiId);
+      const s = await makeStudent(f, "miami", { name: "سلمى أحمد" });
+      const take = (amount: number) => collectPayment(f.db, boss, scope, { studentId: s.id, amount }, NOW);
+      const r = await take(50_000);
+      await take(30_000);
+      const day = { from: "2026-12-14", to: "2026-12-14" };
+      const read = async () => ({
+        list: await listReceipts(f.db, boss, scope, day),
+        byName: await listReceipts(f.db, boss, scope, { ...day, search: "سلمى" }),
+        byCode: await listReceipts(f.db, boss, scope, { ...day, search: s.code }),
+        slip: await getReceipt(f.db, boss, scope, r.paymentId),
+      });
+      const before = await read();
+      expect([before.list.total, before.byName.total, before.byCode.total]).toEqual([80_000, 80_000, 80_000]);
+
+      const [branch] = await f.db.select({ name: centers.name }).from(centers).where(eq(centers.id, f.miamiId));
+      await startTermCleanup(f.db, boss, scope, { confirmName: branch.name });
+      expect(await read()).toEqual(before);
+      // Nothing on them can be changed (ruling 17).
+      expect(await failure(voidPayment(f.db, boss, scope, r.paymentId, "غلط", NOW))).toBeInstanceOf(NotFoundError);
+
+      expect(await purgeTermCleanups(f.db, new Date(Date.now() + 8 * 864e5))).toEqual({ purged: 1, failed: 0 });
+      expect(await failure(getReceipt(f.db, boss, scope, r.paymentId))).toBeInstanceOf(NotFoundError);
+      expect(await listReceipts(f.db, boss, scope, day)).toEqual({ rows: [], total: 0 });
+    } finally {
+      await closeTestDb(f.db);
+    }
   });
 
   it("needs payments.view", async () => {

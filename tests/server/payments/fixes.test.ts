@@ -1,12 +1,18 @@
+import type { PGlite } from "@electric-sql/pglite";
 import { and, eq, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/pglite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as schema from "@/db/schema";
 import { activityLog, charges, enrollments, paymentAllocations, payments, refunds } from "@/db/schema";
+import type { Db } from "@/db/types";
 import { AppError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import type { Actor } from "@/server/actor";
-import { collectPayment } from "@/server/payments/collect";
+import { collectContext, collectPayment } from "@/server/payments/collect";
 import { adjustCharge, refundCredit, voidPayment, waiveCharge } from "@/server/payments/fixes";
-import { readLedger } from "@/server/payments/ledger";
+import { applyCredit, readLedger } from "@/server/payments/ledger";
 import type { CenterScope } from "@/server/scope";
+import { endEnrollment } from "@/server/students/enrollments";
+import { deleteStudent, setStudentActive } from "@/server/students/students";
 import { createFixture, makeActor, makeGroup, makeStudent, type Fixture } from "../../helpers/fixtures";
 import { testScope } from "../../helpers/scope";
 import { closeTestDb } from "../../helpers/test-db";
@@ -192,6 +198,26 @@ describe("voidPayment", () => {
     expect(await logsOf(k, "payment.void")).toHaveLength(0);
   });
 
+  it("money that never went back can be cancelled: a refund comes off the oldest payment", async () => {
+    const k = await kid();
+    const first = await collect(k, 6000);
+    await refundCredit(fx.db, deleter, miami, k.id, 6000, "رجّعناله", NOW);
+    const second = await collect(k, 6000);
+    const dec = await charge(k, "2026-12", 6000);
+    await fx.db.transaction((tx) => applyCredit(tx, k.centerId, k.id));
+    const rows = await fx.db.select().from(paymentAllocations).where(eq(paymentAllocations.chargeId, dec.id));
+    expect(rows.map((r) => [r.paymentId, r.amount])).toEqual([[second.paymentId, 6000]]);
+
+    // The first one's cash did go back: cancelling it would leave the refund uncovered.
+    const before = await snapshot(k);
+    expect(codeOf(await failure(voidPayment(fx.db, deleter, miami, first.paymentId, "غلط", NOW)))).toBe("refunded");
+    expect(await snapshot(k)).toEqual(before);
+
+    await voidPayment(fx.db, deleter, miami, second.paymentId, "غلط", NOW);
+    expect(await ledgerOf(k)).toMatchObject({ credit: 0, owes: 6000 });
+    expect(codeOf(await failure(voidPayment(fx.db, deleter, miami, first.paymentId, "غلط", NOW)))).toBe("refunded");
+  });
+
   it("validates the reason (1–200 characters, trimmed); 200 with spaces around is fine", async () => {
     const k = await kid();
     const p = await collect(k, 1000);
@@ -368,5 +394,41 @@ describe("refundCredit", () => {
     expect(await failure(refundCredit(fx.db, owner, seouf, k.id, 1000, "رجوع", NOW))).toBeInstanceOf(NotFoundError);
     expect(await failure(refundCredit(fx.db, owner, miami, "nope", 1000, "رجوع", NOW))).toBeInstanceOf(NotFoundError);
     expect((await ledgerOf(k)).credit).toBe(5000);
+  });
+});
+
+describe("locks: the branch before the student (a new-term clean-up takes them in that order)", () => {
+  // PGlite has one connection, so the deadlock itself can't happen here; the order is checked.
+  async function firstLocks(run: (db: Db) => Promise<unknown>) {
+    const locks: string[] = [];
+    const { $client } = fx.db as unknown as { $client: PGlite };
+    const logger = {
+      logQuery: (text: string) => {
+        const q = text.replace(/\s+/g, " ");
+        if (/from "centers".*for key share/.test(q)) locks.push("branch");
+        if (/from "students".*for update/.test(q)) locks.push("student");
+      },
+    };
+    await run(drizzle($client, { schema, logger }) as unknown as Db);
+    return locks.slice(0, 2);
+  }
+
+  it("in collect, in every fix, and where leaving gives credit back", async () => {
+    const k = await kid();
+    const dec = await charge(k, "2026-12", 6000);
+    const p = await collect(k, 1000);
+    const runs: Record<string, (db: Db) => Promise<unknown>> = {
+      collect: (db) => collectPayment(db, owner, miami, { studentId: k.id, amount: 9000 }, NOW),
+      context: (db) => collectContext(db, owner, miami, k.id, NOW),
+      void: (db) => voidPayment(db, owner, miami, p.paymentId, "غلط", NOW),
+      adjust: (db) => adjustCharge(db, owner, miami, dec.id, 7000, "تعديل"),
+      refund: (db) => refundCredit(db, owner, miami, k.id, 1000, "رجوع", NOW),
+      end: (db) => endEnrollment(db, owner, miami, k.enrollmentId, {}, NOW),
+      deactivate: (db) => setStudentActive(db, owner, miami, k.id, false),
+      delete: (db) => deleteStudent(db, owner, miami, k.id),
+    };
+    for (const [name, run] of Object.entries(runs)) expect(await firstLocks(run), name).toEqual(["branch", "student"]);
+    const open = await charge(k, "2027-01", 6000);
+    expect(await firstLocks((db) => waiveCharge(db, owner, miami, open.id, "سماح", NOW))).toEqual(["branch", "student"]);
   });
 });

@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import {
+  centers,
   charges,
   enrollments,
   groups,
@@ -50,6 +51,8 @@ export type ChargeRow = {
   due: boolean;
   /** ISO timestamp. */
   createdAt: string;
+  /** Why it was forgiven (typed, or the automatic reason); null when it wasn't. */
+  waiveReason: string | null;
 };
 
 export type StudentLedger = {
@@ -158,9 +161,21 @@ export function chargeLabel(r: LabelParts): ChargeLabel {
 }
 
 /**
- * Locks the student row `FOR UPDATE`: every money write for a student starts here, so two
- * desks (or a double click) can't spend the same credit twice or over-pay a fee. Not found
- * when the student isn't in the branch. Deleted and hidden students are returned (flagged):
+ * Holds the branch's row `FOR KEY SHARE` until the transaction ends; take it before any student.
+ * Every row written for a branch needs that hold anyway (the `center_id` foreign key). A new-term
+ * clean-up locks the branch and then its students, so asking for the branch only after locking a
+ * student could deadlock with it.
+ */
+export async function holdBranch(ex: Executor, centerId: string): Promise<void> {
+  const [row] = await ex.select({ id: centers.id }).from(centers).where(eq(centers.id, centerId)).for("key share");
+  if (!row) throw new NotFoundError();
+}
+
+/**
+ * Holds the branch (`holdBranch`), then locks the student row `FOR UPDATE`: every money write for
+ * a student starts here, so two desks (or a double click) can't spend the same credit twice or
+ * over-pay a fee. Not found when the student isn't in the branch. Deleted and hidden students
+ * are returned (flagged):
  * the caller decides.
  */
 export async function lockStudent(
@@ -169,6 +184,7 @@ export async function lockStudent(
   studentId: string,
 ): Promise<{ id: string; status: string; deletedAt: Date | null; hidden: boolean }> {
   if (!isUuid(studentId) || !isUuid(centerId)) throw new NotFoundError();
+  await holdBranch(ex, centerId);
   const [row] = await ex
     .select({
       id: students.id,
@@ -200,6 +216,7 @@ export async function readLedger(
       dueDate: charges.dueDate,
       waived: sql<boolean>`${charges.waivedAt} IS NOT NULL`,
       createdAt: charges.createdAt,
+      waiveReason: charges.waiveReason,
       paid: sql<number>`${paidOf("charges")}`.mapWith(Number),
       ...chargeLabelColumns,
     })
@@ -235,6 +252,7 @@ export async function readLedger(
       status: statusOf(r.waived, r.amount, r.paid),
       due: r.dueDate <= today,
       createdAt: r.createdAt.toISOString(),
+      waiveReason: r.waiveReason,
     };
   });
   const credit = totals?.credit ?? 0;
@@ -311,9 +329,11 @@ export async function branchBalances(
 /**
  * Spends the student's credit on their open charges (§5.3): oldest due date first (then
  * oldest created), taking money from their non-voided payments that still have unallocated
- * money, oldest payment first, and never more than `credit` in total, so refunded money is
- * never spent again. The caller holds the student's lock (`lockStudent`) in the same
- * transaction. Allocation rows are only ever inserted (never updated), with `on_receipt`
+ * money, oldest payment first, and never more than `credit` in total. Refunded money is never
+ * spent again: refunds count against the oldest payments' unallocated money first, so a payment
+ * whose cash went back pays nothing more, and one that came later can still be cancelled. The
+ * caller holds the student's lock (`lockStudent`) in the same transaction. Allocation
+ * rows are only ever inserted here (never updated), with `on_receipt`
  * false: a payment that already paid part of a charge gets a second row for it, and the
  * receipt, which prints only its `on_receipt` rows, never changes. Returns the amount allocated.
  */
@@ -352,6 +372,13 @@ export async function applyCredit(ex: Executor, centerId: string, studentId: str
     .from(payments)
     .where(and(eq(payments.studentId, studentId), eq(payments.centerId, centerId), isNull(payments.voidedAt)))
     .orderBy(asc(payments.receivedAt), asc(payments.receiptNo));
+  // What the payments have free beyond the credit is what was refunded.
+  let refunded = sources.reduce((sum, src) => sum + src.free, 0) - budget;
+  for (const src of sources) {
+    const back = Math.min(src.free, refunded);
+    src.free -= back;
+    refunded -= back;
+  }
 
   const rows: { centerId: string; paymentId: string; chargeId: string; amount: number; onReceipt: boolean }[] = [];
   let si = 0;

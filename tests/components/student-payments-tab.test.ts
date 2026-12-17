@@ -119,6 +119,7 @@ const row = (id: string, period: string, over: Partial<ChargeRow> = {}): ChargeR
   status: "open",
   due: true,
   createdAt: "2026-12-01T00:00:00.000Z",
+  waiveReason: null,
   ...over,
 });
 const JAN = row("c-jan", "2027-01", { due: false });
@@ -212,6 +213,13 @@ describe("what the tab shows", () => {
     expect(html.match(new RegExp(p.list.voided, "g"))?.length).toBe(1);
     expect(html).toContain("مسافر");
     expect(html).toContain("5 ج.م");
+  });
+
+  it("a forgiven fee says why, unless the money has to be read again", () => {
+    const reason = ar.payments.changedGroupReason;
+    const state = initialMoneyState(money({ charges: [DEC, { ...SEP, waiveReason: reason }] }));
+    expect(tab(state)).toContain(`<bdi>${reason}</bdi>`);
+    expect(tab(moneyReducer(state, { type: "rereading" }))).not.toContain(reason);
   });
 
   it("a student with nothing yet", () => {

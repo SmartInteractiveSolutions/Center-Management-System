@@ -180,11 +180,11 @@ export async function collectPayment(
 ): Promise<{ paymentId: string; receiptNo: number }> {
   requirePermission(actor, "payments.add");
   const centerId = requireWriteCenter(scope);
-  const d = parseInput(collectSchema, {
-    amount: input.amount,
-    chargeIds: input.chargeIds,
-    note: input.note,
-  });
+  const d = parseInput(
+    collectSchema,
+    { amount: input.amount, chargeIds: input.chargeIds, note: input.note },
+    { maxLengths: { note: NOTE_MAX } },
+  );
   const studentId = input.studentId;
   if (!isUuid(studentId)) throw new NotFoundError();
   const ticked = d.chargeIds === undefined ? null : new Set(d.chargeIds);

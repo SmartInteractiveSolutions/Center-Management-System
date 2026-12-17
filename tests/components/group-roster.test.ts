@@ -2,12 +2,14 @@ import { createElement, type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { CapacityBadge } from "@/components/groups/CapacityBadge";
-import { GroupRoster } from "@/components/groups/GroupRoster";
+import { FeeForm as RosterFeeForm, GroupRoster } from "@/components/groups/GroupRoster";
+import { FeeForm as ProfileFeeForm } from "@/components/students/StudentEnrollments";
+import { Dialog } from "@/components/ui/dialog";
 import { I18nProvider } from "@/i18n/I18nProvider";
 import ar from "@/i18n/dictionaries/ar.json";
 import en from "@/i18n/dictionaries/en.json";
 import { interpolate } from "@/i18n/interpolate";
-import type { RosterRow } from "@/server/students/enrollments";
+import type { EnrollmentRow, RosterRow } from "@/server/students/enrollments";
 
 // The roster imports server actions (database, session); a render test needs none of it.
 vi.mock("server-only", () => ({}));
@@ -54,6 +56,39 @@ const render = (
 /** Text as static markup escapes it. */
 const esc = (text: string) => text.replaceAll("'", "&#x27;");
 const hasButton = (html: string, text: string) => new RegExp(`>${text}</button>`).test(html);
+
+describe("changing a student's fee", () => {
+  it("says a month already charged stays as it is, in the group and on the profile, in both languages", () => {
+    const named = { name: "م", nameEn: null };
+    const enrollment: EnrollmentRow = {
+      id: "e1",
+      groupId: "g1",
+      group: { level: named, subject: named, teacher: named, startTime: "16:00", weekdays: [6] },
+      startDate: "2026-09-01",
+      endDate: null,
+      monthlyFeeOverride: null,
+      groupFee: 20000,
+    };
+    const forms = [
+      createElement(RosterFeeForm, { row: row(), groupFee: 20000, onDone: () => {} }),
+      createElement(ProfileFeeForm, { row: enrollment, name: "م", onDone: () => {} }),
+    ];
+    for (const locale of ["ar", "en"] as const) {
+      const { client } = DICTS[locale];
+      expect(client.groups.changeFeeNote).toBeTruthy();
+      for (const form of forms) {
+        const html = renderToStaticMarkup(
+          createElement(
+            I18nProvider,
+            { locale, t: client } as ComponentProps<typeof I18nProvider>,
+            createElement(Dialog, { open: true }, form),
+          ),
+        );
+        expect(html).toContain(esc(client.groups.changeFeeNote));
+      }
+    }
+  });
+});
 
 describe("GroupRoster", () => {
   it("GroupRoster shows «32/30» as a warning and lists the ID in <bdi>", () => {

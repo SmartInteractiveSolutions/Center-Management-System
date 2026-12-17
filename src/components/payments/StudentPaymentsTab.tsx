@@ -332,8 +332,13 @@ export function StudentPaymentsTab({
                     <TableCell className="min-w-48 whitespace-normal">
                       <bdi>{label}</bdi>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="whitespace-normal">
                       {state.stale ? UNKNOWN : <Badge variant={STATUS_VARIANT[status]}>{s.status[status]}</Badge>}
+                      {!state.stale && c.waiveReason && (
+                        <p className="mt-1 min-w-40 text-xs text-muted-foreground">
+                          <bdi>{c.waiveReason}</bdi>
+                        </p>
+                      )}
                     </TableCell>
                     <TableCell>{money(c.amount)}</TableCell>
                     <TableCell>{money(c.paid)}</TableCell>

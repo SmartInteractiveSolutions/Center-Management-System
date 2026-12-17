@@ -193,7 +193,7 @@ function AddStudentDialog({ groupId, groupFee, onDone }: { groupId: string; grou
 }
 
 /** The «غيّر المصاريف» popup body for one enrolment: pounds, empty for the group's fee. */
-function FeeForm({
+export function FeeForm({
   row,
   groupFee,
   onDone,
@@ -244,6 +244,7 @@ function FeeForm({
             />
           )}
         </FormField>
+        <p className="text-xs text-muted-foreground">{s.changeFeeNote}</p>
         <DialogFooter>
           <DialogClose asChild>
             <Button type="button" variant="outline">

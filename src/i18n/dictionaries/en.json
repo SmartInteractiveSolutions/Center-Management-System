@@ -502,6 +502,7 @@
       "enrolled": "Added to the group",
       "changeFee": "Change fee",
       "changeFeeTitle": "Change the monthly fee",
+      "changeFeeNote": "The new fee applies to months not charged yet. A month already charged doesn't change here: change it in the student's Payments tab.",
       "end": "End",
       "endTitle": "Take this student out of the group?",
       "endBody": "{name}'s place in this group ends today, or on its first day if it hasn't started yet.",
@@ -1718,6 +1719,8 @@
     "children": "Number of children"
   },
   "payments": {
-    "neverRanReason": "The enrolment was cancelled before it started"
+    "neverRanReason": "The enrolment was cancelled before it started",
+    "leftBeforeReason": "The enrolment ended before the month began",
+    "changedGroupReason": "The student changed group in the same subject this month, so only the first group is charged for it"
   }
 }

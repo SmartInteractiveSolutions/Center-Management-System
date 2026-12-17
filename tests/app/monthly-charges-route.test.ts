@@ -7,7 +7,7 @@ vi.mock("@/db/client", () => ({ db: { marker: "db" } }));
 vi.mock("@/server/log", () => ({ logServerError: h.logServerError }));
 vi.mock("@/server/payments/monthly", () => ({ runMonthlyCharges: h.runMonthlyCharges }));
 
-import { GET } from "@/app/api/cron/monthly-charges/route";
+import { GET, maxDuration } from "@/app/api/cron/monthly-charges/route";
 
 const SECRET = "cron-secret-for-tests-0123456789";
 const call = (auth?: string) =>
@@ -31,6 +31,10 @@ describe("GET /api/cron/monthly-charges", () => {
     expect(await res.json()).toEqual({ created: 3 });
     expect(h.runMonthlyCharges).toHaveBeenCalledTimes(1);
     expect(h.runMonthlyCharges).toHaveBeenCalledWith({ marker: "db" });
+  });
+
+  it("may run for five minutes", () => {
+    expect(maxDuration).toBe(300);
   });
 
   it("is a 404 without a bearer, and charges nothing", async () => {

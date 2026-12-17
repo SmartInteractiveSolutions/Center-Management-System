@@ -119,6 +119,7 @@ const row = (over: Partial<ChargeRow> & { id: string; period: string }): ChargeR
     status: "open",
     due: true,
     createdAt: "2026-12-01T00:00:00.000Z",
+    waiveReason: null,
     ...rest,
   };
 };

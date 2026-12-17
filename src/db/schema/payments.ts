@@ -202,7 +202,8 @@ export const payments = pgTable(
 );
 
 /**
- * How a payment's money was applied to fees. Never updated or deleted by the app: credit
+ * How a payment's money was applied to fees. Never updated, and deleted by the app only when an
+ * ended enrolment's fee is forgiven by itself (its `on_receipt` false rows, ruling 25): credit
  * applied later adds new rows, so one payment can pay one fee in several rows. `on_receipt`
  * marks the rows written when the payment was taken (what the receipt prints).
  */

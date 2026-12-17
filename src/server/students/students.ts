@@ -8,7 +8,8 @@ import { requirePermission } from "@/lib/permissions";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
 import { pgErrorInfo, translateDbError } from "../db-errors";
-import { ensureMonthlyCharges, forgiveNeverRan } from "../payments/monthly";
+import { holdBranch } from "../payments/ledger";
+import { ensureMonthlyCharges, forgiveEnded } from "../payments/monthly";
 import { chargeRequirementsOnJoin, holdRequirements, holdRequirementsOf } from "../payments/requirements";
 import { assertInScope, centerFilter, isUuid, requireWriteCenter, type CenterScope } from "../scope";
 import { cardError, readScannedCode } from "./cards";
@@ -78,8 +79,24 @@ async function lockStudent(ex: Executor, scope: CenterScope, id: string) {
 }
 
 /**
+ * Locks a student about to leave (`lockStudent`), holding their branch first as every money write
+ * does: leaving can forgive fees and give credit back.
+ */
+async function lockLeaver(ex: Executor, scope: CenterScope, id: string) {
+  if (!isUuid(id)) throw new NotFoundError();
+  const [s] = await ex
+    .select({ centerId: students.centerId })
+    .from(students)
+    .where(and(eq(students.id, id), centerFilter(students.centerId, scope)));
+  if (!s) throw new NotFoundError();
+  await holdBranch(ex, s.centerId);
+  return lockStudent(ex, scope, id);
+}
+
+/**
  * Ends the student's open enrolments today (Cairo); one that starts later ends on its own
- * start date, never before it. Ended enrolments are never touched.
+ * start date, never before it. Ended enrolments are never touched. Fees they turn out not to
+ * owe are forgiven (payments §5.4, `forgiveEnded`).
  */
 async function endOpenEnrollments(
   ex: Executor,
@@ -91,11 +108,8 @@ async function endOpenEnrollments(
     .update(enrollments)
     .set({ endDate: sql`greatest(${enrollments.startDate}, ${today}::date)` })
     .where(and(eq(enrollments.studentId, s.id), eq(enrollments.centerId, s.centerId), isNull(enrollments.endDate)))
-    .returning({ id: enrollments.id, startDate: enrollments.startDate, endDate: enrollments.endDate });
-  // One that never ran (ended on its start date) has its unpaid fees forgiven (payments §5.4).
-  for (const e of ended) {
-    if (e.endDate === e.startDate) await forgiveNeverRan(ex, s.centerId, e.id, actor.userId);
-  }
+    .returning({ id: enrollments.id });
+  await forgiveEnded(ex, s.centerId, s.id, ended.map((e) => e.id), actor.userId);
 }
 
 // ---- Writes ----
@@ -260,7 +274,7 @@ export async function setStudentActive(
 ): Promise<void> {
   requirePermission(actor, "students.edit");
   await db.transaction(async (tx) => {
-    const s = await lockStudent(tx, scope, id);
+    const s = await lockLeaver(tx, scope, id);
     const status = active ? "active" : "inactive";
     // Already so: nothing to change, nothing to record.
     if (s.status === status) return;
@@ -288,7 +302,7 @@ export async function setStudentActive(
 export async function deleteStudent(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<void> {
   requirePermission(actor, "students.delete");
   await db.transaction(async (tx) => {
-    const s = await lockStudent(tx, scope, id);
+    const s = await lockLeaver(tx, scope, id);
     // Already deleted: nothing to change, nothing to record.
     if (s.deletedAt !== null) return;
     await tx

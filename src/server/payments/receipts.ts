@@ -25,14 +25,15 @@ import { branchPhones } from "../students/cards";
 import { isIsoDate } from "../students/enrollments";
 import { nameMatches } from "../students/name-search";
 import { codeMatches } from "../students/student-reads";
-import { notHiddenStudent } from "../students/visible";
 import { chargeLabel, chargeLabelColumns, type ChargeLabel } from "./ledger";
 
 // The receipt slip and the «المدفوعات» page's list (spec 2026-12-14-payments-design §5.6, §5.9).
-// Both read `payments.view`, filtered to the scope ("All branches" reads every branch); a
-// student hidden by a clean-up hides their receipts too. The slip prints what was decided when
-// the money was taken: the payment's `on_receipt` allocations and its `owes_after` /
-// `credit_after` snapshots, so a reprint is the same slip even after credit was spent later.
+// Both read `payments.view`, filtered to the scope ("All branches" reads every branch). The
+// receipts of a student hidden by a clean-up stay, so a day's total never changes, until the purge
+// erases them (§5.10): reading and reprinting only, nothing here leads to a change.
+// The slip prints what was decided when the money was taken: the payment's `on_receipt`
+// allocations and its `owes_after` / `credit_after` snapshots, so a reprint is the same slip
+// even after credit was spent later.
 
 export type ReceiptView = {
   paymentId: string;
@@ -75,7 +76,7 @@ export const RECEIPTS_LIMIT = 500;
 const receiver = alias(user, "receiver");
 const voider = alias(user, "voider");
 
-/** One receipt as the slip prints it (`payments.view`); another branch's, a hidden student's or a malformed id is not found. */
+/** One receipt as the slip prints it (`payments.view`); another branch's or a malformed id is not found. */
 export async function getReceipt(db: Db, actor: Actor, scope: CenterScope, paymentId: string): Promise<ReceiptView> {
   requirePermission(actor, "payments.view");
   if (!isUuid(paymentId)) throw new NotFoundError();
@@ -104,7 +105,7 @@ export async function getReceipt(db: Db, actor: Actor, scope: CenterScope, payme
     .innerJoin(centers, eq(centers.id, payments.centerId))
     .leftJoin(receiver, eq(receiver.id, payments.receivedBy))
     .leftJoin(voider, eq(voider.id, payments.voidedBy))
-    .where(and(eq(payments.id, paymentId), centerFilter(payments.centerId, scope), notHiddenStudent()));
+    .where(and(eq(payments.id, paymentId), centerFilter(payments.centerId, scope)));
   if (!p) throw new NotFoundError();
 
   const rows = await db
@@ -179,7 +180,6 @@ export async function listReceipts(
 
   const conds: SQL[] = [
     centerFilter(payments.centerId, scope),
-    notHiddenStudent(),
     gte(payments.receivedAt, start),
     lt(payments.receivedAt, end),
   ];

@@ -1,5 +1,5 @@
 {
-  "id": "041aa127-08d3-4997-ab3b-37cbc07064cf",
+  "id": "991b9ca2-a931-4f2f-bfd3-bae6651f9759",
   "prevId": "4affaa9d-fce4-42ed-ae17-22f0672a725d",
   "version": "7",
   "dialect": "postgresql",
@@ -59,6 +59,12 @@
         },
         "phones": {
           "name": "phones",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "fees_from": {
+          "name": "fees_from",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -138,6 +144,10 @@
         "centers_code_prefix_format_check": {
           "name": "centers_code_prefix_format_check",
           "value": "\"centers\".\"code_prefix\" ~ '^[A-Z]{1,3}$'"
+        },
+        "centers_fees_from_format_check": {
+          "name": "centers_fees_from_format_check",
+          "value": "\"centers\".\"fees_from\" ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'"
         },
         "centers_deleted_check": {
           "name": "centers_deleted_check",

@@ -9,6 +9,7 @@ import { adjustCharge, refundCredit, voidPayment, waiveCharge } from "@/server/p
 import { readLedger } from "@/server/payments/ledger";
 import { ensureMonthlyCharges } from "@/server/payments/monthly";
 import type { CenterScope } from "@/server/scope";
+import { endEnrollment, enrollStudent } from "@/server/students/enrollments";
 import { createFixture, makeActor, makeGroup, makeStudent, type Fixture } from "../../helpers/fixtures";
 import { testScope } from "../../helpers/scope";
 import { closeTestDb } from "../../helpers/test-db";
@@ -72,7 +73,7 @@ async function check(studentIds: string[], today: string) {
 }
 
 describe("reconciliation over a seeded random sequence", () => {
-  it("60 steps of collect, ticked collect, void, refund, waive, adjust and new month keep the books balanced", async () => {
+  it("80 steps of collect, ticked collect, void, refund, waive, adjust, new month and a mistaken enrolment keep the books balanced", async () => {
     const rand = prng(20261214);
     const pick = <T>(xs: T[]): T => xs[Math.floor(rand() * xs.length)];
     const int = (lo: number, hi: number) => lo + Math.floor(rand() * (hi - lo + 1));
@@ -98,9 +99,9 @@ describe("reconciliation over a seeded random sequence", () => {
     const done: Record<string, number> = {};
     const refused: Record<string, number> = {};
     const expected = new Set(["refunded", "alreadyVoided", "alreadyWaived", "nothingLeft", "belowPaid", "overCredit", "chargeNotOpen"]);
-    const steps = ["collect", "ticked", "void", "refund", "waive", "adjust", "month"] as const;
+    const steps = ["collect", "ticked", "void", "refund", "waive", "adjust", "month", "mistake"] as const;
 
-    for (let step = 0; step < 60; step++) {
+    for (let step = 0; step < 80; step++) {
       const kind = pick([...steps]);
       const studentId = pick(kids);
       const ledger = await readLedger(fx.db, fx.miamiId, studentId, today());
@@ -141,6 +142,14 @@ describe("reconciliation over a seeded random sequence", () => {
             // Sometimes below what is paid, to hit `belowPaid`.
             const amount = Math.max(1, c.paid + int(-1000, 6000));
             await adjustCharge(fx.db, owner, miami, c.id, amount, "تعديل");
+            break;
+          }
+          case "mistake": {
+            // Enrolled (credit pays the fee at once), sometimes paid at the desk, removed the same day.
+            const group = await makeGroup(fx, "miami", { monthlyFee: int(3, 8) * 1000 });
+            const { id } = await enrollStudent(fx.db, owner, miami, studentId, { groupId: group.id }, now());
+            if (rand() < 0.3) await collectPayment(fx.db, owner, miami, { studentId, amount: int(1, 90) * 100 }, now());
+            await endEnrollment(fx.db, owner, miami, id, {}, now());
             break;
           }
           case "month":

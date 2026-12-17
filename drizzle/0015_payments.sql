@@ -104,6 +104,7 @@ CREATE TABLE "refunds" (
 	CONSTRAINT "refunds_amount_check" CHECK ("refunds"."amount" > 0)
 );
 --> statement-breakpoint
+ALTER TABLE "centers" ADD COLUMN "fees_from" text;--> statement-breakpoint
 ALTER TABLE "enrollments" ADD CONSTRAINT "enrollments_id_center_unique" UNIQUE("id","center_id");--> statement-breakpoint
 ALTER TABLE "charges" ADD CONSTRAINT "charges_center_id_centers_id_fk" FOREIGN KEY ("center_id") REFERENCES "public"."centers"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "charges" ADD CONSTRAINT "charges_waived_by_user_id_fk" FOREIGN KEY ("waived_by") REFERENCES "public"."user"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
@@ -140,4 +141,5 @@ CREATE INDEX "payment_requirements_center_idx" ON "payment_requirements" USING b
 CREATE INDEX "payments_student_idx" ON "payments" USING btree ("student_id");--> statement-breakpoint
 CREATE INDEX "payments_center_received_idx" ON "payments" USING btree ("center_id","received_at");--> statement-breakpoint
 CREATE INDEX "refunds_student_idx" ON "refunds" USING btree ("student_id");--> statement-breakpoint
-CREATE INDEX "refunds_center_idx" ON "refunds" USING btree ("center_id");
+CREATE INDEX "refunds_center_idx" ON "refunds" USING btree ("center_id");--> statement-breakpoint
+ALTER TABLE "centers" ADD CONSTRAINT "centers_fees_from_format_check" CHECK ("centers"."fees_from" ~ '^[0-9]{4}-(0[1-9]|1[0-2])$');

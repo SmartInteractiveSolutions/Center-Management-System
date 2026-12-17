@@ -11,7 +11,7 @@ import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
 import { translateDbError } from "../db-errors";
 import { lockStudent } from "../payments/ledger";
-import { ensureMonthlyCharges, forgiveNeverRan } from "../payments/monthly";
+import { ensureMonthlyCharges, forgiveEnded } from "../payments/monthly";
 import { chargeRequirementsOnJoin, holdRequirementsOf } from "../payments/requirements";
 import { hhmm } from "../setup/groups";
 import { assertInScope, centerFilter, isUuid, type CenterScope } from "../scope";
@@ -228,7 +228,8 @@ export async function groupCenter(ex: Executor, scope: CenterScope, groupId: str
  * to today (Cairo); a second open enrolment in the same group is `alreadyEnrolled`.
  * Records `enrollment.create` on the student. If the enrolment is eligible for the current
  * Cairo month, that month's fee is created at once and paid from the student's credit
- * (payments spec §5.4), under the student lock already held; so are the group's one-off
+ * (payments spec §5.4), under the student lock already held, unless the student changed group this
+ * month and the first group covers it; so are the group's one-off
  * charges still due (§5.8).
  */
 export async function enrollStudent(
@@ -296,12 +297,7 @@ export async function enrollStudent(
         entityId: s.id,
         details: { code: s.code, groupId: g.id, startDate, monthlyFeeOverride: d.monthlyFeeOverride },
       });
-      await ensureMonthlyCharges(tx, {
-        period: periodOf(today),
-        centerId: s.centerId,
-        studentId: s.id,
-        enrollmentId: row.id,
-      });
+      await ensureMonthlyCharges(tx, { period: periodOf(today), centerId: s.centerId, studentId: s.id });
       await chargeRequirementsOnJoin(tx, s.centerId, s.id, today, { groupId: g.id });
       return row;
     });
@@ -314,9 +310,10 @@ export async function enrollStudent(
  * Ends an open enrolment (`students.edit`) on `endDate`, by default today (Cairo); an
  * enrolment that starts later ends on its own start date, as deactivation does. An end
  * before the start is `endBeforeStart`. Already ended: nothing changes, nothing is recorded.
- * Records `enrollment.end` on the student. An enrolment that never ran (ended on its start
- * date) has its unpaid fees forgiven (payments spec §5.4, `forgiveNeverRan`). The student
- * row is locked first, as every money write does, then the enrolment.
+ * Records `enrollment.end` on the student. Fees it turns out not to owe are forgiven (payments
+ * spec §5.4, `forgiveEnded`): all of one that never ran (ended on its start date), else those of
+ * months that begin on or after the end; and this month's of the group the student moved to.
+ * The student row is locked first, as every money write does, then the enrolment.
  */
 export async function endEnrollment(
   db: Db,
@@ -359,7 +356,7 @@ export async function endEnrollment(
         entityId: e.studentId,
         details: { code: e.studentCode, groupId: e.groupId, endDate },
       });
-      if (endDate === e.startDate) await forgiveNeverRan(tx, e.centerId, e.id, actor.userId);
+      await forgiveEnded(tx, e.centerId, e.studentId, [e.id], actor.userId);
     });
   } catch (err) {
     return translateDbError(err, ENROLLMENT_DB_ERRORS);

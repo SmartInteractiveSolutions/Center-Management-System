@@ -215,6 +215,12 @@ describe("collectPayment: default mode (oldest first, due or not)", () => {
     expect(await paymentRow(r.paymentId)).toMatchObject({ owesAfter: 0, creditAfter: 5000 });
   });
 
+  it("a note over 200 characters is refused with the limit", async () => {
+    const k = await kid();
+    const err = await failure(collectPayment(fx.db, owner, miami, { studentId: k.id, amount: 100, note: "x".repeat(201) }, NOW));
+    expect((err as ValidationError).fieldErrors?.note).toEqual({ code: "tooLong", params: { max: 200 } });
+  });
+
   it("stores a trimmed note; an empty note is null", async () => {
     const k = await kid();
     const a = await collectPayment(fx.db, owner, miami, { studentId: k.id, amount: 100, note: "  من الأب  " }, NOW);

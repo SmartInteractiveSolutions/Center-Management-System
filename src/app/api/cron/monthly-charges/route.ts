@@ -3,6 +3,9 @@ import { isCronAuthorized } from "@/server/branches/deletion";
 import { logServerError } from "@/server/log";
 import { runMonthlyCharges } from "@/server/payments/monthly";
 
+/** Seconds. The job commits as it goes: stopped here, it keeps what it did and the next night continues. */
+export const maxDuration = 300;
+
 const NO_STORE = { "Cache-Control": "no-store" };
 
 // Reading the request headers makes this handler dynamic: it is never cached.
