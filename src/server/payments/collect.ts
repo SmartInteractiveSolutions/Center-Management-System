@@ -6,7 +6,7 @@ import { cairoDate } from "@/lib/cairo-today";
 import { NotFoundError, ValidationError } from "@/lib/errors";
 import { groupDisplayName } from "@/lib/group-name";
 import { periodOf } from "@/lib/payments/period";
-import { requirePermission } from "@/lib/permissions";
+import { can, requirePermission } from "@/lib/permissions";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
 import { cardRefusal, type Refusal } from "../attendance/marks";
@@ -108,7 +108,8 @@ export async function findStudentForCollect(
 /**
  * What the collect screen shows for one student (`payments.add`, one branch). This month's
  * fees are created first (idempotent, §5.4), under the student's lock, so the list is complete.
- * Another branch's, a deleted or a hidden student is not found.
+ * Another branch's, a deleted or a hidden student is not found. Why a fee was forgiven is left out
+ * (null) unless the actor may see payments (`payments.view`); the screen doesn't show it.
  */
 export async function collectContext(
   db: Db,
@@ -154,7 +155,9 @@ export async function collectContext(
         active: s.status === "active",
         groups: open.map((g) => groupDisplayName(toGroupParts(g), "ar")),
       },
-      ledger,
+      ledger: can(actor, "payments.view")
+        ? ledger
+        : { ...ledger, charges: ledger.charges.map((c) => ({ ...c, waiveReason: null })) },
       monthlyFees: open.reduce((sum, g) => sum + g.fee, 0),
       thisMonthRemaining,
       offers: await offersFor(tx, centerId, studentId, today),

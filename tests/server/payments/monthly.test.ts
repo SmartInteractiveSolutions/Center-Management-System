@@ -1029,4 +1029,144 @@ describe("changing group mid-month pays only the first group (ruling 29)", () =>
       await fx.db.update(centers).set({ feesFrom: null }).where(eq(centers.id, fx.miamiId));
     }
   });
+
+  // A costs 300 pounds and B 400, the same subject.
+  const A = 30000;
+  const B = 40000;
+
+  /** A student whose A starts on `from`, and B, not joined yet. */
+  async function pair(from: string, o: { feeA?: number } = {}) {
+    const a = (await makeGroup(fx, "miami", { monthlyFee: o.feeA ?? A })).id;
+    const s = await makeStudent(fx, "miami");
+    const first = await enrol(s.id, a, day(from));
+    return { id: s.id, a, b: await sibling(a, B), first: first.id };
+  }
+
+  const moves = [
+    { name: "the day they joined it", from: "2026-12-05", on: "2026-12-05", period: PERIOD, later: "2026-12-20" },
+    { name: "on the 1st", from: "2026-12-01", on: "2027-01-01", period: JAN, later: "2027-01-20" },
+  ];
+  for (const m of moves) {
+    for (const joinFirst of [false, true]) {
+      const order = joinFirst ? "joined B, then left A" : "left A, then joined B";
+      /** Moves from A to B on `m.on`, after paying `paid` at the desk that day. */
+      const move = async (paid: number) => {
+        const s = await pair(m.from);
+        if (m.period === JAN) {
+          await collect(s.id, A, day("2026-12-02"));
+          await nightly(m.on);
+        }
+        if (paid > 0) await collect(s.id, paid, day(m.on));
+        if (joinFirst) await enrol(s.id, s.b, day(m.on));
+        await leave(s.first, m.on);
+        if (!joinFirst) await enrol(s.id, s.b, day(m.on));
+        await nightly(m.later);
+        return s;
+      };
+      const paidFor = async (studentId: string) => {
+        const [p] = await fx.db
+          .select({ id: payments.id })
+          .from(payments)
+          .innerJoin(paymentAllocations, eq(paymentAllocations.paymentId, payments.id))
+          .innerJoin(charges, eq(charges.id, paymentAllocations.chargeId))
+          .where(and(eq(payments.studentId, studentId), eq(charges.period, m.period)));
+        return p.id;
+      };
+
+      it(`A paid, left ${m.name} (${order}): A's fee covers the month, B's starts the next`, async () => {
+        const s = await move(A);
+        expect(await fees(s.id, m.period)).toEqual([[s.a, A]]);
+        expect(await ledgerAt(s.id, m.later)).toMatchObject({ owes: 0, credit: 0 });
+        const next = m.period === JAN ? "2027-02" : JAN;
+        await nightly(`${next}-02`);
+        expect(await fees(s.id, next)).toEqual([[s.b, B]]);
+      });
+
+      it(`A partly paid, left ${m.name} (${order}): the rest of A is owed, not B`, async () => {
+        const s = await move(10000);
+        expect(await fees(s.id, m.period)).toEqual([[s.a, A]]);
+        expect(await ledgerAt(s.id, m.later)).toMatchObject({ owes: 20000 });
+      });
+
+      it(`A not paid, left ${m.name} (${order}): A is forgiven and B is charged`, async () => {
+        const s = await move(0);
+        expect(await fees(s.id, m.period)).toEqual([[s.b, B]]);
+        expect(await ledgerAt(s.id, m.later)).toMatchObject({ owes: B });
+      });
+
+      it(`A paid, left ${m.name} (${order}), then the receipt is cancelled: A's fee alone is owed`, async () => {
+        const s = await move(A);
+        await voidPayment(fx.db, owner, miami, await paidFor(s.id), "غلط", day(m.later));
+        await nightly(m.later);
+        await collectContext(fx.db, owner, miami, s.id, day(m.later));
+        expect(await fees(s.id, m.period)).toEqual([[s.a, A]]);
+        expect(await ledgerAt(s.id, m.later)).toMatchObject({ owes: A, credit: 0 });
+      });
+    }
+  }
+
+  it("A paid from credit only, left the same day: the credit comes back and pays B, in both orders", async () => {
+    for (const joinFirst of [false, true]) {
+      const s = await pair("2026-12-01");
+      await fx.db.update(enrollments).set({ endDate: "2026-12-01" }).where(eq(enrollments.id, s.first));
+      await fx.db.delete(charges).where(eq(charges.studentId, s.id));
+      await collect(s.id, A, day("2026-12-02"));
+      const wrong = await enrol(s.id, s.a, day("2026-12-05"));
+      if (joinFirst) await enrol(s.id, s.b, day("2026-12-05"));
+      await leave(wrong.id, "2026-12-05");
+      if (!joinFirst) await enrol(s.id, s.b, day("2026-12-05"));
+      expect(await fees(s.id)).toEqual([[s.b, B]]);
+      expect(await ledgerAt(s.id)).toMatchObject({ owes: B - A, credit: 0 });
+    }
+  });
+
+  it("A could not be charged when the student moved and can be later: only B's fee stands", async () => {
+    const reopen: [string, (groupId: string) => Promise<unknown>, (groupId: string) => Promise<unknown>][] = [
+      [
+        "a price",
+        (id) => fx.db.update(groups).set({ monthlyFee: 0 }).where(eq(groups.id, id)),
+        (id) => fx.db.update(groups).set({ monthlyFee: A }).where(eq(groups.id, id)),
+      ],
+      [
+        "a pause",
+        (id) => fx.db.insert(groupPauses).values({ centerId: fx.miamiId, groupId: id, fromMonth: PERIOD, toMonth: PERIOD }),
+        (id) => fx.db.delete(groupPauses).where(eq(groupPauses.groupId, id)),
+      ],
+      [
+        "switched off",
+        (id) => fx.db.update(groups).set({ active: false }).where(eq(groups.id, id)),
+        (id) => fx.db.update(groups).set({ active: true }).where(eq(groups.id, id)),
+      ],
+    ];
+    for (const [name, close, open] of reopen) {
+      for (const joinFirst of [false, true]) {
+        const s = await setup({ start: "2026-11-01", groupFee: A });
+        await close(s.groupId);
+        const b = await sibling(s.groupId, B);
+        if (joinFirst) await enrol(s.studentId, b, day("2026-12-05"));
+        await leave(s.enrollmentId, "2026-12-05");
+        if (!joinFirst) await enrol(s.studentId, b, day("2026-12-05"));
+        expect(await fees(s.studentId), name).toEqual([[b, B]]);
+        await open(s.groupId);
+        await nightly("2026-12-08");
+        await studentMoney(fx.db, owner, miami, s.studentId, day("2026-12-09"));
+        expect(await fees(s.studentId), name).toEqual([[b, B]]);
+      }
+    }
+  });
+
+  it("A gets a price after the student left it: charged when B was a mistake, or is another subject", async () => {
+    const mistake = await setup({ start: "2026-11-01", groupFee: 0 });
+    await leave(mistake.enrollmentId, "2026-12-05");
+    const wrong = await enrol(mistake.studentId, await sibling(mistake.groupId, B), day("2026-12-05"));
+    await leave(wrong.id, "2026-12-05");
+    const other = await setup({ start: "2026-11-01", groupFee: 0 });
+    await leave(other.enrollmentId, "2026-12-05");
+    const physics = (await makeGroup(fx, "miami", { monthlyFee: B })).id;
+    await enrol(other.studentId, physics, day("2026-12-05"));
+    for (const s of [mistake, other]) await fx.db.update(groups).set({ monthlyFee: A }).where(eq(groups.id, s.groupId));
+    await nightly("2026-12-08");
+    expect(await fees(mistake.studentId)).toEqual([[mistake.groupId, A]]);
+    expect(await fees(other.studentId)).toEqual([[physics, B], [other.groupId, A]]);
+  });
 });

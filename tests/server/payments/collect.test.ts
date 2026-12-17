@@ -395,6 +395,17 @@ describe("collectPayment: two desks at once (Review Focus)", () => {
 });
 
 describe("collectContext", () => {
+  it("why a fee was forgiven is only for staff who can see payments", async () => {
+    const k = await kid();
+    const c = await charge(k, "2026-10", 6000, { waived: true });
+    await fx.db.update(charges).set({ waiveReason: "ظروف خاصة" }).where(eq(charges.id, c.id));
+    const adder = await makeActor(fx, { role: "staff", center: "miami", username: "madd", permissions: ["payments.add"] });
+    const seen = async (actor: Actor) =>
+      (await collectContext(fx.db, actor, miami, k.id, NOW)).ledger.charges.find((x) => x.id === c.id)!;
+    expect(await seen(adder)).toMatchObject({ status: "waived", waiveReason: null });
+    expect(await seen(collector)).toMatchObject({ status: "waived", waiveReason: "ظروف خاصة" });
+  });
+
   it("creates this month's fee first, then gives the student, ledger, monthly fees and this month's remaining", async () => {
     const k = await kid("miami", { fee: 6000 });
     // A second open enrolment with an override, and an ended one that doesn't count.

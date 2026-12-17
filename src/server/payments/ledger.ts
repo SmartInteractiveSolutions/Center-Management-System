@@ -51,7 +51,7 @@ export type ChargeRow = {
   due: boolean;
   /** ISO timestamp. */
   createdAt: string;
-  /** Why it was forgiven (typed, or the automatic reason); null when it wasn't. */
+  /** Why it was forgiven (typed, or the automatic reason); null when it wasn't, or the reader may not see it. */
   waiveReason: string | null;
 };
 

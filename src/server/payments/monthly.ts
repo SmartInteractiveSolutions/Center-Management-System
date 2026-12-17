@@ -63,10 +63,11 @@ function inMonth(period: string, only: Narrow): SQL {
  * Whether the student changed group in the month and an earlier group covers it, so enrolment `e`
  * (of group `g`) owes nothing for it (ruling 29): `e` started within the month, and an enrolment
  * `a` of the same subject that started before it
- * - really ran in the month and ended within it (after its 1st, up to its last day; one ended on
- *   the next month's 1st ran all of it), and
- * - has a fee for the month. Forgiven by hand or not: the decision rests on what happened, else
- *   the night after staff forgave the first group's fee the new group would be charged.
+ * - ended by the month's last day (one ended on the next month's 1st ran all of it), and
+ * - has a fee for the month that stands, even if `a` never really ran: the family pays that one,
+ *   not both. Or one that was forgiven, if `a` really ran in the month (`reallyRan`): else the
+ *   night after staff forgave the first group's fee the new group would be charged. A mistaken
+ *   `a` whose fee was forgiven covers nothing.
  * `a` is another group's, or the same group's when the student was in another one in between (they
  * went back). The same group with nothing in between is no change: `toCharge` deals with it.
  * `ended` narrows `a` to those enrolments.
@@ -80,7 +81,7 @@ function changedGroup(period: SQL, ended?: string[]): SQL {
     JOIN ${charges} ac ON ac.enrollment_id = a.id AND ac.center_id = a.center_id AND ac.period = ${period}
     WHERE a.student_id = e.student_id AND a.center_id = e.center_id AND ag.subject_id = g.subject_id
       AND (a.start_date, a.created_at) < (e.start_date, e.created_at)
-      AND ${reallyRan("a", first)} AND a.end_date < ${next}
+      AND a.end_date < ${next} AND (ac.waived_at IS NULL OR ${reallyRan("a", first)})
       ${ended === undefined ? sql`` : sql`AND a.id = ANY(${uuids(ended)})`}
       AND (a.group_id <> e.group_id OR EXISTS (
         SELECT 1 FROM ${enrollments} m
@@ -95,6 +96,26 @@ function changedGroup(period: SQL, ended?: string[]): SQL {
 }
 
 /**
+ * The other way round: whether the group the student changed to already pays the month, so the
+ * group they left (`e`, in `g`) isn't charged late. `e` ended by the month's last day, and an
+ * enrolment of the same subject started after it, within the month, and has a fee for the month
+ * that wasn't forgiven. So it was charged while `e` couldn't be (no price, a pause, a group
+ * switched off).
+ */
+function nextGroupPays(period: string): SQL {
+  const { first, last } = periodBounds(period);
+  return sql`EXISTS (
+    SELECT 1 FROM ${enrollments} n
+    JOIN groups ng ON ng.id = n.group_id AND ng.center_id = n.center_id
+    JOIN ${charges} nc ON nc.enrollment_id = n.id AND nc.center_id = n.center_id
+      AND nc.period = ${period}::text AND nc.waived_at IS NULL
+    WHERE n.student_id = e.student_id AND n.center_id = e.center_id AND ng.subject_id = g.subject_id
+      AND e.end_date <= ${last}::date AND n.start_date >= ${first}::date
+      AND (n.start_date, n.created_at) > (e.start_date, e.created_at)
+  )`;
+}
+
+/**
  * The enrolments (`e`, with their group `g`) to charge for the month, as `FROM … WHERE …`. All hold:
  * - `inMonth`;
  * - its fee (the override, else the group's) is above 0;
@@ -103,7 +124,8 @@ function changedGroup(period: SQL, ended?: string[]): SQL {
  * - it has no fee for the month yet, and neither has another enrolment of the student in the same
  *   group, unless that one was forgiven and never really ran in the month (rulings 24 and 30): a
  *   fee staff forgave for a month the student was there is still the group's fee for it;
- * - no earlier group the student left this month covers it (`changedGroup`).
+ * - no earlier group the student left this month covers it (`changedGroup`);
+ * - it isn't the group left for one that already pays the month (`nextGroupPays`).
  */
 function toCharge(period: string, only: Narrow): SQL {
   return sql`FROM ${enrollments} e
@@ -125,7 +147,8 @@ function toCharge(period: string, only: Narrow): SQL {
           AND c2.period = ${period}::text
           AND (e2.id = e.id OR c2.waived_at IS NULL OR ${reallyRan("e2", sql`${periodBounds(period).first}::date`)})
       )
-      AND NOT ${changedGroup(sql`${period}::text`)}`;
+      AND NOT ${changedGroup(sql`${period}::text`)}
+      AND NOT ${nextGroupPays(period)}`;
 }
 
 /**
@@ -271,15 +294,50 @@ export async function forgiveEnded(
   if (enrollmentIds.length === 0) return 0;
   const neverRan = sql`(e.id = ANY(${uuids(enrollmentIds)}) AND e.end_date = e.start_date)`;
   const leftBefore = sql`(e.id = ANY(${uuids(enrollmentIds)}) AND c.due_date >= e.end_date)`;
+  const own = await forgiveWhere(
+    ex,
+    centerId,
+    studentId,
+    sql`(${neverRan} OR ${leftBefore})`,
+    sql`CASE WHEN ${neverRan} THEN 'neverRan' ELSE 'leftBefore' END`,
+    actorUserId,
+  );
+  // After those: a first group whose own fee was just forgiven covers nothing.
+  const next = await forgiveWhere(
+    ex,
+    centerId,
+    studentId,
+    changedGroup(sql`c.period`, enrollmentIds),
+    sql`'changedGroup'`,
+    actorUserId,
+  );
+  // All of them are forgiven by now, so the credit can't land on one of them again.
+  if (own.released || next.released) await applyCredit(ex, centerId, studentId);
+  return own.waived + next.waived;
+}
+
+/**
+ * One round of `forgiveEnded`: forgives the student's monthly fees (`c`, of enrolment `e` in group
+ * `g`) that meet `which` and have no money from a receipt not cancelled; `why` is the SQL of the
+ * reason's key in `REASONS`. Says how many, and whether credit was released (not applied again here).
+ */
+async function forgiveWhere(
+  ex: Executor,
+  centerId: string,
+  studentId: string,
+  which: SQL,
+  why: SQL,
+  actorUserId: string,
+): Promise<{ waived: number; released: boolean }> {
   const { rows: unowed } = (await ex.execute(sql`
     SELECT c.id, c.period, c.amount, e.group_id, s.code,
-      CASE WHEN ${neverRan} THEN 'neverRan' WHEN ${leftBefore} THEN 'leftBefore' ELSE 'changedGroup' END AS why
+      ${why} AS why
     FROM ${charges} c
     JOIN ${enrollments} e ON e.id = c.enrollment_id AND e.center_id = c.center_id
     JOIN groups g ON g.id = e.group_id AND g.center_id = e.center_id
     JOIN ${students} s ON s.id = c.student_id AND s.center_id = c.center_id
     WHERE c.student_id = ${studentId}::uuid AND c.center_id = ${centerId}::uuid AND c.waived_at IS NULL
-      AND (${neverRan} OR ${leftBefore} OR ${changedGroup(sql`c.period`, enrollmentIds)})
+      AND ${which}
       AND NOT EXISTS (
         SELECT 1 FROM payment_allocations pa
         JOIN payments p ON p.id = pa.payment_id AND p.center_id = pa.center_id AND p.voided_at IS NULL
@@ -289,7 +347,7 @@ export async function forgiveEnded(
   `)) as unknown as {
     rows: { id: string; period: string; amount: number; group_id: string; code: string; why: keyof typeof REASONS }[];
   };
-  if (unowed.length === 0) return 0;
+  if (unowed.length === 0) return { waived: 0, released: false };
   const ids = unowed.map((c) => c.id);
 
   // What is left on them is credit applied later: give it back. A cancelled receipt's rows stay.
@@ -334,7 +392,5 @@ export async function forgiveEnded(
       },
     });
   }
-  // All of them are forgiven by now, so the credit can't land on one of them again.
-  if (freed.length > 0) await applyCredit(ex, centerId, studentId);
-  return unowed.length;
+  return { waived: unowed.length, released: freed.length > 0 };
 }
