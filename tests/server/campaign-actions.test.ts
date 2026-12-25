@@ -6,10 +6,12 @@ const h = vi.hoisted(() => ({
   createCampaign: vi.fn(),
   startCampaign: vi.fn(),
   logServerError: vi.fn(),
+  wakeSenders: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("@/server/whatsapp/signal", () => ({ wakeSenders: h.wakeSenders }));
 vi.mock("next/navigation", () => ({ unstable_rethrow: () => {} }));
 vi.mock("@/db/client", () => ({ db: { fake: "db" } }));
 vi.mock("@/server/log", () => ({ logServerError: h.logServerError }));
@@ -25,7 +27,10 @@ vi.mock("@/server/campaigns/campaigns", () => ({
   deleteCampaign: vi.fn(),
   nudgeCampaign: vi.fn(),
   pauseCampaign: vi.fn(),
+  resendFailed: vi.fn(),
   sendTestMessage: vi.fn(),
+  setCampaignPhones: vi.fn(),
+  testResult: vi.fn(),
 }));
 
 import { createCampaignAction } from "@/app/[lang]/(admin)/admin/campaigns/actions";
@@ -39,6 +44,7 @@ const input = {
   message: "أهلاً",
   recipients: [{ mobile: "01012345678", name: null }],
   attachments: [],
+  phones: null,
 };
 
 beforeEach(() => {
@@ -52,6 +58,12 @@ describe("createCampaignAction", () => {
     expect(await createCampaignAction(input, false)).toEqual({ ok: true, data: { id: ID, startError: null } });
     expect(h.createCampaign.mock.calls[0][3]).toMatchObject({ centerId: CENTER, name: "عروض" });
     expect(h.startCampaign).not.toHaveBeenCalled();
+    expect(h.wakeSenders).not.toHaveBeenCalled();
+  });
+
+  it("wakes the sending computers once the campaign has started", async () => {
+    await createCampaignAction(input, true);
+    expect(h.wakeSenders).toHaveBeenCalledTimes(1);
   });
 
   it("a coded start error comes back as startError with the saved draft's id", async () => {

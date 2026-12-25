@@ -12,8 +12,6 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
-    // Written by the Workflow compiler at build time.
-    "src/app/.well-known/workflow/**",
     // The Electron desktop app has its own package and tooling.
     "desktop/**",
   ]),

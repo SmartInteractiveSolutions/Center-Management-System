@@ -6,10 +6,25 @@ export interface DesktopApp {
   version: string | null;
 }
 
+/** What the desktop app's sender takes and says (`desktop/main.js` checks who asks). */
+export interface DesktopSender {
+  /** Which sending computer this is, or null when it isn't one. */
+  status: () => Promise<{ senderId: string | null }>;
+  /** Keeps the key `createSender` gave and starts sending with it. */
+  register: (key: { id: string; token: string }) => Promise<{ ok: boolean }>;
+  /** Checks in with the site now rather than at the next look. */
+  wake: () => Promise<void>;
+}
+
 declare global {
   interface Window {
     /** Exposed by the desktop app's preload, and only inside the app (`desktop/preload.js`). */
-    saqrDesktop?: { version: string; print: (options?: unknown) => Promise<unknown> };
+    saqrDesktop?: {
+      version: string;
+      print: (options?: unknown) => Promise<unknown>;
+      /** Missing before version 1.1.0. */
+      sender?: DesktopSender;
+    };
   }
 }
 

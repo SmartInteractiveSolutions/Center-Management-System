@@ -13,24 +13,17 @@ import { localName } from "@/i18n/local-name";
 import type { ActionResult } from "@/lib/action-result";
 import type { BranchRow } from "@/server/branches/branches";
 import type { DeletedBranch } from "@/server/branches/deletion";
-import type { WhatsAppConnectionView } from "@/server/whatsapp/connections";
 import { BranchForm } from "./BranchForm";
 import { DeleteBranchDialog } from "./DeleteBranchDialog";
 import { DeletedBranches } from "./DeletedBranches";
-import { WhatsAppConnectionForm } from "./WhatsAppConnectionForm";
 
-/**
- * The branches list with add, edit, deactivate and delete, and each branch's «واتساب»
- * connection; recently deleted branches sit below. `whatsapp` is keyed by branch id.
- */
+/** The branches list with add, edit, deactivate and delete; recently deleted branches sit below. */
 export function BranchesManager({
   branches,
   deleted,
-  whatsapp = {},
 }: {
   branches: BranchRow[];
   deleted: DeletedBranch[];
-  whatsapp?: Readonly<Record<string, WhatsAppConnectionView | null>>;
 }) {
   const { t, locale } = useI18n();
   const b = t.branches;
@@ -135,17 +128,6 @@ export function BranchesManager({
                 {b.delete}
               </Button>
             </div>
-            <details className="basis-full border-t border-foreground/10 pt-3">
-              <summary className="cursor-pointer text-sm font-bold">
-                {b.whatsapp.title}
-                <span className="sr-only">
-                  : <bdi>{localName(branch, locale)}</bdi>
-                </span>
-              </summary>
-              <div className="pt-3">
-                <WhatsAppConnectionForm centerId={branch.id} connection={whatsapp[branch.id] ?? null} />
-              </div>
-            </details>
           </li>
         ))}
       </ul>

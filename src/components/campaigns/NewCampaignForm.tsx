@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import {
   createCampaignAction,
   sendTestMessageAction,
+  testResultAction,
 } from "@/app/[lang]/(admin)/admin/campaigns/actions";
 import { FieldError, fieldErrorId } from "@/components/forms/FieldError";
 import { hasFieldError, selectClass } from "@/components/forms/FormField";
@@ -44,6 +45,10 @@ import {
   type SheetTable,
   type SkippedRow,
 } from "@/lib/campaigns/recipients";
+import { partCount } from "@/lib/campaigns/parts";
+import { sendingEstimate, type CampaignPhone } from "@/lib/whatsapp/phones";
+import type { TestResult } from "@/server/campaigns/campaigns";
+import { PhonePicker } from "./PhonePicker";
 
 /** An uploaded attachment; `id` only keys its row in this page (it isn't sent). */
 type Media = { id: string; url: string; kind: MediaKind; mimetype: string; fileName: string };
@@ -62,6 +67,9 @@ const SKIPPED_SHOWN = 200;
 
 /** The typed box is read this long after the last keystroke. */
 const TYPED_DEBOUNCE_MS = 300;
+
+/** How often a test message is asked after. The server gives it up after a few minutes. */
+const TEST_POLL_MS = 2000;
 
 /** A file name that is safe as a Blob path: no folders, no odd characters, not too long. */
 function blobName(name: string): string {
@@ -91,9 +99,18 @@ async function blobIsMissing(): Promise<boolean> {
 /**
  * The campaign builder, all on one page: name → numbers file (read here in the browser) and/or
  * typed numbers → columns → what was kept and removed → message with a name placeholder and a live preview →
- * optional attachment (straight to Vercel Blob) → a test send → save as a draft or save and start.
+ * optional attachment (straight to Vercel Blob) → the phones to send from → a test send → save as a
+ * draft or save and start.
  */
-export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blobReady: boolean }) {
+export function NewCampaignForm({
+  centerId,
+  phones,
+  blobReady,
+}: {
+  centerId: string;
+  phones: CampaignPhone[];
+  blobReady: boolean;
+}) {
   const { t, locale } = useI18n();
   const c = t.campaigns;
   const uid = useId();
@@ -115,9 +132,19 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
   const [makingTemplate, setMakingTemplate] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [blobMissing, setBlobMissing] = useState(!blobReady);
+  const [phoneIds, setPhoneIds] = useState<string[] | null>(null);
   const [testMobile, setTestMobile] = useState("");
   const [saveResult, setSaveResult] = useState<ActionResult<unknown> | null>(null);
   const [testResult, setTestResult] = useState<ActionResult<unknown> | null>(null);
+  const [test, setTest] = useState<TestResult | null>(null);
+  // The test isn't asked after once the page is left.
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
   const [saving, startSave] = useTransition();
   const [testing, startTest] = useTransition();
 
@@ -245,7 +272,10 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
 
   const save = (start: boolean) =>
     startSave(async () => {
-      const res = await createCampaignAction({ centerId, name, message, recipients, attachments: withoutIds(attachments) }, start);
+      const res = await createCampaignAction(
+        { centerId, name, message, recipients, attachments: withoutIds(attachments), phones: phoneIds },
+        start,
+      );
       setSaveResult(res);
       if (!res.ok) {
         toast.error(formatError(t.errors, locale, res.error));
@@ -259,10 +289,23 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
 
   const sendTest = () =>
     startTest(async () => {
+      setTest(null);
       const res = await sendTestMessageAction({ centerId, mobile: testMobile, message, attachments: withoutIds(attachments) });
       setTestResult(res);
-      if (res.ok) toast.success(c.testSent);
-      else toast.error(formatError(t.errors, locale, res.error));
+      if (!res.ok) {
+        toast.error(formatError(t.errors, locale, res.error));
+        return;
+      }
+      setTest({ state: "waiting" });
+      // The computer that sends it reports back. A look that fails (no internet) is tried again.
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, TEST_POLL_MS));
+        if (gone.current) return;
+        const look = await testResultAction(res.data.id).catch(() => null);
+        if (gone.current) return;
+        if (!look?.ok && look?.error.code === "notFound") return setTest({ state: "failed", why: "unknown", error: null });
+        if (look?.ok && look.data.state !== "waiting") return setTest(look.data);
+      }
     });
 
   const headerLabel = (h: string, i: number) => h.trim() || interpolate(c.column, { n: formatNumber(i + 1, locale) });
@@ -278,7 +321,10 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
       name,
       message,
       uploading,
+      phones: phoneIds,
     }) === null;
+  const chosen = phones.filter((p) => !phoneIds || phoneIds.includes(p.id));
+  const estimate = sendingEstimate(chosen, recipients.length, partCount(attachments.length));
 
   return (
     <div className="flex flex-col gap-6">
@@ -464,6 +510,19 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
       </section>
 
       <section className="flex flex-col gap-3 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+        <PhonePicker phones={phones} value={phoneIds} onChange={setPhoneIds} />
+        <FieldError result={saveResult} name="phones" />
+        {estimate && (
+          <p role="status" className="text-sm">
+            {interpolate(estimate.days === 1 ? t.phonePicker.estimateDay : t.phonePicker.estimate, {
+              perDay: formatNumber(estimate.perDay, locale),
+              days: formatNumber(estimate.days, locale),
+            })}
+          </p>
+        )}
+      </section>
+
+      <section className="flex flex-col gap-3 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
         <h2 className="font-bold">{c.testTitle}</h2>
         <div className="flex flex-wrap items-end gap-2">
           <div className="flex min-w-48 flex-1 flex-col gap-1.5">
@@ -496,6 +555,7 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
           {c.testHint}
         </p>
         <FieldError result={testResult} name="mobile" />
+        {test && <TestStatus test={test} />}
       </section>
 
       <div className="flex flex-col gap-2">
@@ -511,6 +571,31 @@ export function NewCampaignForm({ centerId, blobReady }: { centerId: string; blo
         </div>
       </div>
     </div>
+  );
+}
+
+/** Where the test message stands. */
+export function TestStatus({ test }: { test: TestResult }) {
+  const { t } = useI18n();
+  const c = t.campaigns;
+  if (test.state === "waiting") {
+    return (
+      <p role="status" className="text-sm text-muted-foreground">
+        {c.testWaiting}
+      </p>
+    );
+  }
+  if (test.state === "sent") {
+    return (
+      <p role="status" className="text-sm font-medium">
+        {test.phone ? interpolate(c.testSentFrom, { phone: isolate(test.phone) }) : c.testSent}
+      </p>
+    );
+  }
+  return (
+    <p role="alert" className="text-sm text-destructive">
+      {test.why === "noPhone" ? c.testNoPhone : test.why === "unknown" ? c.testUnknown : interpolate(c.testRefused, { reason: isolate(test.error ?? "") })}
+    </p>
   );
 }
 

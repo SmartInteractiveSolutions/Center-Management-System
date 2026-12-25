@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   check,
   foreignKey,
   index,
@@ -13,21 +14,21 @@ import {
 import { user } from "./auth";
 import { centers } from "./centers";
 
-// Campaigns (spec 2026-12-13-campaigns-design): each branch sends WhatsApp messages through
-// its own Hypersender instance. Every table has a `center_id` and sits in the branch registry
+// Campaigns (spec 2026-12-13-campaigns-design): each branch sends WhatsApp messages from
+// its own phones (see ./whatsapp). Every table has a `center_id` and sits in the branch registry
 // (src/server/branches/registry.ts), children first.
 
 export const CAMPAIGN_STATUSES = ["draft", "sending", "paused", "done", "cancelled"] as const;
 export const CAMPAIGN_MEDIA_KINDS = ["image", "video", "file"] as const;
 /**
- * Why a campaign paused itself: WhatsApp refused the token (or it can't be opened), the branch
- * has no connection, the branch was deleted, or WhatsApp refused 5 numbers in a row. Null for a
- * pause by hand, and cleared when the campaign resumes.
+ * Why a campaign paused itself: the branch was deleted, or an attached file could not be read. The
+ * others are from the service used before the centre's own phones. Null for a pause by hand, and
+ * cleared when the campaign resumes.
  */
-export const CAMPAIGN_PAUSE_REASONS = ["whatsappAuth", "notConnected", "branchDeleted", "repeatedRefusals"] as const;
+export const CAMPAIGN_PAUSE_REASONS = ["whatsappAuth", "notConnected", "branchDeleted", "repeatedRefusals", "fileFailed"] as const;
 /**
- * A number's way through a campaign: `pending` → `sending` (claimed by the worker for one
- * send) → `queued` (handed to WhatsApp) → `sent` | `failed`; `skipped` when cancelled first.
+ * A number's way through a campaign: `pending` → `sending` (handed to a phone) → `sent` |
+ * `failed`; `skipped` when cancelled first. `queued` is from the service used before.
  */
 export const RECIPIENT_STATUSES = ["pending", "sending", "queued", "sent", "failed", "skipped"] as const;
 
@@ -35,26 +36,6 @@ export type CampaignStatus = (typeof CAMPAIGN_STATUSES)[number];
 export type CampaignMediaKind = (typeof CAMPAIGN_MEDIA_KINDS)[number];
 export type CampaignPauseReason = (typeof CAMPAIGN_PAUSE_REASONS)[number];
 export type RecipientStatus = (typeof RECIPIENT_STATUSES)[number];
-
-/**
- * A branch's Hypersender connection: one row per branch. The API token is stored sealed
- * (`sealSecret`, AES-256-GCM) and never leaves the server. `lease_until` lets one worker
- * at a time send for the branch.
- */
-export const whatsappConnections = pgTable(
-  "whatsapp_connections",
-  {
-    centerId: uuid("center_id")
-      .primaryKey()
-      .references(() => centers.id, { onDelete: "restrict" }),
-    instanceId: text("instance_id").notNull(),
-    tokenCipher: text("token_cipher").notNull(),
-    perMinute: integer("per_minute").notNull().default(10),
-    leaseUntil: timestamp("lease_until", { withTimezone: true }),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => [check("whatsapp_connections_per_minute_check", sql`${t.perMinute} BETWEEN 1 AND 100`)],
-);
 
 /**
  * One WhatsApp campaign of a branch: a message for its recipients, with up to 5 attachments
@@ -76,6 +57,8 @@ export const campaigns = pgTable(
     mediaName: text("media_name"),
     status: text("status").$type<CampaignStatus>().notNull().default("draft"),
     pausedReason: text("paused_reason").$type<CampaignPauseReason>(),
+    /** Uses every phone of the branch, later ones too; otherwise those in `campaign_phones`. */
+    allPhones: boolean("all_phones").notNull().default(true),
     createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     startedAt: timestamp("started_at", { withTimezone: true }),
@@ -100,7 +83,7 @@ export const campaigns = pgTable(
     ),
     check(
       "campaigns_paused_reason_check",
-      sql`${t.pausedReason} IS NULL OR ${t.pausedReason} IN ('whatsappAuth', 'notConnected', 'branchDeleted', 'repeatedRefusals')`,
+      sql`${t.pausedReason} IS NULL OR ${t.pausedReason} IN ('whatsappAuth', 'notConnected', 'branchDeleted', 'repeatedRefusals', 'fileFailed')`,
     ),
     index("campaigns_center_created_idx").on(t.centerId, t.createdAt),
     index("campaigns_status_idx").on(t.status),
@@ -109,9 +92,8 @@ export const campaigns = pgTable(
 
 /**
  * One number of a campaign and how its message went. `position` is its place in the uploaded
- * list (sending follows it); `queued_at` is when it was handed to WhatsApp (the pace and the
- * give-up of one with no result read it); `sent_at` is when WhatsApp reported it sent; `last_checked_at` is
- * the last result lookup (the least recently checked are looked up first).
+ * list (sending follows it); `queued_at` is when it was handed to a phone; `last_checked_at` is
+ * when that phone's computer last said it still has it; `sent_at` is when WhatsApp took it all.
  */
 export const campaignRecipients = pgTable(
   "campaign_recipients",
@@ -123,7 +105,10 @@ export const campaignRecipients = pgTable(
     name: text("name"),
     position: integer("position").notNull(),
     status: text("status").$type<RecipientStatus>().notNull().default("pending"),
+    /** The claim of its last hand-over to a phone (`phone_sends.id`), which the phone reports back on. */
     queuedUuid: text("queued_uuid"),
+    /** The phone that last sent to it; no foreign key, as a phone may be removed later. */
+    phoneId: uuid("phone_id"),
     error: text("error"),
     queuedAt: timestamp("queued_at", { withTimezone: true }),
     sentAt: timestamp("sent_at", { withTimezone: true }),
@@ -152,7 +137,6 @@ export const campaignRecipients = pgTable(
     check("campaign_recipients_parts_sent_check", sql`${t.partsSent} >= 0`),
     index("campaign_recipients_campaign_status_position_idx").on(t.campaignId, t.status, t.position),
     index("campaign_recipients_center_idx").on(t.centerId),
-    // The worker's pace: the branch's hand-offs in the last minute, newest first.
     index("campaign_recipients_center_queued_idx").on(t.centerId, t.queuedAt),
   ],
 );
@@ -184,20 +168,4 @@ export const campaignAttachments = pgTable(
     check("campaign_attachments_kind_check", sql`${t.kind} IN ('image', 'video', 'file')`),
     index("campaign_attachments_center_idx").on(t.centerId),
   ],
-);
-
-/**
- * Every WhatsApp message a branch handed over (campaign parts and test sends alike), for the
- * pace: `per_minute` counts these. Rows older than an hour are cleared by the worker.
- */
-export const campaignSends = pgTable(
-  "campaign_sends",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    centerId: uuid("center_id")
-      .notNull()
-      .references(() => centers.id, { onDelete: "restrict" }),
-    sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => [index("campaign_sends_center_sent_idx").on(t.centerId, t.sentAt)],
 );

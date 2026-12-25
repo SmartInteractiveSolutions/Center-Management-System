@@ -8,7 +8,7 @@ import type { Actor } from "../actor";
  * Pauses the branch's sending campaigns (or just `campaignId`, if it is still sending) and
  * records why: the campaign page shows the reason until it resumes. Their numbers stay as they
  * are (pending or queued). One `campaign.autoPause` row per campaign, by `actor` (null: the
- * worker). Run it inside the caller's transaction, or wrap it in one.
+ * phone sync). Run it inside the caller's transaction, or wrap it in one.
  *
  * No server-only import, like the branch deletion that calls it.
  */

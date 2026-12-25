@@ -64,6 +64,11 @@ export function formatTime(hhmm: string, l: Locale): string {
   return `${hour % 12 === 0 ? 12 : hour % 12}:${m} ${word}`;
 }
 
+/** A minute of the day (0 to 1439) as 12-hour time: `9:00 am`. */
+export function formatMinute(minute: number, l: Locale): string {
+  return formatTime(`${Math.floor(minute / 60)}:${String(minute % 60).padStart(2, "0")}`, l);
+}
+
 /** `YYYY-MM` as `يوليو 2026` / `July 2026`. */
 export function formatMonth(yyyymm: string, l: Locale): string {
   const [y, m] = yyyymm.split("-");

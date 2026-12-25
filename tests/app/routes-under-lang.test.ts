@@ -11,10 +11,7 @@ function walk(dir: string): string[] {
   });
 }
 
-// Vercel Workflow's own routes are written at build time (not in git): nothing to check there.
-const files = walk(APP)
-  .map((f) => relative(APP, f).split(sep).join("/"))
-  .filter((f) => !f.startsWith(".well-known/workflow/"));
+const files = walk(APP).map((f) => relative(APP, f).split(sep).join("/"));
 const base = (f: string) => f.slice(f.lastIndexOf("/") + 1);
 const stem = (f: string) => base(f).replace(/\.(tsx|ts|jsx|js|mdx)$/, "");
 

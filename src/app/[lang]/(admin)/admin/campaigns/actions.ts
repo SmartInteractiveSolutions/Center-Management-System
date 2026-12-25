@@ -14,8 +14,12 @@ import {
   pauseCampaign,
   resendFailed,
   sendTestMessage,
+  setCampaignPhones,
   startCampaign,
+  testResult,
+  type TestResult,
 } from "@/server/campaigns/campaigns";
+import { wakeSenders } from "@/server/whatsapp/signal";
 
 type AttachmentInput = { url: string; kind: string; mimetype: string; fileName: string };
 
@@ -27,6 +31,8 @@ export type CampaignDraftInput = {
   recipients: { mobile: string; name: string | null }[];
   /** Up to 5, in sending order. */
   attachments: AttachmentInput[];
+  /** The phones it is sent from; null for all the branch's. */
+  phones: string[] | null;
 };
 
 /**
@@ -48,11 +54,13 @@ export async function createCampaignAction(
       message: obj.message,
       recipients: obj.recipients,
       attachments: obj.attachments ?? [],
+      phones: obj.phones ?? null,
     });
     let startError: ErrorPayload | null = null;
     if (start === true) {
       try {
         await startCampaign(db, actor, scope, created.id);
+        wakeSenders();
       } catch (err) {
         if (err instanceof AppError) {
           startError = err.payload;
@@ -66,22 +74,40 @@ export async function createCampaignAction(
   });
 }
 
-/** One test message to a number. Sends, but changes nothing on the page. */
+/** Asks for one test message to a number; `testResultAction` says how it went. */
 export async function sendTestMessageAction(input: {
   centerId: string;
   mobile: string;
   message: string;
   attachments: AttachmentInput[];
-}): Promise<ActionResult> {
+}): Promise<ActionResult<{ id: string }>> {
   return runQuery(async () => {
     const { actor, scope } = await authorize("campaigns.add");
     const obj = (typeof input === "object" && input !== null ? input : {}) as Partial<typeof input>;
-    await sendTestMessage(db, actor, scope, {
+    const test = await sendTestMessage(db, actor, scope, {
       centerId: typeof obj.centerId === "string" ? obj.centerId : "",
       mobile: obj.mobile,
       message: obj.message,
       attachments: obj.attachments ?? [],
     });
+    wakeSenders();
+    return test;
+  });
+}
+
+export async function testResultAction(id: string): Promise<ActionResult<TestResult>> {
+  return runQuery(async () => {
+    const { actor, scope } = await authorize("campaigns.add");
+    return testResult(db, actor, scope, parseId(id));
+  });
+}
+
+/** Changes the phones a campaign is sent from (null: all the branch's). */
+export async function setCampaignPhonesAction(id: string, phones: string[] | null): Promise<ActionResult> {
+  return runAction(async () => {
+    const { actor, scope } = await authorize("campaigns.edit");
+    await setCampaignPhones(db, actor, scope, parseId(id), phones);
+    wakeSenders();
   });
 }
 
@@ -90,6 +116,7 @@ export async function startCampaignAction(id: string): Promise<ActionResult> {
   return runAction(async () => {
     const { actor, scope } = await authorize((a) => canAny(a, ["campaigns.add", "campaigns.edit"]));
     await startCampaign(db, actor, scope, parseId(id));
+    wakeSenders();
   });
 }
 
@@ -97,7 +124,9 @@ export async function startCampaignAction(id: string): Promise<ActionResult> {
 export async function resendFailedAction(id: string, unclear: number | null): Promise<ActionResult<{ count: number }>> {
   return runAction(async () => {
     const { actor, scope } = await authorize("campaigns.edit");
-    return resendFailed(db, actor, scope, parseId(id), unclear === null ? { unclear: false } : { unclear: true, expected: unclear });
+    const again = await resendFailed(db, actor, scope, parseId(id), unclear === null ? { unclear: false } : { unclear: true, expected: unclear });
+    wakeSenders();
+    return again;
   });
 }
 
@@ -122,7 +151,7 @@ export async function deleteCampaignAction(id: string): Promise<ActionResult> {
   });
 }
 
-/** The open campaign page's nudge to the worker. Read-only: never revalidates. */
+/** The open campaign page's nudge: closes numbers whose computer went silent. Never revalidates. */
 export async function nudgeCampaignAction(id: string): Promise<ActionResult> {
   return runQuery(async () => {
     const { actor, scope } = await authorize("campaigns.view");

@@ -21,12 +21,14 @@ import { formatError } from "@/i18n/format-error";
 import { useI18n } from "@/i18n/I18nProvider";
 import { interpolate } from "@/i18n/interpolate";
 import type { ActionResult } from "@/lib/action-result";
-import { SHOWN_STATUSES } from "@/lib/campaigns/shown-status";
+import { statusesOf } from "@/lib/campaigns/shown-status";
+import type { CampaignPhone } from "@/lib/whatsapp/phones";
 import type { CampaignMedia, RecipientCounts } from "@/server/campaigns/campaigns";
 import { CampaignStatusBadge } from "./CampaignStatusBadge";
+import { CampaignPhones } from "./CampaignPhones";
 import { ResendDialog } from "./ResendDialog";
 
-/** How often the page refreshes (and nudges the worker) while the campaign is sending. */
+/** How often the page refreshes while the campaign is sending. */
 export const REFRESH_MS = 10_000;
 
 export type CampaignViewData = {
@@ -47,6 +49,10 @@ export type CampaignViewData = {
   failedUnclear: number;
   /** Of those, the ones that can't be sent to again yet. */
   unclearTooSoon: number;
+  /** The branch's phones. */
+  phones: CampaignPhone[];
+  /** The ones it is sent from; null for all of them. */
+  phoneIds: string[] | null;
 };
 
 export type CampaignRights = { add: boolean; edit: boolean; delete: boolean };
@@ -65,8 +71,8 @@ export function campaignActions(status: CampaignStatus, rights: CampaignRights) 
 
 /**
  * One campaign: its state (and, when it paused itself, why), counts, a progress bar, the
- * message and attachment, and the buttons its state and the viewer's rights allow. While it is
- * sending or waits for results, the page refreshes every 10 seconds and nudges the worker.
+ * phones it is sent from, the message and attachment, and the buttons its state and the viewer's
+ * rights allow. While it is sending, the page refreshes every 10 seconds.
  */
 export function CampaignView({ campaign, rights }: { campaign: CampaignViewData; rights: CampaignRights }) {
   const { t, locale } = useI18n();
@@ -75,12 +81,13 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
   const [pending, start] = useTransition();
   const { id, status } = campaign;
 
-  const { pending: toSend, sending: inSend, queued } = campaign.counts;
-  const live = status === "sending" || queued > 0;
+  // `queued`: handed to the old service, given up on by the nudge below.
+  const { sending: inSend, queued } = campaign.counts;
+  const live = status === "sending" || queued + inSend > 0;
 
   useEffect(() => {
     if (!live) return;
-    // The worker keeps going on its own; this only wakes it if it stalled.
+    // Sending goes on by itself; this only closes numbers whose computer went silent.
     void nudgeCampaignAction(id);
     const timer = setInterval(() => {
       router.refresh();
@@ -114,7 +121,7 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
     });
 
   const allowed = campaignActions(status, rights);
-  // WhatsApp is still sending its messages: deleting would lose their results (and their files).
+  // A phone still has some in hand: deleting would lose their results (and their files).
   if (queued + inSend > 0) allowed.delete = false;
   const disabled = pending;
   const failed = campaign.counts.failed + campaign.counts.unconfirmed;
@@ -159,8 +166,8 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
         >
           <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
         </div>
-        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-7">
-          {SHOWN_STATUSES.map((s) => (
+        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-[repeat(auto-fit,minmax(6rem,1fr))]">
+          {statusesOf(campaign.counts).map((s) => (
             <div key={s} className="rounded-lg bg-muted/50 p-3">
               <dt className="text-xs text-muted-foreground">{c.recipientStatus[s]}</dt>
               <dd className={`text-lg font-bold tabular-nums ${s === "failed" && campaign.counts.failed > 0 ? "text-destructive" : ""}`}>
@@ -186,11 +193,6 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
             </>
           )}
         </dl>
-        {queued > 0 && toSend + inSend === 0 && (status === "done" || status === "sending") && (
-          <p role="status" className="rounded-lg bg-muted/50 px-3 py-2 text-sm">
-            {interpolate(c.waitingResults, { count: formatNumber(queued, locale) })}
-          </p>
-        )}
         {live && <p className="text-xs text-muted-foreground">{c.autoRefresh}</p>}
 
         {hasFailed && filesGone && <p className="text-sm text-muted-foreground">{c.resendFilesGone}</p>}
@@ -251,6 +253,16 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
           </div>
         )}
       </section>
+
+      {(status === "draft" || status === "sending" || status === "paused") && (
+        <CampaignPhones
+          campaignId={id}
+          phones={campaign.phones}
+          phoneIds={campaign.phoneIds}
+          waiting={status === "sending" && campaign.counts.pending > 0}
+          canEdit={rights.edit}
+        />
+      )}
 
       <section aria-labelledby="campaign-message-heading" className="flex flex-col gap-3 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
         <h2 id="campaign-message-heading" className="text-lg font-bold">

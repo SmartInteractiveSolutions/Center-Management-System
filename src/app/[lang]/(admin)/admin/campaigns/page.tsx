@@ -9,7 +9,7 @@ import { DEFAULT_LOCALE, isLocale, localizePath } from "@/i18n/config";
 import { currentLocale } from "@/i18n/current-locale";
 import { getDictionary } from "@/i18n/get-dictionary";
 import { can } from "@/lib/permissions";
-import { listCampaigns, nudgeSending } from "@/server/campaigns/campaigns";
+import { listCampaigns } from "@/server/campaigns/campaigns";
 import { guardPage } from "@/server/guard";
 
 export async function generateMetadata({
@@ -38,7 +38,6 @@ async function Campaigns() {
   const locale = await currentLocale();
   const t = (await getDictionary(locale)).client.campaigns;
   const rows = await listCampaigns(db, actor, scope);
-  nudgeSending(rows);
 
   return (
     <section aria-labelledby="campaigns-heading" className="flex flex-col gap-4">

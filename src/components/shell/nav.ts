@@ -22,6 +22,7 @@ export type NavKey =
   | "rooms"
   | "exams"
   | "campaigns"
+  | "phones"
   | "payments"
   | "reports"
   | "branches"
@@ -100,6 +101,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
     key: "communication",
     items: [
       { key: "campaigns", href: "/admin/campaigns", icon: "Megaphone", anyOf: ["campaigns.view"], built: true },
+      { key: "phones", href: "/admin/phones", icon: "Smartphone", allCentersOnly: true, built: true },
     ],
   },
   {

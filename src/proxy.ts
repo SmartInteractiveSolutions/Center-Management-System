@@ -18,10 +18,10 @@ export function proxy(request: NextRequest): NextResponse | undefined {
 
 export const config = {
   // Everything except API routes (`/api`, `/api/...`), Next.js internals (`/_next/...`),
-  // Vercel Workflow's own routes (`/.well-known/workflow/...`), the top-level entries of `public/` (today only `brand/`), the app's favicon and the
+  // the top-level entries of `public/` (today only `brand/`), the app's favicon and the
   // metadata files served from `src/app` (`robots.ts`, `sitemap.ts`).
   // Any other path, dotted or not, gets a locale. Adding a top-level entry to `public/`,
   // or a metadata file to `src/app` (manifest, icon, ...), means adding it here
   // (tests/proxy.test.ts fails until you do).
-  matcher: ["/((?!api/|api$|_next/|\\.well-known/workflow/|brand/|fonts/|favicon\\.ico$|robots\\.txt$|sitemap\\.xml$).*)"],
+  matcher: ["/((?!api/|api$|_next/|brand/|fonts/|favicon\\.ico$|robots\\.txt$|sitemap\\.xml$).*)"],
 };

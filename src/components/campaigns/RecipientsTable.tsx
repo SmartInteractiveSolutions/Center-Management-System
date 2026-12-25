@@ -6,7 +6,7 @@ import { localizePath, type Locale } from "@/i18n/config";
 import { formatDate, formatNumber } from "@/i18n/format";
 import type { ClientDictionary } from "@/i18n/get-dictionary";
 import { interpolate } from "@/i18n/interpolate";
-import { SHOWN_STATUSES, type ShownStatus } from "@/lib/campaigns/shown-status";
+import { statusesOf, type ShownStatus } from "@/lib/campaigns/shown-status";
 import type { CampaignRecipientRow, RecipientCounts } from "@/server/campaigns/campaigns";
 
 const STATUS_VARIANT = {
@@ -73,7 +73,7 @@ export function RecipientsTable({
       </h2>
       <nav aria-label={t.filterLabel} className="flex flex-wrap gap-2">
         {chip(null, t.filterAll, total)}
-        {SHOWN_STATUSES.map((s) => chip(s, t.recipientStatus[s], counts[s]))}
+        {statusesOf(counts).map((s) => chip(s, t.recipientStatus[s], counts[s]))}
       </nav>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {/* A plain link: the browser saves the file the route sends. */}

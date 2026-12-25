@@ -8,8 +8,8 @@ import { MAY_STILL_SEND_MS, NO_RESULT } from "@/lib/campaigns/parts";
 import { logServerError } from "../log";
 
 /**
- * Frees the Blob store once a campaign's pictures, videos and files aren't needed: the worker
- * calls `purgeFinishedMedia` after each batch, and the daily purge job calls `sweepCampaignMedia`
+ * Frees the Blob store once a campaign's pictures, videos and files aren't needed: a check-in
+ * that ends a number calls `purgeFinishedMedia`, and the daily purge job calls `sweepCampaignMedia`
  * for the rest (cancelled and deleted campaigns, test messages, uploads never saved). A done campaign
  * with failed numbers keeps its files for a week, so a person can send to them again.
  *

@@ -1,14 +1,14 @@
 import "server-only";
-import { after } from "next/server";
 import { and, asc, desc, eq, gt, gte, inArray, isNull, like, not, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   campaignAttachments,
+  campaignPhones,
   campaignRecipients,
-  campaignSends,
   campaigns,
   centers,
-  whatsappConnections,
+  whatsappPhones,
+  whatsappTests,
   type CampaignPauseReason,
   type CampaignStatus,
 } from "@/db/schema";
@@ -21,20 +21,24 @@ import {
   mediaKindFor,
   type MediaKind,
 } from "@/lib/campaigns/media";
-import { MESSAGE_MAX, personalize } from "@/lib/campaigns/message";
-import { MAY_STILL_SEND_MS, NO_RESULT, UNCLEAR_STARTS, campaignParts, cancelledError, partCount } from "@/lib/campaigns/parts";
+import { MESSAGE_MAX } from "@/lib/campaigns/message";
+import { MAY_STILL_SEND_MS, NO_RESULT, UNCLEAR_STARTS, cancelledError, partCount } from "@/lib/campaigns/parts";
 import { parseInternational } from "@/lib/campaigns/international";
 import { MAX_RECIPIENTS, checkCampaignMobile, toCampaignMobile } from "@/lib/campaigns/recipients";
 import { SHOWN_STATUSES, type ShownStatus } from "@/lib/campaigns/shown-status";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 import { can, requirePermission } from "@/lib/permissions";
+import type { CampaignPhone } from "@/lib/whatsapp/phones";
 import { recordActivity } from "../activity";
 import type { Actor } from "../actor";
 import { centerFilter, isUuid, requireWriteCenter, type CenterScope } from "../scope";
 import { parseInput } from "../validate";
-import { chatIdFor, sendPart } from "../whatsapp/hypersender";
-import { loadSender } from "../whatsapp/connections";
-import { kickWorker, type KickMode } from "./kick";
+import { branchPhones } from "../whatsapp/phones";
+import { TEST_WAIT_MS } from "../whatsapp/sync";
+import { attachmentsOf, type CampaignMedia } from "./attachments";
+import { settleStale } from "./settle";
+
+export type { CampaignMedia };
 
 /**
  * WhatsApp campaigns of a branch (spec 2026-12-13-campaigns-design). Permissions: view to see;
@@ -47,14 +51,10 @@ export const RECIPIENTS_PER_PAGE = 100;
 const MAX = { name: 120, fileName: 200 } as const;
 const RECIPIENT_NAME_MAX = 80;
 const INSERT_CHUNK = 1000;
-
-/** "تجربة" (test) as code points: the name a test message is personalized with. */
-const TEST_NAME = String.fromCharCode(0x062a, 0x062c, 0x0631, 0x0628, 0x0629);
+/** A branch's test messages in one minute. */
+const TESTS_PER_MINUTE = 5;
 
 export type RecipientCounts = Record<ShownStatus, number>;
-
-/** `url` is empty once the file is deleted from storage (see media-cleanup). */
-export type CampaignMedia = { url: string; kind: MediaKind; mimetype: string; fileName: string };
 
 export type CampaignSummary = {
   id: string;
@@ -89,6 +89,10 @@ export type CampaignDetail = CampaignSummary & {
   message: string;
   /** In sending order: the first goes with the message as its caption. */
   attachments: CampaignMedia[];
+  /** The branch's phones, and whether each can send right now. */
+  phones: CampaignPhone[];
+  /** The ones it is sent from; null for all of them, later ones too. */
+  phoneIds: string[] | null;
   recipients: CampaignRecipientRow[];
   /** The recipients filter in use, or null for all. */
   filter: ShownStatus | null;
@@ -182,14 +186,52 @@ function cleanRecipients(raw: unknown): { mobile: string; name: string | null }[
 
 // --- reads ---------------------------------------------------------------------------------
 
-/** Whether the branch has a WhatsApp connection. A yes/no only, so it needs no permission. */
-export async function branchHasWhatsApp(db: Executor, centerId: string): Promise<boolean> {
-  if (!isUuid(centerId)) return false;
-  const [row] = await db
-    .select({ id: whatsappConnections.centerId })
-    .from(whatsappConnections)
-    .where(eq(whatsappConnections.centerId, centerId));
-  return !!row;
+/** The phones a campaign of this branch can be sent from, for the builder. Needs add. */
+export async function phonesToPick(db: Db, actor: Actor, scope: CenterScope): Promise<CampaignPhone[]> {
+  requirePermission(actor, "campaigns.add");
+  return branchPhones(db, requireWriteCenter(scope));
+}
+
+/** Refuses when none of these phones (null: any of the branch's) is linked to WhatsApp. */
+async function requireLinkedPhone(tx: Executor, centerId: string, phoneIds: string[] | null): Promise<void> {
+  const linked = await tx.$count(
+    whatsappPhones,
+    and(
+      eq(whatsappPhones.centerId, centerId),
+      inArray(whatsappPhones.state, ["connected", "offline"]),
+      phoneIds ? inArray(whatsappPhones.id, phoneIds) : undefined,
+    ),
+  );
+  if (linked === 0) throw new ValidationError(phoneIds ? "campaignPhonesGone" : "whatsAppNotConnected");
+}
+
+/** The phones picked for a campaign; null when it uses all of the branch's. */
+async function pickedPhones(tx: Executor, campaignId: string): Promise<string[] | null> {
+  const [row] = await tx.select({ all: campaigns.allPhones }).from(campaigns).where(eq(campaigns.id, campaignId));
+  if (row?.all) return null;
+  const rows = await tx
+    .select({ id: campaignPhones.phoneId })
+    .from(campaignPhones)
+    .where(eq(campaignPhones.campaignId, campaignId));
+  return rows.map((r) => r.id);
+}
+
+/** The picked phones as sent by the browser: null for all, else at least one of this branch's. */
+async function phoneChoice(tx: Executor, centerId: string, raw: unknown): Promise<string[] | null> {
+  if (raw === null || raw === undefined) return null;
+  const ids = Array.isArray(raw) ? [...new Set(raw)] : [];
+  if (ids.length === 0) throw new ValidationError("invalid", { phones: { code: "pickPhone" } });
+  if (ids.length > 100 || !ids.every(isUuid)) throw new NotFoundError();
+  const found = await tx.$count(whatsappPhones, and(eq(whatsappPhones.centerId, centerId), inArray(whatsappPhones.id, ids)));
+  // One was removed since the page was opened.
+  if (found !== ids.length) throw new ValidationError("campaignPhonesGone");
+  return ids;
+}
+
+async function savePhones(tx: Executor, campaignId: string, centerId: string, ids: string[] | null): Promise<void> {
+  await tx.delete(campaignPhones).where(eq(campaignPhones.campaignId, campaignId));
+  await tx.update(campaigns).set({ allPhones: ids === null }).where(eq(campaigns.id, campaignId));
+  if (ids) await tx.insert(campaignPhones).values(ids.map((phoneId) => ({ campaignId, phoneId, centerId })));
 }
 
 const emptyCounts = (): RecipientCounts => ({ pending: 0, sending: 0, queued: 0, sent: 0, unconfirmed: 0, failed: 0, skipped: 0 });
@@ -325,6 +367,8 @@ export async function getCampaign(
     .offset((page - 1) * RECIPIENTS_PER_PAGE);
 
   const attachments = await attachmentsOf(db, id);
+  const phoneIds = await pickedPhones(db, id);
+  const phones = await branchPhones(db, row.centerId);
   // Read after the counts: a number that failed in between isn't in them yet.
   const failedUnclear = Math.min(
     counts.failed + counts.unconfirmed,
@@ -340,6 +384,8 @@ export async function getCampaign(
     unclearTooSoon,
     message,
     attachments,
+    phones,
+    phoneIds,
     recipients,
     filter,
     page,
@@ -388,33 +434,26 @@ export async function campaignResults(
     .orderBy(asc(campaignRecipients.position), asc(campaignRecipients.id));
 }
 
-/** A campaign's attachments in sending order. */
-export async function attachmentsOf(db: Executor, campaignId: string): Promise<CampaignMedia[]> {
-  return db
-    .select({
-      url: campaignAttachments.url,
-      kind: campaignAttachments.kind,
-      mimetype: campaignAttachments.mimetype,
-      fileName: campaignAttachments.fileName,
-    })
-    .from(campaignAttachments)
-    .where(eq(campaignAttachments.campaignId, campaignId))
-    .orderBy(asc(campaignAttachments.position));
-}
-
 // --- writes --------------------------------------------------------------------------------
 
 /**
  * A new draft campaign in the chosen branch: `centerId` is the branch the builder was opened
- * for, and must still be the switcher's branch. The branch must have WhatsApp connected; the
- * recipients are checked again here (1 to 5,000 after cleaning); an attachment must be a
- * file in the public Blob store.
+ * for, and must still be the switcher's branch. It is sent from all the branch's phones, or the
+ * `phones` picked, at least one of them linked; the recipients are checked again here (1 to 5,000
+ * after cleaning); an attachment must be a file in the public Blob store.
  */
 export async function createCampaign(
   db: Db,
   actor: Actor,
   scope: CenterScope,
-  input: { centerId?: unknown; name?: unknown; message?: unknown; recipients?: unknown; attachments?: unknown },
+  input: {
+    centerId?: unknown;
+    name?: unknown;
+    message?: unknown;
+    recipients?: unknown;
+    attachments?: unknown;
+    phones?: unknown;
+  },
 ): Promise<{ id: string }> {
   requirePermission(actor, "campaigns.add");
   const centerId = requireWriteCenter(scope);
@@ -428,7 +467,8 @@ export async function createCampaign(
   const recipients = cleanRecipients(input.recipients);
 
   return db.transaction(async (tx) => {
-    if (!(await branchHasWhatsApp(tx, centerId))) throw new ValidationError("whatsAppNotConnected");
+    const phoneIds = await phoneChoice(tx, centerId, input.phones);
+    await requireLinkedPhone(tx, centerId, phoneIds);
     const [created] = await tx
       .insert(campaigns)
       .values({
@@ -438,6 +478,7 @@ export async function createCampaign(
         createdBy: actor.userId,
       })
       .returning({ id: campaigns.id });
+    if (phoneIds) await savePhones(tx, created.id, centerId, phoneIds);
     if (data.attachments.length > 0) {
       await tx
         .insert(campaignAttachments)
@@ -447,7 +488,7 @@ export async function createCampaign(
       await tx
         .insert(campaignRecipients)
         .values(
-          // `position` keeps the uploaded order: the worker sends in it.
+          // `position` keeps the uploaded order: the phones send in it.
           recipients.slice(i, i + INSERT_CHUNK).map((r, j) => ({ campaignId: created.id, centerId, position: i + j, ...r })),
         );
     }
@@ -479,24 +520,44 @@ async function lockCampaign(
   return row;
 }
 
-/** Wakes the worker once the response is out (it never delays the action). */
-function kickAfterResponse(centerId: string, mode: KickMode): void {
-  after(() => kickWorker(centerId, mode));
+/** Changes which phones a campaign that isn't over is sent from (null: all). Needs edit. */
+export async function setCampaignPhones(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  id: string,
+  phones: unknown,
+): Promise<void> {
+  requirePermission(actor, "campaigns.edit");
+  await db.transaction(async (tx) => {
+    const row = await lockCampaign(tx, scope, id);
+    if (row.status !== "draft" && row.status !== "sending" && row.status !== "paused") throw stateError();
+    const ids = await phoneChoice(tx, row.centerId, phones);
+    await savePhones(tx, row.id, row.centerId, ids);
+    await recordActivity(tx, {
+      actor,
+      centerId: row.centerId,
+      action: "campaign.phones",
+      entity: "campaign",
+      entityId: row.id,
+      details: { name: row.name, ...(ids ? { phones: ids.length } : {}) },
+    });
+  });
 }
 
 /**
  * Starts a draft (needs add) or resumes a paused campaign (needs edit): it becomes `sending`,
- * `started_at` is set the first time, any pause reason is cleared, and the worker is woken
- * after the response. Resuming while the cause is still there pauses it again, with the reason.
+ * `started_at` is set the first time and any pause reason is cleared. The phones' computer takes
+ * its numbers from there (the action wakes it).
  */
 export async function startCampaign(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<void> {
   if (!can(actor, "campaigns.add") && !can(actor, "campaigns.edit")) throw new ForbiddenError();
-  const centerId = await db.transaction(async (tx) => {
+  await db.transaction(async (tx) => {
     const row = await lockCampaign(tx, scope, id);
     if (row.status === "draft") requirePermission(actor, "campaigns.add");
     else if (row.status === "paused") requirePermission(actor, "campaigns.edit");
     else throw stateError();
-    if (!(await branchHasWhatsApp(tx, row.centerId))) throw new ValidationError("whatsAppNotConnected");
+    await requireLinkedPhone(tx, row.centerId, await pickedPhones(tx, row.id));
     await tx
       .update(campaigns)
       .set({ status: "sending", pausedReason: null, startedAt: sql`coalesce(${campaigns.startedAt}, now())` })
@@ -509,9 +570,7 @@ export async function startCampaign(db: Db, actor: Actor, scope: CenterScope, id
       entityId: row.id,
       details: { name: row.name },
     });
-    return row.centerId;
   });
-  kickAfterResponse(centerId, "start");
 }
 
 /**
@@ -532,10 +591,10 @@ export async function resendFailed(
   opts: { unclear: false } | { unclear: true; expected: number },
 ): Promise<{ count: number }> {
   requirePermission(actor, "campaigns.edit");
-  const { centerId, count } = await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     const row = await lockCampaign(tx, scope, id);
     if (row.status !== "sending" && row.status !== "paused" && row.status !== "done") throw stateError();
-    if (!(await branchHasWhatsApp(tx, row.centerId))) throw new ValidationError("whatsAppNotConnected");
+    await requireLinkedPhone(tx, row.centerId, await pickedPhones(tx, row.id));
     const attachments = await attachmentsOf(tx, row.id);
     if (attachments.some((a) => !a.url)) throw new ValidationError("campaignFilesGone");
     const parts = partCount(attachments.length);
@@ -545,9 +604,11 @@ export async function resendFailed(
         status: "pending",
         error: null,
         queuedUuid: null,
+        phoneId: null,
         queuedAt: null,
         sentAt: null,
         lastCheckedAt: null,
+        attempts: 0,
         partsSent: sql`CASE WHEN ${campaignRecipients.partsSent} >= ${parts} THEN 0 ELSE ${campaignRecipients.partsSent} END`,
       })
       .where(and(failedIn(row.id), opts.unclear ? and(unclearSql(parts), not(tooSoon())) : not(unclearSql(parts))))
@@ -566,13 +627,11 @@ export async function resendFailed(
       entityId: row.id,
       details: { name: row.name, numbers: again.length, unclear: opts.unclear },
     });
-    return { centerId: row.centerId, count: again.length };
+    return { count: again.length };
   });
-  kickAfterResponse(centerId, "start");
-  return { count };
 }
 
-/** Pauses a sending campaign; the worker stops before its next send. Needs edit. */
+/** Pauses a sending campaign: no phone takes another of its numbers. Needs edit. */
 export async function pauseCampaign(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<void> {
   requirePermission(actor, "campaigns.edit");
   await db.transaction(async (tx) => {
@@ -591,8 +650,8 @@ export async function pauseCampaign(db: Db, actor: Actor, scope: CenterScope, id
 }
 
 /**
- * Cancels a draft, sending or paused campaign: whoever is still waiting is skipped. Messages
- * already handed to WhatsApp (queued) keep their result. A number left mid-way (some of its
+ * Cancels a draft, sending or paused campaign: whoever is still waiting is skipped. A number a
+ * phone is sending to right now keeps its result. A number left mid-way (some of its
  * messages went, the rest were waiting) is failed with how far it got, not skipped. Needs edit.
  */
 export async function cancelCampaign(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<void> {
@@ -656,53 +715,35 @@ export async function deleteCampaign(db: Db, actor: Actor, scope: CenterScope, i
 }
 
 /**
- * The campaign page's nudge: when the campaign is sending, or still waits for results, the worker
- * is woken after the response. Read-only; needs view.
+ * The open campaign page's nudge: numbers whose computer went silent are given up on, so the
+ * campaign never hangs. Needs view.
  */
 export async function nudgeCampaign(db: Db, actor: Actor, scope: CenterScope, id: string): Promise<void> {
   requirePermission(actor, "campaigns.view");
   if (!isUuid(id)) throw new NotFoundError();
   const [row] = await db
-    .select({ centerId: campaigns.centerId, status: campaigns.status })
+    .select({ centerId: campaigns.centerId })
     .from(campaigns)
     .where(and(eq(campaigns.id, id), centerFilter(campaigns.centerId, scope)));
   if (!row) throw new NotFoundError();
-  const waiting =
-    row.status !== "sending" &&
-    (await db.$count(campaignRecipients, and(eq(campaignRecipients.campaignId, id), eq(campaignRecipients.status, "queued")))) > 0;
-  if (row.status === "sending" || waiting) kickAfterResponse(row.centerId, "nudge");
-}
-
-/** The campaigns list's nudge: the worker of each branch that is sending is woken after the response. */
-export function nudgeSending(rows: Pick<CampaignSummary, "centerId" | "status">[]): void {
-  const branches = new Set(rows.filter((r) => r.status === "sending").map((r) => r.centerId));
-  for (const centerId of branches) kickAfterResponse(centerId, "nudge");
-}
-
-/** The WhatsApp messages the branch handed over in the last 60 seconds (campaign parts and tests). */
-async function sendsInLastMinute(db: Db, centerId: string): Promise<number> {
-  const [row] = await db
-    .select({ n: sql<number>`count(*)::int` })
-    .from(campaignSends)
-    .where(and(eq(campaignSends.centerId, centerId), gt(campaignSends.sentAt, sql`now() - interval '60 seconds'`)));
-  return Number(row?.n ?? 0);
+  const inHand = await db.$count(
+    campaignRecipients,
+    and(eq(campaignRecipients.campaignId, id), inArray(campaignRecipients.status, ["sending", "queued"])),
+  );
+  if (inHand > 0) await settleStale(db, row.centerId);
 }
 
 /**
- * Sends the message once to `mobile` (the campaign formats: Egyptian, or with its country code)
- * through the branch's WhatsApp, personalized with the name «تجربة», with every attachment as a
- * campaign would (the first with the message as its caption). Each message counts toward the
- * branch's pace. A refused send reads `whatsAppSendFailed` with Hypersender's message (the parts
- * after it aren't sent); when the parts don't fit in this minute's pace (an empty minute always
- * takes one test) it reads `tooManyTests`. Needs add.
+ * Asks for the message to be sent once to `mobile` (the campaign formats: Egyptian, or with its
+ * country code), personalized with the name «تجربة», with every attachment as a campaign would.
+ * The first of the branch's phones to check in sends it; `testResult` says how it went. Needs add.
  */
 export async function sendTestMessage(
   db: Db,
   actor: Actor,
   scope: CenterScope,
   input: { centerId: string; mobile?: unknown; message?: unknown; attachments?: unknown },
-  deps?: { fetch?: typeof fetch; timeoutMs?: number },
-): Promise<void> {
+): Promise<{ id: string }> {
   requirePermission(actor, "campaigns.add");
   const centerId = requireWriteCenter(scope);
   // The builder was opened for one branch; if the switcher moved since, it isn't this one.
@@ -722,27 +763,72 @@ export async function sendTestMessage(
           : "invalidPhone";
     throw new ValidationError("invalid", { mobile: { code } });
   }
-  const mobile = checked.mobile;
-
-  const sender = await loadSender(db, centerId, deps);
-  if (!sender) throw new ValidationError("whatsAppNotConnected");
-  const parts = campaignParts(personalize(data.message, TEST_NAME), data.attachments);
-  // Every message counts toward the branch's pace, campaign parts and tests alike.
-  const recent = await sendsInLastMinute(db, centerId);
-  if (recent > 0 && recent + parts.length > sender.perMinute) throw new ValidationError("tooManyTests");
-  const chatId = chatIdFor(mobile);
-  for (const part of parts) {
-    const result = await sendPart(sender.client, chatId, part);
-    // A refused message was still handed over; one that never went (a retry) wasn't.
-    if (result.ok || (!result.retry && !result.auth)) await db.insert(campaignSends).values({ centerId });
-    if (!result.ok) throw new ValidationError({ code: "whatsAppSendFailed", params: { message: result.error } });
-  }
-  await recordActivity(db, {
-    actor,
-    centerId,
-    action: "campaign.test",
-    entity: "campaign",
-    entityId: null,
-    details: { attachments: data.attachments.map((a) => a.kind) },
+  return db.transaction(async (tx) => {
+    const usable = await tx.$count(
+      whatsappPhones,
+      and(
+        eq(whatsappPhones.centerId, centerId),
+        inArray(whatsappPhones.state, ["connected", "offline"]),
+        eq(whatsappPhones.enabled, true),
+        isNull(whatsappPhones.stopReason),
+      ),
+    );
+    if (usable === 0) throw new ValidationError("whatsAppNotConnected");
+    const recent = await tx.$count(
+      whatsappTests,
+      and(eq(whatsappTests.centerId, centerId), gt(whatsappTests.createdAt, sql`now() - interval '60 seconds'`)),
+    );
+    if (recent >= TESTS_PER_MINUTE) throw new ValidationError("tooManyTests");
+    const [row] = await tx
+      .insert(whatsappTests)
+      .values({ centerId, mobile: checked.mobile, message: data.message, attachments: data.attachments, createdBy: actor.userId })
+      .returning({ id: whatsappTests.id });
+    await recordActivity(tx, {
+      actor,
+      centerId,
+      action: "campaign.test",
+      entity: "campaign",
+      entityId: null,
+      details: { attachments: data.attachments.map((a) => a.kind) },
+    });
+    return row;
   });
+}
+
+/** `noPhone`: no phone took it in time. `unknown`: one took it and went silent. */
+export type TestResult =
+  | { state: "waiting" }
+  | { state: "sent"; phone: string | null }
+  | { state: "failed"; why: "noPhone" | "unknown" | "refused"; error: string | null };
+
+/** How a test message went. A phone that took one has a while longer to report. Needs add. */
+export async function testResult(
+  db: Db,
+  actor: Actor,
+  scope: CenterScope,
+  id: string,
+  now: Date = new Date(),
+): Promise<TestResult> {
+  requirePermission(actor, "campaigns.add");
+  if (!isUuid(id)) throw new NotFoundError();
+  const [row] = await db
+    .select({
+      status: whatsappTests.status,
+      error: whatsappTests.error,
+      claim: whatsappTests.claim,
+      createdAt: whatsappTests.createdAt,
+      phone: whatsappPhones.label,
+    })
+    .from(whatsappTests)
+    .leftJoin(whatsappPhones, eq(whatsappPhones.id, whatsappTests.phoneId))
+    .where(and(eq(whatsappTests.id, id), centerFilter(whatsappTests.centerId, scope)));
+  if (!row) throw new NotFoundError();
+  const age = now.getTime() - row.createdAt.getTime();
+  if (row.status === "sent") return { state: "sent", phone: row.phone };
+  if (row.status === "failed" && row.error) return { state: "failed", why: "refused", error: row.error };
+  if (row.status === "failed" || (row.status === "pending" && age > TEST_WAIT_MS)) {
+    return { state: "failed", why: row.claim ? "unknown" : "noPhone", error: null };
+  }
+  if (row.status === "sending" && age > 3 * TEST_WAIT_MS) return { state: "failed", why: "unknown", error: null };
+  return { state: "waiting" };
 }
