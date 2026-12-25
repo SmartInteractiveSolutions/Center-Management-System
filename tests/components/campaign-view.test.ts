@@ -116,6 +116,11 @@ describe("campaign view", () => {
     expect(render({ status: "paused", counts: { ...base.counts, queued: 0 } })).not.toContain(c.autoRefresh);
   });
 
+  it("shows the old service's status only when a number still has it", () => {
+    expect(render({ counts: { ...base.counts, queued: 0 } })).not.toContain(c.recipientStatus.queued);
+    expect(render({ counts: { ...base.counts, queued: 2 } })).toContain(c.recipientStatus.queued);
+  });
+
   it("says why a campaign paused itself, in both languages; nothing for a pause by hand", () => {
     const reasons = ["whatsappAuth", "notConnected", "branchDeleted", "repeatedRefusals", "fileFailed"] as const;
     expect(Object.keys(c.pauseReasons).sort()).toEqual([...reasons].sort());

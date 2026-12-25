@@ -21,7 +21,7 @@ import { formatError } from "@/i18n/format-error";
 import { useI18n } from "@/i18n/I18nProvider";
 import { interpolate } from "@/i18n/interpolate";
 import type { ActionResult } from "@/lib/action-result";
-import { SHOWN_STATUSES } from "@/lib/campaigns/shown-status";
+import { statusesOf } from "@/lib/campaigns/shown-status";
 import type { CampaignPhone } from "@/lib/whatsapp/phones";
 import type { CampaignMedia, RecipientCounts } from "@/server/campaigns/campaigns";
 import { CampaignStatusBadge } from "./CampaignStatusBadge";
@@ -166,8 +166,8 @@ export function CampaignView({ campaign, rights }: { campaign: CampaignViewData;
         >
           <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
         </div>
-        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-7">
-          {SHOWN_STATUSES.map((s) => (
+        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-[repeat(auto-fit,minmax(6rem,1fr))]">
+          {statusesOf(campaign.counts).map((s) => (
             <div key={s} className="rounded-lg bg-muted/50 p-3">
               <dt className="text-xs text-muted-foreground">{c.recipientStatus[s]}</dt>
               <dd className={`text-lg font-bold tabular-nums ${s === "failed" && campaign.counts.failed > 0 ? "text-destructive" : ""}`}>
