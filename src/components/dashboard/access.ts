@@ -9,5 +9,7 @@ export function dashboardAccess(who: PermissionHolder) {
     showSessions: can(who, "groups.view"),
     /** The students count. */
     showStudents: can(who, "students.view"),
+    /** The latest receipts. */
+    showPayments: can(who, "payments.view"),
   };
 }

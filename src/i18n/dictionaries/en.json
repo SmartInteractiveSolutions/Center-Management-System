@@ -1623,7 +1623,10 @@
     "numbers": {
       "title": "Today's numbers",
       "empty": "No students registered yet. Numbers show up here once you add students and record attendance and payments.",
-      "students": "Active students"
+      "students": "Active students",
+      "attended": "Came today",
+      "collected": "Collected today",
+      "owed": "Owed by students"
     },
     "sessions": {
       "title": "Today's sessions",
@@ -1639,7 +1642,8 @@
     },
     "payments": {
       "title": "Recent payments",
-      "empty": "No payments yet. Every payment you record shows up here."
+      "empty": "No payments yet. Every payment you record shows up here.",
+      "all": "All payments"
     }
   },
   "login": {

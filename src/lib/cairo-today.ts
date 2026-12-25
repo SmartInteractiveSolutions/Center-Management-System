@@ -24,6 +24,15 @@ export function cairoDate(now: Date): string {
   return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
+/** The calendar day `n` days after (or before, when negative) `YYYY-MM-DD`. */
+export function addDays(date: string, n: number): string {
+  const [y, m, d] = date.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}
+
+/** The calendar day after `YYYY-MM-DD`. */
+export const nextDate = (date: string): string => addDays(date, 1);
+
 const WALL_CLOCK = new Intl.DateTimeFormat("en-US", {
   timeZone: "Africa/Cairo",
   year: "numeric",

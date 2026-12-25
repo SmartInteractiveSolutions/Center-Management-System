@@ -15,7 +15,7 @@ import {
   user,
 } from "@/db/schema";
 import type { Db } from "@/db/types";
-import { cairoDayStart } from "@/lib/cairo-today";
+import { cairoDayStart, nextDate } from "@/lib/cairo-today";
 import { toWesternDigits } from "@/lib/digits";
 import { NotFoundError, ValidationError } from "@/lib/errors";
 import { requirePermission } from "@/lib/permissions";
@@ -176,7 +176,7 @@ export async function listReceipts(
   requirePermission(actor, "payments.view");
   if (!isIsoDate(q.from) || !isIsoDate(q.to)) throw new ValidationError("invalidDate");
   const start = cairoDayStart(q.from);
-  const end = cairoDayStart(nextDay(q.to));
+  const end = cairoDayStart(nextDate(q.to));
 
   const conds: SQL[] = [
     centerFilter(payments.centerId, scope),
@@ -241,8 +241,3 @@ export async function listReceipts(
   };
 }
 
-/** The calendar day after `YYYY-MM-DD`. */
-function nextDay(date: string): string {
-  const [y, m, d] = date.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
-}

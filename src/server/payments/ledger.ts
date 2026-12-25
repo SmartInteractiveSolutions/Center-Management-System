@@ -17,6 +17,7 @@ import type { Executor } from "@/db/types";
 import { NotFoundError } from "@/lib/errors";
 import { groupDisplayName } from "@/lib/group-name";
 import { isUuid } from "@/lib/uuid";
+import { centerFilter, type CenterScope } from "../scope";
 import { toGroupParts } from "../students/enrollments";
 import { notHiddenStudent } from "../students/visible";
 
@@ -322,6 +323,17 @@ export async function branchBalances(
     .where(and(eq(students.centerId, centerId), notHiddenStudent()));
   for (const { id, owes, credit } of rows) if (owes > 0 || credit > 0) result.set(id, { owes, credit });
   return result;
+}
+
+/** «عليه» of every student of the scope's branches not hidden by a clean-up, added up. */
+export async function scopeOwes(ex: Executor, scope: CenterScope, today: string): Promise<number> {
+  const [row] = await ex
+    .select({
+      total: sql<number>`COALESCE(SUM(${owesOf(STUDENT_ROW.id, STUDENT_ROW.centerId, today)}), 0)`.mapWith(Number),
+    })
+    .from(students)
+    .where(and(centerFilter(students.centerId, scope), notHiddenStudent()));
+  return row?.total ?? 0;
 }
 
 // ---- Credit ----

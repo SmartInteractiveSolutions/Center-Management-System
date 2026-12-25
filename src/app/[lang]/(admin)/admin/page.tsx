@@ -5,6 +5,7 @@ import { DEFAULT_LOCALE, isLocale } from "@/i18n/config";
 import { currentLocale } from "@/i18n/current-locale";
 import { getDictionary } from "@/i18n/get-dictionary";
 import { dashboardAccess } from "@/components/dashboard/access";
+import { dashboardFigures } from "@/server/dashboard";
 import { scopeLabel } from "@/server/scope";
 import { db } from "@/db/client";
 import { getCenterScope, requireArea } from "@/server/session";
@@ -36,11 +37,12 @@ async function Home() {
   const locale = await currentLocale();
   const [scope, dict] = await Promise.all([getCenterScope(actor), getDictionary(locale)]);
   const access = dashboardAccess(actor);
-  const [scopeName, sessions, hasRooms, counts] = await Promise.all([
+  const [scopeName, sessions, hasRooms, counts, figures] = await Promise.all([
     scopeLabel(db, scope, dict.client.branch.all, locale),
     todaySessions(db, actor, scope),
     scopeHasRooms(db, scope),
     access.showStudents ? dashboardCounts(db, scope) : null,
+    dashboardFigures(db, actor, scope),
   ]);
   return (
     <DashboardHome
@@ -52,7 +54,10 @@ async function Home() {
       hasRooms={hasRooms}
       showRooms={access.showRooms}
       showSessions={access.showSessions}
+      showPayments={access.showPayments}
+      showBranch={scope.kind === "all"}
       studentCount={counts ? counts.students : null}
+      figures={figures}
     />
   );
 }

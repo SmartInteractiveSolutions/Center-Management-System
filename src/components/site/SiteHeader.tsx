@@ -46,7 +46,8 @@ export function SiteHeader({
             height={32}
             className="hidden h-8 w-auto shrink-0 dark:block"
           />
-          <span className="truncate font-(family-name:--font-aref-ruqaa) text-[1.35rem] leading-none font-bold text-espresso sm:text-2xl dark:text-cream">
+          {/* The padding keeps this font's tall letters inside the box `truncate` cuts at. */}
+          <span className="truncate py-3 font-(family-name:--font-aref-ruqaa) text-[1.35rem] leading-none font-bold text-espresso sm:text-2xl dark:text-cream">
             {t.siteName}
           </span>
         </Link>
