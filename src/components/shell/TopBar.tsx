@@ -24,7 +24,7 @@ interface TopBarProps {
 /** Drawer button (mobile), page search, then language, theme and the account menu. */
 export function TopBar({ name, login, desktopApp, searchEntries, soonLabel, canSearchStudents, drawer }: TopBarProps) {
   return (
-    <header className="sticky top-0 z-30 border-b border-brown-800/10 bg-white/85 backdrop-blur-md dark:border-border dark:bg-background/85">
+    <header className="sticky top-0 z-30 border-b print:hidden border-brown-800/10 bg-white/85 backdrop-blur-md dark:border-border dark:bg-background/85">
       <div className="flex h-16 items-center gap-1.5 px-3 sm:gap-2 sm:px-5 lg:px-8">
         <MobileDrawer>{drawer}</MobileDrawer>
         <PageSearch entries={searchEntries} soonLabel={soonLabel} canSearchStudents={canSearchStudents} />

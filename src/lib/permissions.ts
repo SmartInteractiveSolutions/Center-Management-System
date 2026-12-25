@@ -18,12 +18,12 @@ export const ACCESS_TABLE = [
   { area: "levels", verbs: ["view", "add", "edit", "delete"], built: true },
   { area: "attendance", verbs: ["view", "add", "edit"], built: true },
   { area: "payments", verbs: ["view", "add", "edit", "delete"], built: true },
-  { area: "exams", verbs: ["view", "add", "edit", "delete"], built: false },
+  { area: "exams", verbs: ["view", "add", "edit", "delete"], built: true },
   { area: "financialReports", verbs: ["view"], built: false },
   { area: "attendanceReports", verbs: ["view"], built: false },
   { area: "staff", verbs: ["view", "add", "edit", "delete"], built: true },
   { area: "campaigns", verbs: ["view", "add", "edit", "delete"], built: true },
-  { area: "activityLog", verbs: ["view"], built: false },
+  { area: "activityLog", verbs: ["view"], built: true },
 ] as const satisfies readonly { area: string; verbs: readonly PermissionVerb[]; built: boolean }[];
 
 type AccessRow = (typeof ACCESS_TABLE)[number];

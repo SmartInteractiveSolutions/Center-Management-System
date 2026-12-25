@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Fragment, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { fill } from "@/i18n/fill";
 import { StudentAttendanceTab } from "@/components/attendance/StudentAttendanceTab";
+import { StudentGradesTab } from "@/components/exams/ExamLists";
 import { StudentPaymentsTab, type MoneyRights } from "@/components/payments/StudentPaymentsTab";
 import { Badge } from "@/components/ui/badge";
 import { localizePath } from "@/i18n/config";
@@ -12,6 +13,7 @@ import { useI18n } from "@/i18n/I18nProvider";
 import { localName } from "@/i18n/local-name";
 import { cn } from "@/lib/utils";
 import type { StudentAttendance } from "@/server/attendance/history";
+import type { StudentExamRow } from "@/server/exams/exams";
 import type { StudentMoney } from "@/server/payments/student-money";
 import type { BranchGroupOption, HistoryEntry, LevelOption, StudentDetail } from "@/server/students/student-reads";
 import { CardsAndLogins } from "./CardsAndLogins";
@@ -22,8 +24,7 @@ import { StudentEnrollments } from "./StudentEnrollments";
 // The student profile (spec §8.2): the header (name, ID, level, status, «تعديل» and a ⋯ menu),
 // then the tabs: البيانات, المجموعات, الكارت والدخول, السجل, الحضور (with `attendance.view`,
 // spec 2026-12-14-attendance-design §5.3), المدفوعات (with `payments.view`, spec
-// 2026-12-14-payments-design §5.9), and الدرجات, which is disabled and marked «قريباً» until its
-// stage is built.
+// 2026-12-14-payments-design §5.9) and الدرجات (with `exams.view`).
 
 /** What the actor may do here; the services check again. */
 export type ProfilePermissions = {
@@ -37,28 +38,26 @@ export type ProfilePermissions = {
   parentsEdit: boolean;
 };
 
-type Tab = { key: string; label: string; panel?: ReactNode; soon?: boolean };
+type Tab = { key: string; label: string; panel: ReactNode };
 
-/** Tabs with the soon ones disabled; arrow keys, Home and End move between the enabled ones. */
+/** The tabs; arrow keys, Home and End move between them. */
 function ProfileTabs({ label, tabs }: { label: string; tabs: Tab[] }) {
-  const { t } = useI18n();
   const uid = useId();
-  const enabled = tabs.filter((tab) => !tab.soon);
-  const [active, setActive] = useState(enabled[0]?.key);
+  const [active, setActive] = useState(tabs[0]?.key);
   const buttons = useRef(new Map<string, HTMLButtonElement | null>());
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const i = enabled.findIndex((tab) => tab.key === active);
+    const i = tabs.findIndex((tab) => tab.key === active);
     const rtl = getComputedStyle(e.currentTarget).direction === "rtl";
     const step = { ArrowRight: rtl ? -1 : 1, ArrowLeft: rtl ? 1 : -1 }[e.key as "ArrowRight" | "ArrowLeft"];
     let next = -1;
-    if (step !== undefined) next = (i + step + enabled.length) % enabled.length;
+    if (step !== undefined) next = (i + step + tabs.length) % tabs.length;
     else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = enabled.length - 1;
+    else if (e.key === "End") next = tabs.length - 1;
     if (next < 0) return;
     e.preventDefault();
-    setActive(enabled[next].key);
-    buttons.current.get(enabled[next].key)?.focus();
+    setActive(tabs[next].key);
+    buttons.current.get(tabs[next].key)?.focus();
   };
 
   return (
@@ -81,26 +80,20 @@ function ProfileTabs({ label, tabs }: { label: string; tabs: Tab[] }) {
               role="tab"
               id={`${uid}-tab-${tab.key}`}
               aria-selected={selected}
-              aria-controls={tab.soon ? undefined : `${uid}-panel-${tab.key}`}
-              disabled={tab.soon}
+              aria-controls={`${uid}-panel-${tab.key}`}
               tabIndex={selected ? 0 : -1}
               onClick={() => setActive(tab.key)}
               className={cn(
-                "flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-60",
+                "flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50",
                 selected ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
               )}
             >
               {tab.label}
-              {tab.soon && (
-                <Badge variant="outline" className="text-[0.65rem]">
-                  {t.students.soon}
-                </Badge>
-              )}
             </button>
           );
         })}
       </div>
-      {enabled.map((tab) => (
+      {tabs.map((tab) => (
         <div
           key={tab.key}
           role="tabpanel"
@@ -212,7 +205,8 @@ function DetailsTab({
 /**
  * The whole profile. `options` (the student's branch's levels and groups) is null without
  * `students.edit`; `attendance` is null (no «الحضور» tab) without `attendance.view`;
- * `payments` is null (no «المدفوعات» tab) without `payments.view`; `showBranch` names the branch
+ * `payments` is null (no «المدفوعات» tab) without `payments.view`; `grades` is null (no «الدرجات»
+ * tab) without `exams.view`; `showBranch` names the branch
  * in "All branches".
  */
 export function StudentProfile({
@@ -220,6 +214,7 @@ export function StudentProfile({
   history,
   attendance = null,
   payments = null,
+  grades = null,
   options,
   permissions,
   showBranch,
@@ -231,6 +226,8 @@ export function StudentProfile({
   attendance?: StudentAttendance | null;
   /** The student's money and what the viewer may do with it; null (or left out) without `payments.view`. */
   payments?: { money: StudentMoney; rights: MoneyRights; chooseBranch: boolean } | null;
+  /** The student's exam results; null (or left out) without `exams.view`. */
+  grades?: StudentExamRow[] | null;
   options: { levels: LevelOption[]; groups: BranchGroupOption[] } | null;
   permissions: ProfilePermissions;
   showBranch: boolean;
@@ -340,7 +337,7 @@ export function StudentProfile({
                 },
               ]
             : []),
-          { key: "grades", label: s.tabGrades, soon: true },
+          ...(grades ? [{ key: "grades", label: s.tabGrades, panel: <StudentGradesTab rows={grades} /> }] : []),
         ]}
       />
     </>

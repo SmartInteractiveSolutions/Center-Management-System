@@ -56,7 +56,7 @@ export async function AppShell({ actor, locale, children }: AppShellProps) {
   );
 
   return (
-    <div className="flex min-h-dvh flex-1 flex-col bg-cream text-espresso lg:grid lg:grid-cols-[16rem_minmax(0,1fr)] dark:bg-background dark:text-foreground">
+    <div className="flex min-h-dvh flex-1 flex-col bg-cream text-espresso lg:grid lg:grid-cols-[16rem_minmax(0,1fr)] print:block! print:bg-white dark:bg-background dark:text-foreground">
       <a
         href="#main-content"
         className="sr-only rounded-xl bg-primary px-4 py-2 font-bold text-primary-foreground outline-none focus:not-sr-only focus:fixed focus:start-3 focus:top-3 focus:z-60 focus-visible:ring-3 focus-visible:ring-ring/60"
@@ -64,7 +64,7 @@ export async function AppShell({ actor, locale, children }: AppShellProps) {
         {dict.shell.skipToContent}
       </a>
 
-      <aside className="hidden border-e border-brown-800/10 bg-white lg:block dark:border-sidebar-border dark:bg-sidebar">
+      <aside className="hidden border-e print:hidden! border-brown-800/10 bg-white lg:block dark:border-sidebar-border dark:bg-sidebar">
         <div className="sticky top-0 h-dvh">{sidebar("side")}</div>
       </aside>
 

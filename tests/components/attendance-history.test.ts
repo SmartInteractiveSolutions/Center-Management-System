@@ -245,7 +245,6 @@ describe("StudentProfile's attendance tab", () => {
   it("without it: no attendance tab at all", () => {
     const html = profile(null);
     expect(tabs(html).map(([label]) => label)).not.toContain(s.tabAttendance);
-    expect(tabs(html).map(([label]) => label)).not.toContain(`${s.tabAttendance}${s.soon}`);
     expect(html).not.toContain("/admin/attendance/");
   });
 });

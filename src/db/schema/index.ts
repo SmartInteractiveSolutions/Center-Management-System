@@ -9,3 +9,4 @@ export * from "./social-links";
 export * from "./campaigns";
 export * from "./attendance";
 export * from "./payments";
+export * from "./exams";
