@@ -5,6 +5,8 @@ import { Suspense } from "react";
 import { AdminNotFound } from "@/components/AdminNotFound";
 import { GroupSessionsTab, TakeAttendanceButton } from "@/components/attendance/GroupSessionsTab";
 import { CapacityBadge } from "@/components/groups/CapacityBadge";
+import { ExamDialog } from "@/components/exams/ExamDialog";
+import { ExamsTable } from "@/components/exams/ExamLists";
 import { GroupRoster } from "@/components/groups/GroupRoster";
 import { GroupStatusButton } from "@/components/groups/GroupStatusButton";
 import { GroupTabs } from "@/components/groups/GroupTabs";
@@ -20,7 +22,9 @@ import { interpolate } from "@/i18n/interpolate";
 import { localName } from "@/i18n/local-name";
 import { formatMoneyPiasters } from "@/lib/money";
 import { can } from "@/lib/permissions";
+import { cairoDate } from "@/lib/cairo-today";
 import { groupSessions } from "@/server/attendance/history";
+import { listExams } from "@/server/exams/exams";
 import { guardPage, loadOrNull, parseId } from "@/server/guard";
 import { getGroup } from "@/server/setup/groups";
 import { groupOccupancy, groupRoster } from "@/server/students/enrollments";
@@ -36,6 +40,7 @@ export async function generateMetadata({ params }: Pick<Props, "params">): Promi
 /**
  * One group with its pauses and how full its room is; with `students.view`, a «الطلاب» tab
  * holds the roster; with `attendance.view`, a «الحصص» tab lists its sessions; with
+ * `exams.view`, an «الامتحانات» tab lists its exams; with
  * `attendance.add`, «خد الغياب» opens today's session. The shell is static; the id is read
  * under Suspense (see layout), so no attendance table is read at build time.
  */
@@ -64,10 +69,12 @@ async function Group({ params }: Pick<Props, "params">) {
   // «خد الغياب» opens today's session: an active group, in a one-branch scope (writes need one).
   const canTake = can(actor, "attendance.add") && group.active && scope.kind === "one";
   const title = localName(group.subject, locale);
-  const [occupancyMap, roster, sessions] = await Promise.all([
+  const canAddExam = can(actor, "exams.add") && group.active && scope.kind === "one";
+  const [occupancyMap, roster, sessions, exams] = await Promise.all([
     groupOccupancy(db, scope, [group.id]),
     canSeeStudents ? groupRoster(db, actor, scope, group.id) : null,
     can(actor, "attendance.view") ? groupSessions(db, actor, scope, group.id) : null,
+    can(actor, "exams.view") ? listExams(db, actor, scope, { groupId: group.id }) : null,
   ]);
   const occupancy = occupancyMap.get(group.id) ?? { enrolled: 0, capacity: group.room.capacity };
 
@@ -135,7 +142,6 @@ async function Group({ params }: Pick<Props, "params">) {
 
       <PausesPanel groupId={group.id} pauses={group.pauses} canEdit={canEdit} />
 
-      <p className="rounded-xl bg-muted p-4 text-sm text-muted-foreground">{s.soon}</p>
     </>
   );
 
@@ -160,6 +166,22 @@ async function Group({ params }: Pick<Props, "params">) {
         ]
       : []),
     ...(sessions ? [{ key: "sessions", label: s.sessionsTab, panel: <GroupSessionsTab sessions={sessions} /> }] : []),
+    ...(exams
+      ? [
+          {
+            key: "exams",
+            label: s.examsTab,
+            panel: (
+              <section className="flex flex-col items-start gap-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+                {canAddExam && (
+                  <ExamDialog groups={[{ id: group.id, group }]} today={cairoDate(new Date())} />
+                )}
+                <ExamsTable exams={exams} showGroup={false} />
+              </section>
+            ),
+          },
+        ]
+      : []),
   ];
 
   return (

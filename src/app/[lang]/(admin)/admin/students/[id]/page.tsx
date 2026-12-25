@@ -10,6 +10,7 @@ import { currentLocale } from "@/i18n/current-locale";
 import { getDictionary } from "@/i18n/get-dictionary";
 import { can, canAny } from "@/lib/permissions";
 import { studentAttendance } from "@/server/attendance/history";
+import { studentExams } from "@/server/exams/exams";
 import { guardPage, loadOrNull } from "@/server/guard";
 import { studentMoney } from "@/server/payments/student-money";
 import { studentBranchOptions, studentHistory } from "@/server/students/student-reads";
@@ -26,7 +27,7 @@ export async function generateMetadata({ params }: Pick<Props, "params">): Promi
 
 /**
  * The student profile (spec §8.2): header, tabs, the lost card and the logins; with
- * `attendance.view`, the «الحضور» tab; with `payments.view`, the «المدفوعات» tab. The shell is
+ * `attendance.view`, the «الحضور» tab; with `payments.view`, the «المدفوعات» tab; with `exams.view`, «الدرجات». The shell is
  * static; the id is read under Suspense (see layout), so neither is read at build time.
  */
 export default function StudentPage({ params, searchParams }: Pick<Props, "params" | "searchParams">) {
@@ -49,10 +50,11 @@ async function Student({ params, searchParams }: Pick<Props, "params" | "searchP
   if (!student) return <AdminNotFound />;
 
   const canEdit = can(actor, "students.edit");
-  const [history, attendance, money, options, locale] = await Promise.all([
+  const [history, attendance, money, grades, options, locale] = await Promise.all([
     studentHistory(db, actor, scope, student.id),
     can(actor, "attendance.view") ? studentAttendance(db, actor, scope, student.id) : null,
     can(actor, "payments.view") ? studentMoney(db, actor, scope, student.id) : null,
+    can(actor, "exams.view") ? studentExams(db, actor, scope, student.id) : null,
     canEdit ? studentBranchOptions(db, actor, scope, student.centerId) : null,
     currentLocale(),
   ]);
@@ -86,6 +88,7 @@ async function Student({ params, searchParams }: Pick<Props, "params" | "searchP
             chooseBranch: !one && canAny(actor, ["payments.add", "payments.edit", "payments.delete"]),
           }
         }
+        grades={grades}
         options={options}
         permissions={{
           edit: canEdit,

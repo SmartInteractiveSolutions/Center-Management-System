@@ -19,30 +19,11 @@ const keys = (groups: ReturnType<typeof visibleNav>) =>
   groups.flatMap((g) => g.items.map((i) => i.key));
 
 describe("visibleNav with the real NAV_GROUPS", () => {
-  it("developer and owner see all 20 items; exactly the fifteen built ones plus the dashboard have soon: false", () => {
-    const built = [
-      "dashboard",
-      "attendance",
-      "collectPayment",
-      "students",
-      "parents",
-      "teachers",
-      "staff",
-      "groups",
-      "rooms",
-      "campaigns",
-      "payments",
-      "branches",
-      "permissionSets",
-      "cards",
-      "newTerm",
-      "settings",
-    ];
+  it("developer and owner see all 20 items, none of them soon", () => {
     for (const role of ["developer", "owner"] as const) {
       const items = visibleNav(holder(role)).flatMap((g) => g.items);
       expect(items).toHaveLength(20);
-      for (const i of items) expect(i.soon, i.key).toBe(!built.includes(i.key));
-      expect(items.filter((i) => !i.soon)).toHaveLength(16);
+      for (const i of items) expect(i.soon, i.key).toBe(false);
     }
   });
 
@@ -85,6 +66,10 @@ describe("visibleNav with the real NAV_GROUPS", () => {
     };
     expect(pick("attendance")).toEqual(["/admin/attendance", "ClipboardCheck", true]);
     expect(pick("collectPayment")).toEqual(["/admin/payments/collect", "Wallet", true]);
+    expect(pick("todaySchedule")).toEqual(["/admin/schedule", "CalendarClock", true]);
+    expect(pick("activityLog")).toEqual(["/admin/activity", "History", true]);
+    expect(pick("exams")[0]).toBe("/admin/exams");
+    expect(pick("reports")).toEqual(["/admin/reports", "ChartColumn", true]);
     expect(pick("payments")).toEqual(["/admin/payments", "Receipt", true]);
     expect(pick("students")).toEqual(["/admin/students", "GraduationCap", true]);
     expect(pick("parents")).toEqual(["/admin/parents", "Users", true]);
@@ -100,28 +85,32 @@ describe("visibleNav with the real NAV_GROUPS", () => {
     expect(pick("settings")).toEqual(["/admin/settings", "Settings", true]);
   });
 
-  it("a manager sees dashboard, attendance, collect, students, parents, teachers, staff, groups, rooms, campaigns, payments, permission sets, cards, new term and settings, and not branches", () => {
+  it("a manager sees everything but branches", () => {
     expect(keys(visibleNav(holder("manager")))).toEqual([
       "dashboard",
       "attendance",
       "collectPayment",
+      "todaySchedule",
       "students",
       "parents",
       "teachers",
       "staff",
       "groups",
       "rooms",
+      "exams",
       "campaigns",
       "payments",
+      "reports",
       "permissionSets",
       "cards",
       "newTerm",
       "settings",
+      "activityLog",
     ]);
   });
 
-  it("staff with groups.view see dashboard and groups", () => {
-    expect(keys(visibleNav(holder("staff", ["groups.view"])))).toEqual(["dashboard", "groups"]);
+  it("staff with groups.view see dashboard, the day schedule and groups", () => {
+    expect(keys(visibleNav(holder("staff", ["groups.view"])))).toEqual(["dashboard", "todaySchedule", "groups"]);
   });
 
   it("staff with attendance.add don't see groups, rooms, teachers, settings or staff", () => {
@@ -172,7 +161,6 @@ describe("visibleNav with every item built", () => {
     const cases: [Permission, string][] = [
       ["teachers.view", "teachers"],
       ["staff.view", "staff"],
-      ["groups.view", "groups"],
       ["rooms.view", "rooms"],
       ["levels.view", "settings"],
       ["campaigns.view", "campaigns"],
@@ -219,8 +207,8 @@ describe("visibleNav with every item built", () => {
 });
 
 describe("isSoonHref", () => {
-  it("is true for non-built pages", () => {
-    expect(isSoonHref("/admin/exams")).toBe(true);
+  it("is false now that every page is built", () => {
+    for (const i of NAV_GROUPS.flatMap((g) => g.items)) expect(isSoonHref(i.href), i.href).toBe(false);
   });
   it("is false for built and unknown pages, with exact matching", () => {
     expect(isSoonHref("/admin/account/password")).toBe(false);

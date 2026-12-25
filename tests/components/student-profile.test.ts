@@ -159,19 +159,17 @@ function tabs(html: string): [string, boolean][] {
 describe.each(["ar", "en"] as const)("StudentProfile (%s)", (locale) => {
   const t = DICTS[locale].client.students;
 
-  it("StudentProfile shows the soon tabs disabled, IDs in <bdi>, and hides actions without permission", () => {
+  it("StudentProfile shows only the tabs it was given data for, IDs in <bdi>, and hides actions without permission", () => {
     const html = render(locale);
     const tabList = tabs(html);
-    // No attendance or money passed (no attendance.view, no payments.view): neither tab.
+    // No attendance, money or grades passed (no attendance.view, payments.view, exams.view): none of those tabs.
     expect(tabList.map(([label]) => label.replace(/<[^>]+>/g, ""))).toEqual([
       t.tabDetails,
       t.tabGroups,
       t.tabCard,
       t.tabHistory,
-      `${t.tabGrades}${t.soon}`,
     ]);
-    expect(tabList.map(([, disabled]) => disabled)).toEqual([false, false, false, false, true]);
-    const withBoth = tabs(
+    const withAll = tabs(
       render(locale, {
         attendance: { rows: [], counts: { present: 0, late: 0, absent: 0, excused: 0 } },
         payments: {
@@ -179,18 +177,19 @@ describe.each(["ar", "en"] as const)("StudentProfile (%s)", (locale) => {
           rights: { add: false, edit: false, delete: false },
           chooseBranch: false,
         },
+        grades: [],
       }),
     );
-    expect(withBoth.map(([label]) => label.replace(/<[^>]+>/g, ""))).toEqual([
+    expect(withAll.map(([label]) => label.replace(/<[^>]+>/g, ""))).toEqual([
       t.tabDetails,
       t.tabGroups,
       t.tabCard,
       t.tabHistory,
       t.tabAttendance,
       t.tabPayments,
-      `${t.tabGrades}${t.soon}`,
+      t.tabGrades,
     ]);
-    expect(withBoth.map(([, disabled]) => disabled)).toEqual([false, false, false, false, false, false, true]);
+    expect(withAll.every(([, disabled]) => !disabled)).toBe(true);
 
     // User data in <bdi>: the name, the IDs (the header's, a sibling's, the cards'), the username.
     expect(html).toContain("<bdi>يوسف أحمد علي</bdi>");

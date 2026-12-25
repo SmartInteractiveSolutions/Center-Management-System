@@ -34,7 +34,10 @@ function render(locale: "ar" | "en", over: Partial<Parameters<typeof DashboardHo
       hasRooms: true,
       showRooms: true,
       showSessions: true,
+      showPayments: true,
+      showBranch: false,
       studentCount: 5,
+      figures: { attendedToday: null, collectedToday: null, owed: null, recent: null },
       ...over,
     }),
   );
@@ -65,6 +68,29 @@ describe("Dashboard", () => {
       expect(without).toContain(d.numbers.empty);
     });
 
+    it(`${locale}: shows today's attendance and money, and leaves out what the actor may not see`, () => {
+      const figures = { attendedToday: 17, collectedToday: 125_000, owed: null, recent: null };
+      const html = render(locale, { figures });
+      expect(html).toContain(d.numbers.attended);
+      expect(html).toContain(">17<");
+      expect(html).toContain("1,250");
+      expect(html).not.toContain(d.numbers.owed);
+    });
+
+    it(`${locale}: lists the latest receipts, and hides the card without payments.view`, () => {
+      const recent = [
+        { paymentId: "p1", receiptNo: 4, studentName: "سلمى", amount: 6000, receivedAt: "2026-12-14T08:00:00.000Z", branchName: "ميامي", branchNameEn: "Miami" },
+      ];
+      const figures = { attendedToday: null, collectedToday: 0, owed: 0, recent };
+      const html = render(locale, { figures });
+      expect(html).toContain("سلمى");
+      expect(html).not.toContain(d.payments.empty);
+      expect(html).not.toContain(locale === "ar" ? "ميامي" : ">Miami<");
+      expect(render(locale, { figures, showBranch: true })).toContain(locale === "ar" ? "ميامي" : "Miami");
+      expect(render(locale, { figures: { ...figures, recent: [] } })).toContain(d.payments.empty);
+      expect(render(locale, { showPayments: false })).not.toContain(d.payments.title);
+    });
+
     it(`${locale}: the rooms card shows enrolled/capacity, with a warning above capacity`, () => {
       const ok = render(locale, { sessions: [session()] });
       expect(ok).not.toContain(d.rooms.over);
@@ -79,19 +105,22 @@ describe("dashboardAccess", () => {
   const staff = (...permissions: Permission[]) => ({ role: "staff" as const, permissions: new Set(permissions) });
 
   it("opens the rooms card for groups.view or rooms.view, and the sessions card for groups.view only", () => {
-    expect(dashboardAccess(staff())).toEqual({ showRooms: false, showSessions: false, showStudents: false });
-    expect(dashboardAccess(staff("rooms.view"))).toEqual({ showRooms: true, showSessions: false, showStudents: false });
-    expect(dashboardAccess(staff("groups.view"))).toEqual({ showRooms: true, showSessions: true, showStudents: false });
+    expect(dashboardAccess(staff())).toEqual({ showRooms: false, showSessions: false, showStudents: false, showPayments: false });
+    expect(dashboardAccess(staff("rooms.view"))).toEqual({ showRooms: true, showSessions: false, showStudents: false, showPayments: false });
+    expect(dashboardAccess(staff("groups.view"))).toEqual({ showRooms: true, showSessions: true, showStudents: false, showPayments: false });
     expect(dashboardAccess(staff("groups.view", "rooms.view", "students.view"))).toEqual({
       showRooms: true,
       showSessions: true,
       showStudents: true,
+      showPayments: false,
     });
+    expect(dashboardAccess(staff("payments.view")).showPayments).toBe(true);
     expect(dashboardAccess(staff("students.view")).showStudents).toBe(true);
     expect(dashboardAccess({ role: "manager", permissions: new Set() })).toEqual({
       showRooms: true,
       showSessions: true,
       showStudents: true,
+      showPayments: true,
     });
   });
 });

@@ -76,7 +76,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
     items: [
       { key: "attendance", href: "/admin/attendance", icon: "ClipboardCheck", anyOf: ["attendance.add", "attendance.view"], built: true },
       { key: "collectPayment", href: "/admin/payments/collect", icon: "Wallet", anyOf: ["payments.add"], built: true },
-      { key: "todaySchedule", href: "/admin/schedule", icon: "CalendarClock", anyOf: ["groups.view"], built: false },
+      { key: "todaySchedule", href: "/admin/schedule", icon: "CalendarClock", anyOf: ["groups.view"], built: true },
     ],
   },
   {
@@ -93,7 +93,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
     items: [
       { key: "groups", href: "/admin/groups", icon: "UsersRound", anyOf: ["groups.view"], built: true },
       { key: "rooms", href: "/admin/rooms", icon: "DoorOpen", anyOf: ["rooms.view"], built: true },
-      { key: "exams", href: "/admin/exams", icon: "ClipboardPen", anyOf: ["exams.view"], built: false },
+      { key: "exams", href: "/admin/exams", icon: "ClipboardPen", anyOf: ["exams.view"], built: true },
     ],
   },
   {
@@ -106,7 +106,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
     key: "finance",
     items: [
       { key: "payments", href: "/admin/payments", icon: "Receipt", anyOf: ["payments.view"], built: true },
-      { key: "reports", href: "/admin/reports", icon: "ChartColumn", anyOf: ["financialReports.view", "attendanceReports.view"], built: false },
+      { key: "reports", href: "/admin/reports", icon: "ChartColumn", anyOf: ["financialReports.view", "attendanceReports.view"], built: true },
     ],
   },
   {
@@ -117,7 +117,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
       { key: "cards", href: "/admin/cards", icon: "CreditCard", cardManagersOnly: true, built: true },
       { key: "newTerm", href: "/admin/new-term", icon: "CalendarSync", cleanupRunnersOnly: true, built: true },
       { key: "settings", href: "/admin/settings", icon: "Settings", anyOf: ["levels.view"], built: true },
-      { key: "activityLog", href: "/admin/activity", icon: "History", anyOf: ["activityLog.view"], built: false },
+      { key: "activityLog", href: "/admin/activity", icon: "History", anyOf: ["activityLog.view"], built: true },
     ],
   },
 ];

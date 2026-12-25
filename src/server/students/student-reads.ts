@@ -472,9 +472,9 @@ export const HISTORY_LIMIT = 50;
  * Money actions, by the start of their name so a later one is covered without a change here:
  * `payment.collect`, `charge.waive`, `refund…`, `requirement…`.
  */
-const MONEY_ACTION = /^(payment|charge|refund|requirement)/i;
+export const MONEY_ACTION = /^(payment|charge|refund|requirement)/i;
 
-function plainDetails(raw: unknown): HistoryDetails {
+export function plainDetails(raw: unknown): HistoryDetails {
   const out: HistoryDetails = {};
   if (typeof raw !== "object" || raw === null) return out;
   for (const [k, v] of Object.entries(raw)) {

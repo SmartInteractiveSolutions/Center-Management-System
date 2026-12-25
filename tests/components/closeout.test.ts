@@ -14,9 +14,8 @@ describe("close-out", () => {
     expect(built("campaigns")).toBe(true);
     expect(built("attendance")).toBe(true);
     expect(built("payments")).toBe(true);
-    expect(
-      ACCESS_TABLE.filter((r) => !r.built).map((r) => r.area).sort(),
-    ).toEqual(["activityLog", "attendanceReports", "exams", "financialReports"]);
+    expect(ACCESS_TABLE.filter((r) => !r.built)).toEqual([]);
+    expect(NAV_GROUPS.flatMap((g) => g.items).filter((i) => !i.built)).toEqual([]);
 
     for (const item of NAV_GROUPS.flatMap((g) => g.items)) {
       const page = join(ADMIN_DIR, ...item.href.replace(/^\/admin\/?/, "").split("/").filter(Boolean), "page.tsx");
