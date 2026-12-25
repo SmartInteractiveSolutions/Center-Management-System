@@ -51,10 +51,11 @@ beforeEach(async () => {
 const report = (id = phone, over: Record<string, unknown> = {}) => ({
   id, link: LINKED_AT.toISOString(), state: "connected", mobile: null, qr: null, ready: true, ...over,
 });
+let turn = 0;
 const sync = async (body: Record<string, unknown> = {}, now = NOON, who = sender): Promise<SyncAnswer> => {
-  const answer = await syncSender(fx.db, who, { version: "1.1.0", phones: [report()], results: [], busy: [], ...body }, now);
-  expect(answer).not.toBeNull();
-  return answer!;
+  const answer = await syncSender(fx.db, who, { version: "1.1.0", turn: ++turn, phones: [report()], results: [], busy: [], ...body }, now);
+  if (!answer || "stale" in answer) throw new Error("not taken in");
+  return answer;
 };
 const result = (job: SyncJob, outcome: string, over: Record<string, unknown> = {}) => ({
   claim: job.claim, outcome, taken: outcome === "sent" ? job.parts.length : 0, error: null, ...over,
@@ -202,6 +203,16 @@ describe("never twice", () => {
     await sync({ results: [result(jobs[0], "sent")] }, later(2));
     await sync({ results: [result(jobs[0], "failed", { error: "no" })] }, later(4));
     expect((await numbers(id))[0]).toMatchObject({ status: "sent", error: null });
+  });
+
+  it("a check-in held up on the way changes nothing once a newer one was taken in", async () => {
+    const id = await campaign(2);
+    const old = { version: "1.1.0", turn: ++turn, phones: [report()], results: [], busy: [] };
+    const { jobs } = await sync();
+    // It knows nothing of the number handed out since, which is being sent right now.
+    expect(await syncSender(fx.db, sender, old, later(60))).toEqual({ stale: turn });
+    expect(await syncSender(fx.db, sender, { ...old, turn: undefined }, later(60))).toEqual({ stale: turn });
+    expect((await numbers(id)).map((r) => [r.status, r.queuedUuid])).toEqual([["sending", jobs[0].claim], ["pending", null]]);
   });
 
   it("another computer can't give back or report a claim that isn't its own phones'", async () => {
@@ -418,8 +429,9 @@ describe("linking", () => {
 describe("the check-in itself", () => {
   it("null for a computer that was removed; rubbish never fails it", async () => {
     expect(await syncSender(fx.db, crypto.randomUUID(), {})).toBeNull();
-    for (const body of [null, 5, "x", [], { phones: 3, results: [null, 7, {}], busy: ["x", null] }, { phones: [{}, report()], results: "no" }]) {
-      expect(await syncSender(fx.db, sender, body, NOON)).toMatchObject({ phones: [{ id: phone }] });
+    for (const body of [null, 5, "x", [], { turn: "9" }]) expect(await syncSender(fx.db, sender, body, NOON)).toEqual({ stale: 0 });
+    for (const body of [{ phones: 3, results: [null, 7, {}], busy: ["x", null] }, { phones: [{}, report()], results: "no" }]) {
+      expect(await syncSender(fx.db, sender, { turn: ++turn, ...body }, NOON)).toMatchObject({ phones: [{ id: phone }] });
     }
   });
 

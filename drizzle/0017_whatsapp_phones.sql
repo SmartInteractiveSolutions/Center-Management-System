@@ -48,6 +48,7 @@ CREATE TABLE "whatsapp_senders" (
 	"token_hash" text NOT NULL,
 	"app_version" text,
 	"last_seen_at" timestamp with time zone,
+	"last_turn" bigint DEFAULT 0 NOT NULL,
 	"created_by" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "whatsapp_senders_token_hash_unique" UNIQUE("token_hash")

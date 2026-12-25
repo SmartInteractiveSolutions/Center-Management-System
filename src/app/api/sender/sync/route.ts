@@ -26,6 +26,7 @@ export async function POST(request: Request): Promise<Response> {
     }
     const answer = await syncSender(db, sender.id, body);
     if (!answer) return removed();
+    if ("stale" in answer) return Response.json(answer, { status: 409, headers: NO_STORE });
     const { changed, ...reply } = answer;
     // A campaign that has just ended no longer needs its files.
     if (changed.length > 0) {

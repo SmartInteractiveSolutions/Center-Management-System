@@ -17,17 +17,21 @@ const realTimers = {
  * Keeps the phones as the server wants them and sends what it hands out, one number at a time per
  * phone. The server decides who, when and how fast; this only does as told and reports back.
  *
- * - `sync(body)` posts a check-in and resolves to `{ answer }` or `{ removed: true }`; it throws
- *   when there was no answer, and by then an answer to it is no longer listened for.
+ * - `sync(body)` posts a check-in and resolves to `{ answer }`, `{ removed: true }`, or
+ *   `{ stale: turn }` when the server has taken in a later one; it throws when there was no answer,
+ *   and by then an answer to it is no longer listened for.
  * - `phones` connects the numbers: `apply(list)`, `report()` and `send(phoneId, mobile, part)`,
  *   which resolves to `{ outcome, error? }` where `sent` means WhatsApp took it.
  */
-function createEngine({ sync, phones, journal, version, onRemoved = () => {}, onStatus = () => {}, timers = realTimers }) {
+function createEngine({ sync, phones, journal, version, onRemoved = () => {}, onStatus = () => {}, timers = realTimers, now = Date.now }) {
   let stopped = false;
   let syncing = false;
   let again = false;
   let failures = 0;
   let timer = null;
+  /** Each check-in's number, above every one before it, also those of an earlier run. */
+  let turn = 0;
+  const nextTurn = () => (turn = Math.max(turn + 1, now()));
   /** phoneId -> claim, while its number is being sent. */
   const active = new Map();
   const running = new Set();
@@ -55,6 +59,7 @@ function createEngine({ sync, phones, journal, version, onRemoved = () => {}, on
       const results = journal.results();
       const body = {
         version,
+        turn: nextTurn(),
         phones: phones.report().map((p) => ({ ...p, ready: p.state === "connected" && !active.has(p.id) })),
         results,
         busy: journal.busy(),
@@ -67,6 +72,12 @@ function createEngine({ sync, phones, journal, version, onRemoved = () => {}, on
         journal.clear();
         await phones.apply([]);
         onRemoved();
+        return;
+      }
+      if (reply.stale) {
+        // This computer's clock was set back: carry on above the number the server has.
+        turn = Math.max(turn, reply.stale);
+        next = SETTLE_MS;
         return;
       }
       const { answer } = reply;
@@ -128,7 +139,7 @@ function createEngine({ sync, phones, journal, version, onRemoved = () => {}, on
     const results = journal.results();
     if (results.length === 0) return;
     const phonesNow = phones.report().map((p) => ({ ...p, ready: false }));
-    const reply = await sync({ version, phones: phonesNow, results, busy: journal.busy() });
+    const reply = await sync({ version, turn: nextTurn(), phones: phonesNow, results, busy: journal.busy() });
     if (reply.answer) journal.drop(results.map((r) => r.claim));
   }
 

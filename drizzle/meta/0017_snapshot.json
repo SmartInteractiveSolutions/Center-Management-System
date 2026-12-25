@@ -6147,6 +6147,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "last_turn": {
+          "name": "last_turn",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "created_by": {
           "name": "created_by",
           "type": "text",

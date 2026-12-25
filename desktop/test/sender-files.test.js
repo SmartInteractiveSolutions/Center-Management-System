@@ -152,6 +152,8 @@ test("the site: only its own word takes the key back; anything unusable is no an
   assert.equal(asked.init.body, '{"x":1}');
   res = Response.json({ removed: true }, { status: 401 });
   assert.deepEqual(await site.sync({}), { removed: true });
+  res = Response.json({ stale: 7 }, { status: 409 });
+  assert.deepEqual(await site.sync({}), { stale: 7 });
   for (const bad of [
     new Response("<html>", { status: 401 }), Response.json({}, { status: 401 }), Response.json({ removed: true }), new Response("<html>"),
     Response.json({ ...good, jobs: null }), new Response(null, { status: 500 }), Response.json(good, { status: 502 }),

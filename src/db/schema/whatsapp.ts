@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   check,
   foreignKey,
@@ -41,6 +42,8 @@ export const whatsappSenders = pgTable("whatsapp_senders", {
   tokenHash: text("token_hash").notNull().unique(),
   appVersion: text("app_version"),
   lastSeenAt: at("last_seen_at"),
+  /** The number of its latest check-in: one held up on the way must not undo a newer one's. */
+  lastTurn: bigint("last_turn", { mode: "number" }).notNull().default(0),
   createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
   createdAt: at("created_at").notNull().defaultNow(),
 });

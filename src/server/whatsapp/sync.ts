@@ -91,9 +91,16 @@ const linkOf = (p: Phone) => p.linkUntil?.toISOString() ?? "";
 
 /**
  * `changed` in the answer lists the branches whose campaigns may have finished, for the caller to
- * tidy up after; it is not sent to the computer.
+ * tidy up after; it is not sent to the computer. `stale` refuses a check-in older than one already
+ * taken in (held up on the way): it doesn't know what was handed out since, and would give a number
+ * being sent right now to another phone.
  */
-export async function syncSender(db: Db, senderId: string, body: unknown, now: Date = new Date()): Promise<SyncAnswer | null> {
+export async function syncSender(
+  db: Db,
+  senderId: string,
+  body: unknown,
+  now: Date = new Date(),
+): Promise<SyncAnswer | { stale: number } | null> {
   const raw = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
   const reports = new Map(readable(phoneReport, raw.phones, 100).map((p) => [p.id, p]));
   const results = readable(resultReport, raw.results, 500);
@@ -101,16 +108,22 @@ export async function syncSender(db: Db, senderId: string, body: unknown, now: D
   const known = Array.isArray(raw.busy)
     ? readable(z.uuid(), [...raw.busy, ...(Array.isArray(raw.results) ? raw.results.map((r) => (r as { claim?: unknown } | null)?.claim) : [])], 2000)
     : null;
+  const turn = Number.isSafeInteger(raw.turn) ? (raw.turn as number) : 0;
   const version = typeof raw.version === "string" ? raw.version.slice(0, 20) : null;
 
   return db.transaction(async (tx) => {
     // The computer's row serialises its check-ins, should one be repeated.
     const [sender] = await tx
-      .update(whatsappSenders)
-      .set({ lastSeenAt: now, appVersion: version })
+      .select({ lastTurn: whatsappSenders.lastTurn })
+      .from(whatsappSenders)
       .where(eq(whatsappSenders.id, senderId))
-      .returning({ id: whatsappSenders.id });
+      .for("update");
     if (!sender) return null;
+    if (turn <= sender.lastTurn) return { stale: sender.lastTurn };
+    await tx
+      .update(whatsappSenders)
+      .set({ lastSeenAt: now, lastTurn: turn, appVersion: version })
+      .where(eq(whatsappSenders.id, senderId));
 
     const rows = await tx
       .select()

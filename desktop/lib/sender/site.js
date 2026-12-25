@@ -17,6 +17,7 @@ function createSite({ url, token, fetchImpl = fetch }) {
     const answer = await res.json().catch(() => null);
     // Only the site's own word forgets the phones, never a proxy's or a login page's 401.
     if (res.status === 401 && answer?.removed === true) return { removed: true };
+    if (res.status === 409 && Number.isSafeInteger(answer?.stale)) return { stale: answer.stale };
     if (!res.ok || !Array.isArray(answer?.phones) || !Array.isArray(answer?.jobs) || !Number.isFinite(answer?.nextMs)) {
       throw new Error(`the site answered ${res.status}`);
     }

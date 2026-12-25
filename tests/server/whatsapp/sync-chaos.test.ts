@@ -34,6 +34,7 @@ function clock(start: number) {
   let id = 0;
   const queue = new Map<number, { at: number; fn: () => void }>();
   const timers = {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- a number here, a Timeout in the app
     set: (fn: () => void, ms: number): any => {
       queue.set(++id, { at: now + Math.max(0, ms), fn });
       return id;
@@ -59,7 +60,7 @@ function clock(start: number) {
 /** The real desktop engine and the real server code, with a computer, a line and phones that let them down. */
 let totalCrashes = 0;
 describe("campaigns sent from several phones through random trouble", () => {
-  it.each(Array.from({ length: 6 }, (_, i) => i + 1))("seed %i", async (seed) => {
+  it.each(Array.from({ length: 14 }, (_, i) => i + 1))("seed %i", async (seed) => {
     const rand = rng(seed);
     const trouble = [0, 0.05, 0.15][seed % 3];
     await fx.db.delete(campaigns);
@@ -112,10 +113,12 @@ describe("campaigns sent from several phones through random trouble", () => {
       };
       const engine = createEngine({
         version: "test",
+        now: () => time.now().getTime(),
         journal,
         // A crashed app's timers never fire again.
         timers: {
           ...time.timers,
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any -- a number here, a Timeout in the app
           set: (fn: () => void, ms: number): any => {
             const t = time.timers.set(fn, ms);
             mine.push(t);
@@ -123,13 +126,24 @@ describe("campaigns sent from several phones through random trouble", () => {
           },
           sleep: (ms: number) => new Promise<void>((resolve) => void mine.push(time.timers.set(resolve, ms))),
         },
-        sync: async (body: unknown): Promise<{ answer: SyncAnswer }> => {
+        sync: async (body: unknown): Promise<{ answer: SyncAnswer } | { stale: number }> => {
           syncs++;
           try {
-            if (life.dead || rand() < trouble) throw new Error("the request was lost");
+            if (life.dead) throw new Error("the request was lost");
+            if (rand() < trouble) {
+              // Lost on the way, or only held up: then it arrives after newer ones, even after a crash.
+              const late = JSON.parse(JSON.stringify(body));
+              if (rand() < 0.5) {
+                time.timers.set(() => {
+                  syncs++;
+                  void syncSender(fx.db, sender, late, time.now()).finally(() => syncs--);
+                }, 5_000 + rand() * 60_000);
+              }
+              throw new Error("the request was lost");
+            }
             const answer = await syncSender(fx.db, sender, JSON.parse(JSON.stringify(body)), time.now());
             if (life.dead || rand() < trouble) throw new Error("the answer was lost");
-            return { answer: answer! };
+            return "stale" in answer! ? answer : { answer: answer! };
           } finally {
             syncs--;
           }
