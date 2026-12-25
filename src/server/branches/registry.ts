@@ -2,8 +2,8 @@ import { and, count, eq, inArray } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import {
   campaignAttachments,
+  campaignPhones,
   campaignRecipients,
-  campaignSends,
   attendance,
   campaigns,
   cardBatches,
@@ -20,6 +20,7 @@ import {
   paymentRequirementStudents,
   paymentRequirements,
   payments,
+  phoneSends,
   permissionSets,
   receiptCounters,
   refunds,
@@ -32,7 +33,8 @@ import {
   teachers,
   termCleanups,
   user,
-  whatsappConnections,
+  whatsappPhones,
+  whatsappTests,
 } from "@/db/schema";
 import type { Executor } from "@/db/types";
 
@@ -61,9 +63,11 @@ export type BranchTable = {
 export const BRANCH_TABLES: readonly BranchTable[] = [
   { name: "campaign_recipients", table: campaignRecipients, centerColumn: campaignRecipients.centerId },
   { name: "campaign_attachments", table: campaignAttachments, centerColumn: campaignAttachments.centerId },
+  { name: "campaign_phones", table: campaignPhones, centerColumn: campaignPhones.centerId },
   { name: "campaigns", table: campaigns, centerColumn: campaigns.centerId },
-  { name: "campaign_sends", table: campaignSends, centerColumn: campaignSends.centerId },
-  { name: "whatsapp_connections", table: whatsappConnections, centerColumn: whatsappConnections.centerId },
+  { name: "phone_sends", table: phoneSends, centerColumn: phoneSends.centerId },
+  { name: "whatsapp_tests", table: whatsappTests, centerColumn: whatsappTests.centerId },
+  { name: "whatsapp_phones", table: whatsappPhones, centerColumn: whatsappPhones.centerId },
   { name: "payment_allocations", table: paymentAllocations, centerColumn: paymentAllocations.centerId },
   { name: "refunds", table: refunds, centerColumn: refunds.centerId },
   { name: "payments", table: payments, centerColumn: payments.centerId, countAs: "payments" },

@@ -18,7 +18,7 @@ export const ACTIVITY_AREAS = {
   students: ["student", "enrollment", "parent", "login", "card_batch", "term_cleanup"],
   attendance: ["attendance"],
   exams: ["exam"],
-  campaigns: ["campaign", "whatsapp_connection"],
+  campaigns: ["campaign", "whatsapp_connection", "whatsapp_sender", "whatsapp_phone"],
   setup: ["level", "subject", "room", "teacher", "group"],
   accounts: ["account", "permission_set"],
   branches: ["branch", "social_link"],

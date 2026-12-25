@@ -63,7 +63,7 @@ const PUBLIC_BLOB_HOST = /^[a-z0-9][a-z0-9-]*\.public\.blob\.vercel-storage\.com
 
 /**
  * True only for an https URL in a public Vercel Blob store (`*.public.blob.vercel-storage.com`):
- * Hypersender fetches the file itself, so a private store, another host or plain http is refused.
+ * the sending computer fetches it without a key, so a private store, another host or plain http is refused.
  */
 export function isBlobMediaUrl(url: unknown): url is string {
   if (typeof url !== "string" || url.length > 2000) return false;

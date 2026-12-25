@@ -44,6 +44,13 @@ const WALL_CLOCK = new Intl.DateTimeFormat("en-US", {
   hourCycle: "h23",
 });
 
+/** The minute of the day in Cairo: 0 at midnight, 1439 at 23:59. */
+export function cairoMinute(at: Date): number {
+  const parts = WALL_CLOCK.formatToParts(at);
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
+  return get("hour") * 60 + get("minute");
+}
+
 /** How far Cairo's clock is ahead of UTC at `at`, in milliseconds (2 or 3 hours). */
 function cairoOffsetMs(at: Date): number {
   const parts = WALL_CLOCK.formatToParts(at);

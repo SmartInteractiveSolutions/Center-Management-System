@@ -5,10 +5,11 @@ const h = vi.hoisted(() => ({
   purgeDeletedBranches: vi.fn(),
   purgeTermCleanups: vi.fn(),
   logServerError: vi.fn(),
-  kickWorker: vi.fn(),
+  dailySettle: vi.fn(),
   sweepCampaignMedia: vi.fn(),
 }));
 
+vi.mock("server-only", () => ({}));
 vi.mock("@/db/client", () => ({ db: {} }));
 vi.mock("@/server/log", () => ({ logServerError: h.logServerError }));
 vi.mock("@/server/branches/deletion", async (importOriginal) => ({
@@ -16,7 +17,7 @@ vi.mock("@/server/branches/deletion", async (importOriginal) => ({
   purgeDeletedBranches: h.purgeDeletedBranches,
 }));
 vi.mock("@/server/students/term-cleanup", () => ({ purgeTermCleanups: h.purgeTermCleanups }));
-vi.mock("@/server/campaigns/kick", () => ({ kickWorker: h.kickWorker }));
+vi.mock("@/server/campaigns/settle", () => ({ dailySettle: h.dailySettle }));
 
 vi.mock("@/server/campaigns/media-cleanup", () => ({ sweepCampaignMedia: h.sweepCampaignMedia }));
 
@@ -31,7 +32,7 @@ beforeEach(() => {
   vi.stubEnv("CRON_SECRET", SECRET);
   h.purgeDeletedBranches.mockResolvedValue({ purged: [{ id: "b1", name: "x" }] });
   h.purgeTermCleanups.mockResolvedValue({ purged: 2, failed: 0 });
-  h.kickWorker.mockResolvedValue(undefined);
+  h.dailySettle.mockResolvedValue(undefined);
 });
 
 describe("GET /api/cron/purge-branches", () => {
@@ -70,28 +71,28 @@ describe("GET /api/cron/purge-branches", () => {
     expect((await call("Bearer wrong")).status).toBe(404);
     expect(h.purgeDeletedBranches).not.toHaveBeenCalled();
     expect(h.purgeTermCleanups).not.toHaveBeenCalled();
-    expect(h.kickWorker).not.toHaveBeenCalled();
+    expect(h.dailySettle).not.toHaveBeenCalled();
     expect(h.sweepCampaignMedia).not.toHaveBeenCalled();
   });
 
-  it("wakes the campaign worker for every branch after the purges", async () => {
+  it("closes silent campaign numbers after the purges", async () => {
     const order: string[] = [];
     h.purgeTermCleanups.mockImplementation(async () => {
       order.push("purge");
       return { purged: 0, failed: 0 };
     });
-    h.kickWorker.mockImplementation(async () => {
+    h.dailySettle.mockImplementation(async () => {
       order.push("kick");
     });
     expect((await call()).status).toBe(200);
-    expect(h.kickWorker).toHaveBeenCalledTimes(1);
-    expect(h.kickWorker).toHaveBeenCalledWith(undefined, "replace");
+    expect(h.dailySettle).toHaveBeenCalledTimes(1);
+    expect(h.dailySettle).toHaveBeenCalledWith({});
     expect(h.sweepCampaignMedia).toHaveBeenCalledTimes(1);
     expect(order).toEqual(["purge", "kick"]);
   });
 
   it("a failing worker wake-up is logged and never fails the job", async () => {
-    h.kickWorker.mockRejectedValue(new Error("boom"));
+    h.dailySettle.mockRejectedValue(new Error("boom"));
     const res = await call();
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ purged: 1, termCleanups: 2, termCleanupsFailed: 0 });

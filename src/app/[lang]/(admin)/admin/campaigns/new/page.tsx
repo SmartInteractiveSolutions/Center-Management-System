@@ -9,7 +9,7 @@ import { DEFAULT_LOCALE, isLocale, localizePath } from "@/i18n/config";
 import { currentLocale } from "@/i18n/current-locale";
 import { getDictionary } from "@/i18n/get-dictionary";
 import { canManageBranches } from "@/lib/roles";
-import { branchHasWhatsApp } from "@/server/campaigns/campaigns";
+import { phonesToPick } from "@/server/campaigns/campaigns";
 import { guardPage } from "@/server/guard";
 
 export async function generateMetadata({
@@ -65,8 +65,9 @@ async function NewCampaign() {
 
   // The branch comes from the server-side scope, never from the URL or the form.
   const centerId = scope.centerId;
-  if (!(await branchHasWhatsApp(db, centerId))) {
-    // Only the developer and the owner manage the connection (on the Branches page).
+  const phones = await phonesToPick(db, actor, scope);
+  if (phones.every((p) => p.block === "unlinked")) {
+    // Only the developer and the owner link phones.
     return (
       <>
         {heading}
@@ -74,7 +75,7 @@ async function NewCampaign() {
           {canManageBranches(actor) ? (
             <>
               <p>{t.notConnected}</p>
-              <Link href={localizePath(locale, "/admin/branches")} className="w-fit font-medium underline underline-offset-4">
+              <Link href={localizePath(locale, "/admin/phones")} className="w-fit font-medium underline underline-offset-4">
                 {t.connectLink}
               </Link>
             </>
@@ -89,7 +90,7 @@ async function NewCampaign() {
   return (
     <>
       {heading}
-      <NewCampaignForm centerId={centerId} blobReady={!!process.env.BLOB_READ_WRITE_TOKEN} />
+      <NewCampaignForm centerId={centerId} phones={phones} blobReady={!!process.env.BLOB_READ_WRITE_TOKEN} />
     </>
   );
 }

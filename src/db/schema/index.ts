@@ -10,3 +10,4 @@ export * from "./campaigns";
 export * from "./attendance";
 export * from "./payments";
 export * from "./exams";
+export * from "./whatsapp";

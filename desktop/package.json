@@ -1,7 +1,7 @@
 {
   "name": "saqr-center-desktop",
   "productName": "سنتر صقر",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Saqr Center desktop app: opens the Saqr platform in its own window.",
   "private": true,
   "main": "main.js",
@@ -57,5 +57,8 @@
       "uninstallerIcon": "assets/icon.ico",
       "uninstallDisplayName": "سنتر صقر"
     }
+  },
+  "dependencies": {
+    "baileys": "7.2.4"
   }
 }

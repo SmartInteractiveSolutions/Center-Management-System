@@ -4,6 +4,9 @@ export const MESSAGE_MAX = 4000;
 /** "الاسم" (the name) as code points: no Arabic text outside the dictionaries. */
 const ARABIC_THE_NAME = String.fromCharCode(0x0627, 0x0644, 0x0627, 0x0633, 0x0645);
 
+/** "تجربة" (test) as code points: the name a test message is personalized with. */
+export const TEST_NAME = String.fromCharCode(0x062a, 0x062c, 0x0631, 0x0628, 0x0629);
+
 /** The placeholder the «حط الاسم» button inserts, in the page's language. Both work in either. */
 export const NAME_TOKENS = { ar: `{${ARABIC_THE_NAME}}`, en: "{name}" } as const;
 

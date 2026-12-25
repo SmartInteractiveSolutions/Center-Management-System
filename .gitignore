@@ -1,7 +1,5 @@
 node_modules/
 .next/
-.workflow-data/
-src/app/.well-known/workflow/
 out/
 .env*.local
 .env

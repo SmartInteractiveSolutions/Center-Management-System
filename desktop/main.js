@@ -1,6 +1,21 @@
 "use strict";
 
-const { app, BrowserWindow, Menu, ipcMain, net, screen, session, shell } = require("electron");
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  Tray,
+  ipcMain,
+  nativeImage,
+  net,
+  powerMonitor,
+  powerSaveBlocker,
+  safeStorage,
+  screen,
+  session,
+  shell,
+  utilityProcess,
+} = require("electron");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
@@ -10,12 +25,19 @@ const { validatePrintOptions } = require("./lib/print-options");
 const { checkAddress } = require("./lib/check-address");
 const { parseAddress } = require("./lib/address");
 const { isPermissionAllowed } = require("./lib/permissions");
+const { createHost } = require("./lib/sender/host");
 
 const APP_TITLE = "سنتر صقر";
 const START_PATH = "/ar/admin";
 const ADDRESS_ERROR = "العنوان ده مش بيرد. اتأكد منه وجرّب تاني.";
 const INSECURE_ERROR = "العنوان لازم يبدأ بـ https.";
 const PRINTER_ERROR = "الطابعة دي مش موجودة.";
+const SENDER_ON = "الإرسال شغال من الجهاز ده";
+const SENDER_BUSY = "بيبعت رسايل دلوقتي";
+const SENDER_OFFLINE = "مش واصل للموقع";
+const STILL_SENDING = "البرنامج لسه شغال هنا عشان يبعت رسايل الحملات.";
+const OPEN_APP = "افتح سنتر صقر";
+const QUIT_APP = "اقفل خالص (الإرسال هيقف)";
 const PRINT_GAP_MS = 3000;
 const CRASH_WINDOW_MS = 60000;
 const CRASH_LIMIT = 3;
@@ -24,6 +46,8 @@ const OFFLINE_PAGE = path.join(__dirname, "pages", "offline.html");
 const SETTINGS_PAGE = path.join(__dirname, "pages", "settings.html");
 const SETTINGS_PAGE_URL = pathToFileURL(SETTINGS_PAGE).href;
 const ERR_ABORTED = -3;
+/** Windows opens the app with this at sign-in, on a computer that sends: only the tray icon shows. */
+const HIDDEN_ARG = "--hidden";
 
 let configPath;
 let windowStatePath;
@@ -39,6 +63,12 @@ let crashTimes = [];
 let crashTimer = null;
 let printing = false;
 let lastPrintEnd = 0;
+/** Sends the campaigns from this computer, when the site made it one that does (`lib/sender`). */
+let sender = null;
+let tray = null;
+let trayTold = false;
+let awakeId = null;
+let quitting = false;
 
 function startUrl() {
   return config.url + START_PATH;
@@ -268,15 +298,22 @@ async function listPrinters() {
   }
 }
 
+/** Only the site's own page in the main window may ask. */
+function isFromSite(event) {
+  if (!mainAlive() || event.sender !== mainWindow.webContents) return false;
+  const frame = event.senderFrame;
+  return !!frame && frame === event.sender.mainFrame && isAllowedUrl(frame.url, config.url);
+}
+
 function registerIpc() {
+  ipcMain.handle("saqr:sender-status", (event) => (isFromSite(event) ? sender.status(config.url) : { senderId: null }));
+  ipcMain.handle("saqr:sender-register", (event, key) => (isFromSite(event) ? sender.register(config.url, key) : { ok: false }));
+  ipcMain.handle("saqr:sender-wake", (event) => {
+    if (isFromSite(event)) sender.wake();
+  });
+
   ipcMain.handle("saqr:print", async (event, options) => {
-    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
-      return { ok: false, error: "forbidden" };
-    }
-    const frame = event.senderFrame;
-    if (!frame || frame !== event.sender.mainFrame || !isAllowedUrl(frame.url, config.url)) {
-      return { ok: false, error: "forbidden" };
-    }
+    if (!isFromSite(event)) return { ok: false, error: "forbidden" };
     const checked = validatePrintOptions(options);
     if (!checked.ok) return { ok: false, error: checked.error };
 
@@ -351,6 +388,72 @@ function registerIpc() {
   });
 }
 
+// ---------- Sending from this computer ----------
+
+function showMain() {
+  if (!mainAlive()) {
+    createMainWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+/** A small preview for the chat, and the picture's size. */
+function makeThumbnail(file) {
+  const image = nativeImage.createFromPath(file);
+  if (image.isEmpty()) return null;
+  const { width, height } = image.getSize();
+  const small = image.resize(width >= height ? { width: 72 } : { height: 72 }).toJPEG(60);
+  return { jpegThumbnail: small.toString("base64"), width, height };
+}
+
+/** While this computer sends: a tray icon, starting with Windows, and no sleep in the middle of a campaign. */
+function onSenderChange({ active, online, busy }) {
+  if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: active, args: [HIDDEN_ARG] });
+  if (active && !tray) {
+    tray = new Tray(ICON);
+    tray.on("click", showMain);
+  }
+  if (!active && tray) {
+    tray.destroy();
+    tray = null;
+    if (BrowserWindow.getAllWindows().length === 0) app.quit();
+  }
+  if (tray) {
+    const state = busy ? SENDER_BUSY : online ? SENDER_ON : SENDER_OFFLINE;
+    tray.setToolTip(`${APP_TITLE} — ${state}`);
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: state, enabled: false },
+        { type: "separator" },
+        { label: OPEN_APP, click: showMain },
+        { label: QUIT_APP, click: () => app.quit() },
+      ]),
+    );
+  }
+  const awake = awakeId !== null;
+  if (active && busy && !awake) awakeId = powerSaveBlocker.start("prevent-app-suspension");
+  if (!(active && busy) && awake) {
+    powerSaveBlocker.stop(awakeId);
+    awakeId = null;
+  }
+}
+
+function startSender() {
+  sender = createHost({
+    dir: app.getPath("userData"),
+    version: app.getVersion(),
+    fork: () => utilityProcess.fork(path.join(__dirname, "lib", "sender", "worker.js"), [], { serviceName: "saqr-sender" }),
+    safeStorage,
+    makeThumbnail,
+    onChange: onSenderChange,
+  });
+  sender.start();
+  powerMonitor.on("resume", () => sender.wake());
+}
+
 // ---------- App-wide rules ----------
 
 function isSettingsContents(contents) {
@@ -416,14 +519,23 @@ if (app.isPackaged && debugRequested) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (!mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+    if (app.isReady() && sender) showMain();
   });
 
   app.on("web-contents-created", (_e, contents) => hardenWebContents(contents));
-  app.on("window-all-closed", () => app.quit());
+  app.on("window-all-closed", () => {
+    if (!sender?.active()) return app.quit();
+    if (trayTold || !tray) return;
+    trayTold = true;
+    tray.displayBalloon({ title: APP_TITLE, content: STILL_SENDING, iconType: "info" });
+  });
+  app.on("before-quit", (event) => {
+    if (quitting || !sender?.active()) return;
+    // The message being sent finishes first, so nobody has to wonder whether it went.
+    event.preventDefault();
+    quitting = true;
+    void sender.stop().finally(() => app.quit());
+  });
 
   app.whenReady().then(() => {
     configPath = path.join(app.getPath("userData"), "config.json");
@@ -437,7 +549,8 @@ if (app.isPackaged && debugRequested) {
     }
     Menu.setApplicationMenu(null);
     restrictPermissions();
+    startSender();
     registerIpc();
-    createMainWindow();
+    if (!(sender.active() && process.argv.includes(HIDDEN_ARG))) createMainWindow();
   });
 }

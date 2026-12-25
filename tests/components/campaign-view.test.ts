@@ -6,6 +6,7 @@ import { I18nProvider } from "@/i18n/I18nProvider";
 import ar from "@/i18n/dictionaries/ar.json";
 import en from "@/i18n/dictionaries/en.json";
 import { interpolate } from "@/i18n/interpolate";
+import type { CampaignPhone } from "@/lib/whatsapp/phones";
 
 // The view imports server actions (database, session); a render test needs none of them.
 vi.mock("server-only", () => ({}));
@@ -19,6 +20,7 @@ vi.mock("@/app/[lang]/(admin)/admin/campaigns/actions", () => ({
   deleteCampaignAction: vi.fn(),
   nudgeCampaignAction: vi.fn(),
   resendFailedAction: vi.fn(),
+  setCampaignPhonesAction: vi.fn(),
 }));
 
 const base: CampaignViewData = {
@@ -35,6 +37,20 @@ const base: CampaignViewData = {
   pausedReason: null,
   failedUnclear: 0,
   unclearTooSoon: 0,
+  phones: [],
+  phoneIds: null,
+};
+const phone: CampaignPhone = {
+  id: "p1",
+  label: "الأول",
+  mobile: "201012345678",
+  block: null,
+  stopReason: null,
+  sentToday: 12,
+  perDay: 100,
+  perMinute: 4,
+  fromMinute: 540,
+  toMinute: 1260,
 };
 const ALL = { add: true, edit: true, delete: true };
 
@@ -101,16 +117,15 @@ describe("campaign view", () => {
   });
 
   it("says why a campaign paused itself, in both languages; nothing for a pause by hand", () => {
-    const reasons = ["whatsappAuth", "notConnected", "branchDeleted", "repeatedRefusals"] as const;
+    const reasons = ["whatsappAuth", "notConnected", "branchDeleted", "repeatedRefusals", "fileFailed"] as const;
     expect(Object.keys(c.pauseReasons).sort()).toEqual([...reasons].sort());
     expect(Object.keys(en.client.campaigns.pauseReasons).sort()).toEqual([...reasons].sort());
     for (const reason of reasons) {
       expect(render({ status: "paused", pausedReason: reason })).toContain(c.pauseReasons[reason]);
       expect(render({ status: "paused", pausedReason: reason }, ALL, "en")).toContain(
-        en.client.campaigns.pauseReasons[reason].replace("'", "&#x27;"),
+        en.client.campaigns.pauseReasons[reason].replace(/'/g, "&#x27;"),
       );
     }
-    expect(c.pauseReasons.whatsappAuth).toBe("واتساب رفض التوكن — خلّي المالك يراجع الاتصال في صفحة الفروع.");
     const manual = render({ status: "paused", pausedReason: null });
     for (const text of Object.values(c.pauseReasons)) expect(manual).not.toContain(text);
     // Only while paused: a reason left on a cancelled campaign isn't shown.
@@ -124,19 +139,27 @@ describe("campaign view", () => {
     expect(render({ status: "done", counts: { ...base.counts, failed: 0 } })).not.toContain(c.resend);
   });
 
-  it("says it only waits for results once everything is handed over, so it doesn't look stuck", () => {
-    const counts = { ...base.counts, pending: 0, sending: 0 };
-    for (const status of ["done", "sending"] as const) {
-      const html = render({ status, counts });
-      expect(html).toContain(interpolate(c.waitingResults, { count: "10" }));
-      expect(html).toContain(c.autoRefresh);
-    }
-    expect(render({ status: "sending" })).not.toContain(c.waitingResults.slice(0, 15));
-    // A cancelled one's skipped numbers never went.
-    expect(render({ status: "cancelled", counts })).not.toContain(c.waitingResults.slice(0, 15));
-    const settled = render({ status: "done", counts: { ...counts, queued: 0 } });
-    expect(settled).not.toContain(c.waitingResults.slice(0, 15));
-    expect(settled).not.toContain(c.autoRefresh);
+  it("refreshes itself while a number is still being sent, also after a cancel", () => {
+    const counts = { ...base.counts, pending: 0, sending: 1, queued: 0 };
+    for (const status of ["sending", "cancelled"] as const) expect(render({ status, counts }), status).toContain(c.autoRefresh);
+    expect(render({ status: "done", counts: { ...counts, sending: 0 } })).not.toContain(c.autoRefresh);
+  });
+
+  it("shows the phones it is sent from, and why nothing goes out when each is held back", () => {
+    const p = ar.client.phonePicker;
+    const phones = [phone, { ...phone, id: "p2", label: "التاني", block: "hours" as const }];
+    const all = render({ status: "sending", phones });
+    expect(all).toContain("<bdi class=\"font-medium\">الأول</bdi>");
+    expect(all).toContain("التاني");
+    expect(all).toContain(interpolate(p.today, { sent: "12", max: "100" }));
+    expect(all).not.toContain(p.waiting);
+    const one = render({ status: "sending", phones, phoneIds: ["p2"] });
+    expect(one).not.toContain("الأول");
+    expect(one).toContain(p.waiting);
+    expect(render({ status: "sending" })).toContain(p.none);
+    expect(render({ status: "done", phones })).not.toContain(p.sectionTitle);
+    expect(button(all, p.edit)).toBe(true);
+    expect(button(render({ status: "sending", phones }, { add: true, edit: false, delete: true }), p.edit)).toBe(false);
   });
 
   it("asks apart about the numbers that may have got it, and explains what unconfirmed means", () => {

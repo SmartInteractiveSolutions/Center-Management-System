@@ -6,13 +6,8 @@ import { canManageBranches } from "@/lib/roles";
 import { createBranch, setBranchActive, updateBranch } from "@/server/branches/branches";
 import { deleteBranch, restoreBranch } from "@/server/branches/deletion";
 import { branchCounts, type CountKey } from "@/server/branches/registry";
-import { authorize, parseId, runAction, runQuery } from "@/server/guard";
+import { authorize, parseId, runAction } from "@/server/guard";
 import { refreshSite } from "@/server/site/cached";
-import {
-  deleteWhatsAppConnection,
-  saveWhatsAppConnection,
-  testWhatsAppConnection,
-} from "@/server/whatsapp/connections";
 
 /** A text field of the form, or undefined when it is missing or not text. */
 function text(form: FormData, name: string): string | undefined {
@@ -92,38 +87,5 @@ export async function branchCountsAction(id: string): Promise<ActionResult<Recor
   return runAction(async () => {
     await authorize(canManageBranches);
     return branchCounts(db, parseId(id));
-  });
-}
-
-// A branch's WhatsApp connection. The token is write-only: no action ever returns it.
-
-export async function saveWhatsAppConnectionAction(
-  centerId: string,
-  _prev: ActionResult<unknown> | null,
-  form: FormData,
-): Promise<ActionResult> {
-  return runAction(async () => {
-    const { actor, scope } = await authorize(canManageBranches);
-    await saveWhatsAppConnection(db, actor, scope, {
-      centerId: parseId(centerId),
-      instanceId: text(form, "instanceId"),
-      token: text(form, "token"),
-      perMinute: text(form, "perMinute"),
-    });
-  });
-}
-
-export async function deleteWhatsAppConnectionAction(centerId: string): Promise<ActionResult> {
-  return runAction(async () => {
-    const { actor, scope } = await authorize(canManageBranches);
-    await deleteWhatsAppConnection(db, actor, scope, parseId(centerId));
-  });
-}
-
-/** Read-only: whether the saved instance and token answer. */
-export async function testWhatsAppConnectionAction(centerId: string): Promise<ActionResult<boolean>> {
-  return runQuery(async () => {
-    const { actor, scope } = await authorize(canManageBranches);
-    return testWhatsAppConnection(db, actor, scope, parseId(centerId));
   });
 }

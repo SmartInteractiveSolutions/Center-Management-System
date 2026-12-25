@@ -8,6 +8,7 @@ import en from "@/i18n/dictionaries/en.json";
 import { formatNumber } from "@/i18n/format";
 import { interpolate, isolate } from "@/i18n/interpolate";
 import { MAX_RECIPIENTS, buildRecipients } from "@/lib/campaigns/recipients";
+import type { CampaignPhone } from "@/lib/whatsapp/phones";
 
 // The form imports server actions (database, session); a render test needs none of them.
 vi.mock("server-only", () => ({}));
@@ -15,9 +16,22 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: 
 vi.mock("@/app/[lang]/(admin)/admin/campaigns/actions", () => ({
   createCampaignAction: vi.fn(),
   sendTestMessageAction: vi.fn(),
+  testResultAction: vi.fn(),
 }));
 
 const CENTER = "11111111-1111-4111-8111-111111111111";
+const PHONE: CampaignPhone = {
+  id: "p1",
+  label: "Front desk",
+  mobile: "201012345678",
+  block: null,
+  stopReason: null,
+  sentToday: 0,
+  perDay: 100,
+  perMinute: 4,
+  fromMinute: 540,
+  toMinute: 1260,
+};
 
 const render = (el: ReactElement, locale: "ar" | "en" = "ar") =>
   renderToStaticMarkup(
@@ -50,7 +64,7 @@ describe("new campaign form", () => {
   });
 
   it("without Vercel Blob says to turn on Storage → Blob instead of a file picker, and text-only still saves", () => {
-    const html = render(createElement(NewCampaignForm, { centerId: CENTER, blobReady: false }));
+    const html = render(createElement(NewCampaignForm, { centerId: CENTER, phones: [PHONE], blobReady: false }));
     expect(html).toContain(ar.client.campaigns.blobMissing);
     expect(html).toContain("لازم تفعّل التخزين في Vercel (Storage → Blob) عشان ترفع صور وفيديوهات");
     expect(html).not.toContain(ar.client.campaigns.attachmentHint);
@@ -63,7 +77,7 @@ describe("new campaign form", () => {
 
   it("has the typed-numbers box, with its label tied to it, in both languages", () => {
     for (const [locale, dict] of [["ar", ar], ["en", en]] as const) {
-      const html = render(createElement(NewCampaignForm, { centerId: CENTER, blobReady: true }), locale);
+      const html = render(createElement(NewCampaignForm, { centerId: CENTER, phones: [PHONE], blobReady: true }), locale);
       const label = new RegExp(`<label[^>]*for="([^"]+)"[^>]*>${dict.client.campaigns.typed}</label>`).exec(html);
       expect(label, locale).not.toBeNull();
       expect(html).toMatch(new RegExp(`<textarea[^>]*id="${label![1]}"`));
@@ -89,7 +103,7 @@ describe("new campaign form", () => {
   });
 
   it("with Blob shows the attachment picker and its limits", () => {
-    const html = render(createElement(NewCampaignForm, { centerId: CENTER, blobReady: true }), "en");
+    const html = render(createElement(NewCampaignForm, { centerId: CENTER, phones: [PHONE], blobReady: true }), "en");
     expect(html).not.toContain(en.client.campaigns.blobMissing);
     expect(html).toContain(en.client.campaigns.attachmentHint);
     expect(html).toContain("{name}");
@@ -141,7 +155,7 @@ describe("new campaign form", () => {
 
   it("offers the sample file next to the upload, in both languages", () => {
     for (const [locale, dict] of [["ar", ar], ["en", en]] as const) {
-      const html = render(createElement(NewCampaignForm, { centerId: CENTER, blobReady: true }), locale);
+      const html = render(createElement(NewCampaignForm, { centerId: CENTER, phones: [PHONE], blobReady: true }), locale);
       expect(html).toContain(`${dict.client.campaigns.template.download}</button>`);
     }
   });

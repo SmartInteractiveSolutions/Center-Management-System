@@ -36,6 +36,9 @@ describe("saving the builder", () => {
     expect(saveBlocker({ ...ready, name: "  " })).toBe("noName");
     expect(saveBlocker({ ...ready, message: " " })).toBe("noMessage");
     expect(saveBlocker({ ...ready, uploading: true })).toBe("uploading");
+    expect(saveBlocker({ ...ready, phones: [] })).toBe("noPhone");
+    expect(saveBlocker({ ...ready, phones: ["p1"] })).toBeNull();
+    expect(saveBlocker({ ...ready, phones: null })).toBeNull();
   });
 });
 

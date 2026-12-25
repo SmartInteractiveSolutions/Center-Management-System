@@ -37,14 +37,16 @@ const INTERRUPTED = "sending was interrupted";
 export const interruptedError = (sent: number, total: number) =>
   `${INTERRUPTED}${total > 1 ? ` ${afterParts(sent, total)}` : ""} — check this number by hand`;
 
-/** WhatsApp took the messages but never said what became of them. */
+/** The number has no WhatsApp account. */
+export const NOT_ON_WHATSAPP = "this number isn't on WhatsApp";
+
+/** An attachment could not be read from storage. */
+export const MISSING_FILE = "an attached file could not be read";
+
+/** Messages sent through the service used before the centre's own phones, which never said what became of them. */
 export const NO_RESULT = "no result from WhatsApp";
 
-/**
- * How long a message with no result may still go out: the branch's phone may be offline, and
- * Hypersender may be holding it. Till then its files are kept and it can't be sent again. Nobody
- * has measured how long Hypersender really holds one; a day is on the safe side.
- */
+/** How long such a message may still go out. Till then its files are kept and it can't be sent again. */
 export const MAY_STILL_SEND_MS = 24 * 60 * 60 * 1000;
 
 const UNSURE = "no clear answer from WhatsApp";

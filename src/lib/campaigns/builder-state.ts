@@ -14,7 +14,8 @@ export type SaveBlocker =
   | "typedTooLong"
   | "noRecipients"
   | "noName"
-  | "noMessage";
+  | "noMessage"
+  | "noPhone";
 
 /**
  * Null when saving is allowed. While the reader loads, or the typed numbers haven't been read
@@ -32,6 +33,8 @@ export function saveBlocker(s: {
   name: string;
   message: string;
   uploading: boolean;
+  /** The phones picked one by one; null when it is sent from all of them. */
+  phones?: readonly string[] | null;
 }): SaveBlocker | null {
   if (s.uploading) return "uploading";
   if (s.numbers === "loading") return "loadingNumbers";
@@ -41,5 +44,6 @@ export function saveBlocker(s: {
   if (s.recipients === 0) return "noRecipients";
   if (!s.name.trim()) return "noName";
   if (!s.message.trim()) return "noMessage";
+  if (s.phones && s.phones.length === 0) return "noPhone";
   return null;
 }
