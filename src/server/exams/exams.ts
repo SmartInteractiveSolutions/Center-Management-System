@@ -80,6 +80,8 @@ const examSchema = z.object({
     .refine(twoDecimals, "maxScoreRange"),
 });
 
+const newExamSchema = examSchema.extend({ groupId: z.string("required").min(1, "required") });
+
 const parseExam = (input: unknown) => parseInput(examSchema, input, { maxLengths: { title: TITLE_MAX } });
 
 // ---- Reads ----
@@ -283,14 +285,13 @@ export async function createExam(
 ): Promise<{ id: string }> {
   requirePermission(actor, "exams.add");
   const centerId = requireWriteCenter(scope);
-  if (!input?.groupId) throw new ValidationError("invalid", { groupId: { code: "required" } });
-  const data = parseExam(input);
-  if (!isUuid(input.groupId)) throw new NotFoundError();
+  const { groupId, ...data } = parseInput(newExamSchema, input, { maxLengths: { title: TITLE_MAX } });
+  if (!isUuid(groupId)) throw new NotFoundError();
   return db.transaction(async (tx) => {
     const [g] = await tx
       .select({ id: groups.id, active: groups.active })
       .from(groups)
-      .where(and(eq(groups.id, input.groupId), eq(groups.centerId, centerId)))
+      .where(and(eq(groups.id, groupId), eq(groups.centerId, centerId)))
       .for("share");
     if (!g) throw new NotFoundError();
     if (!g.active) throw new ValidationError("groupInactive", { groupId: { code: "groupInactive" } });

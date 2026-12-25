@@ -78,6 +78,10 @@ describe("adding and changing an exam", () => {
       const key = Object.keys(bad)[0];
       await expect(createExam(fx.db, manager, miami, input(bad)), key).rejects.toMatchObject({ fieldErrors: { [key]: {} } });
     }
+    // Everything missing is named at once.
+    await expect(createExam(fx.db, manager, miami, input({ groupId: "", title: "", maxScore: 0 }))).rejects.toMatchObject({
+      fieldErrors: { groupId: { code: "required" }, title: { code: "required" }, maxScore: { code: "maxScoreRange" } },
+    });
     expect((await examGroupOptions(fx.db, manager, miami)).map((g) => g.id)).not.toContain(stopped);
     await expect(createExam(fx.db, owner, all, input())).rejects.toBeInstanceOf(ForbiddenError);
   });
