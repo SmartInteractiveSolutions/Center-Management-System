@@ -336,6 +336,19 @@ export async function scopeOwes(ex: Executor, scope: CenterScope, today: string)
   return row?.total ?? 0;
 }
 
+/** The same, branch by branch; a branch with no students is absent. */
+export async function owesByCenter(ex: Executor, scope: CenterScope, today: string): Promise<Map<string, number>> {
+  const rows = await ex
+    .select({
+      id: students.centerId,
+      total: sql<number>`COALESCE(SUM(${owesOf(STUDENT_ROW.id, STUDENT_ROW.centerId, today)}), 0)`.mapWith(Number),
+    })
+    .from(students)
+    .where(and(centerFilter(students.centerId, scope), notHiddenStudent()))
+    .groupBy(students.centerId);
+  return new Map(rows.map((r) => [r.id, r.total]));
+}
+
 // ---- Credit ----
 
 /**

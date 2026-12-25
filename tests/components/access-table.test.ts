@@ -71,13 +71,8 @@ describe.each(["ar", "en"] as const)("AccessTable (%s)", (locale) => {
     }
   });
 
-  it("marks unbuilt rows soon: exams yes, payments, attendance, students and teachers no", () => {
-    const html = render(locale, { value: [] });
-    expect(fieldsetOf(html, t.permissions.areas.exams)).toContain(t.permissionSets.soon);
-    expect(fieldsetOf(html, t.permissions.areas.payments)).not.toContain(t.permissionSets.soon);
-    expect(fieldsetOf(html, t.permissions.areas.attendance)).not.toContain(t.permissionSets.soon);
-    expect(fieldsetOf(html, t.permissions.areas.students)).not.toContain(t.permissionSets.soon);
-    expect(fieldsetOf(html, t.permissions.areas.teachers)).not.toContain(t.permissionSets.soon);
+  it("marks no row soon: every area is built", () => {
+    expect(render(locale, { value: [] })).not.toContain(t.permissionSets.soon);
   });
 
   it("read-only renders no inputs, with the granted cells named for screen readers", () => {

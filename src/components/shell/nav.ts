@@ -106,7 +106,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
     key: "finance",
     items: [
       { key: "payments", href: "/admin/payments", icon: "Receipt", anyOf: ["payments.view"], built: true },
-      { key: "reports", href: "/admin/reports", icon: "ChartColumn", anyOf: ["financialReports.view", "attendanceReports.view"], built: false },
+      { key: "reports", href: "/admin/reports", icon: "ChartColumn", anyOf: ["financialReports.view", "attendanceReports.view"], built: true },
     ],
   },
   {

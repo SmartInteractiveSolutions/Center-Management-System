@@ -12,7 +12,6 @@ const holder = (role: PermissionHolder["role"]): PermissionHolder => ({
 describe("soon page paths", () => {
   it("accepts exactly the non-built nav hrefs, not built pages or the password page", () => {
     const items = NAV_GROUPS.flatMap((g) => g.items);
-    expect(items.filter((i) => !i.built).length).toBeGreaterThan(0);
     for (const i of items) expect(isSoonHref(i.href), i.href).toBe(!i.built);
     expect(isSoonHref("/admin/account/password")).toBe(false);
   });
@@ -23,7 +22,7 @@ describe("soon page paths", () => {
   });
 
   it("shows a soon page only to someone who sees its item in the navigation", () => {
-    expect(soonPageVisible(holder("owner"), "/admin/exams")).toBe(true);
+    expect(soonPageVisible(holder("owner"), "/admin/exams")).toBe(false);
     expect(soonPageVisible(holder("owner"), "/admin/payments")).toBe(false);
     expect(soonPageVisible(holder("manager"), "/admin/rooms")).toBe(false);
     expect(soonPageVisible(holder("manager"), "/admin/exams")).toBe(false);
