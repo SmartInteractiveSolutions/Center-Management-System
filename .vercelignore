@@ -1,1 +1,3 @@
 /desktop
+# One of them runs the desktop app's sending engine; the build type-checks whatever is uploaded.
+/tests
